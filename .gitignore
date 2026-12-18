@@ -1,0 +1,41 @@
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+
+# Environment & Secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*client_secret*.json
+credentials.json
+
+# FinVault local financial data (never commit statements or extracted JSON)
+finance-vault/
+*.pdf
+
+# Java / Maven
+backend/target/
+backend/.mvn/timing.properties
+backend/.mvn/wrapper/maven-wrapper.jar
+
+# Python / Worker
+worker/.venv/
+worker/venv/
+worker/__pycache__/
+worker/**/__pycache__/
+worker/.pytest_cache/
+*.pyc
+
+# Node / React Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+*.log

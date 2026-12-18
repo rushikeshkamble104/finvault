@@ -1,0 +1,159 @@
+package com.finvault.parser;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.finvault.transactions.TransactionIngestionService;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Track B deterministic parser for genuine bank/card/UPI transaction alert emails.
+ */
+@Service
+public class EmailAlertParserService {
+
+    private static final List<String> NOISE_MARKERS = List.of(
+            "failed", "unsuccessful", "declined", "vip entry", "gdp growth",
+            "gst collection", "borrow rs", "you could earn", "wisor insights",
+            "bill is here", "newsletter", "rrn update", "update or cancellation",
+            "await", "apply now", "eligible for", "rocket blow-up"
+    );
+
+    private static final Pattern REAL_ALERT_SUBJECT_OR_BODY = Pattern.compile(
+            "(?i)(transaction alert|upi txn|has been debited|debited from|has been credited|credited to|spent on|credit card payment|bill payment was successful|payment successful for)"
+    );
+
+    private static final Pattern AMOUNT_PAT = Pattern.compile(
+            "(?i)(?:Rs\\.?|INR|₹)\\s*([0-9,]+(?:\\.\\d{1,2})?)"
+    );
+    private static final Pattern VPA_OR_AT_PAT = Pattern.compile(
+            "(?i)(?:to VPA|at|towards)\\s+([A-Za-z0-9@._\\-\\s]{2,40}?)(?:\\s+(?:on|via|using|with|Ref|UTR|Avl|available)|[.,;\\r\\n]|$)"
+    );
+    private static final Pattern DATE_PAT = Pattern.compile(
+            "(\\d{2}[/-]\\d{2}[/-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2}|\\d{2}\\s+[A-Za-z]{3}\\s+\\d{4})"
+    );
+
+    private final TransactionIngestionService txnIngestion;
+    private final ObjectMapper objectMapper;
+
+    public EmailAlertParserService(TransactionIngestionService txnIngestion, ObjectMapper objectMapper) {
+        this.txnIngestion = txnIngestion;
+        this.objectMapper = objectMapper;
+    }
+
+    public Optional<ParsedAlert> parseAlertText(String subject, String bodyText, LocalDate fallbackDate) {
+        String sub = subject == null ? "" : subject;
+        String plain = stripHtml(sub + " " + (bodyText == null ? "" : bodyText));
+        String lower = plain.toLowerCase();
+
+        for (String noise : NOISE_MARKERS) {
+            if (lower.contains(noise)) {
+                return Optional.empty();
+            }
+        }
+        if (!REAL_ALERT_SUBJECT_OR_BODY.matcher(plain).find()) {
+            return Optional.empty();
+        }
+
+        boolean isDebit = lower.contains("debited") || lower.contains("spent") || lower.contains("upi txn")
+                || lower.contains("payment successful") || lower.contains("withdrawn");
+        boolean isCredit = lower.contains("credited") || lower.contains("refund");
+        if (!isDebit && !isCredit) {
+            return Optional.empty();
+        }
+        String txnType = isCredit && !isDebit ? "CREDIT" : "DEBIT";
+
+        Matcher amtMatcher = AMOUNT_PAT.matcher(plain);
+        if (!amtMatcher.find()) {
+            return Optional.empty();
+        }
+        BigDecimal amount = ParserSupport.parseAmount(amtMatcher.group(1));
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            return Optional.empty();
+        }
+
+        String merchant = inferMerchant(sub, plain);
+        LocalDate txnDate = fallbackDate != null ? fallbackDate : LocalDate.now();
+        Matcher dMatcher = DATE_PAT.matcher(plain);
+        if (dMatcher.find()) {
+            LocalDate parsed = ParserSupport.parseFlexibleDate(dMatcher.group(1));
+            if (parsed != null) {
+                txnDate = parsed;
+            }
+        }
+
+        return Optional.of(new ParsedAlert(txnDate, merchant, sub.isBlank() ? "Email Alert" : sub, amount, txnType));
+    }
+
+    private String inferMerchant(String subject, String plain) {
+        Matcher mMatcher = VPA_OR_AT_PAT.matcher(plain);
+        while (mMatcher.find()) {
+            String candidate = mMatcher.group(1).trim();
+            String lower = candidate.toLowerCase();
+            if (!lower.equals("us") && !lower.startsWith("know ") && !lower.contains("generated e-mail")
+                    && !lower.contains("your ") && candidate.length() >= 3) {
+                return candidate;
+            }
+        }
+        String sLower = subject.toLowerCase();
+        if (sLower.contains("upi txn")) return "UPI Transfer";
+        if (sLower.contains("au bank")) return "AU Bank Card";
+        if (sLower.contains("idfc")) return "IDFC FIRST Bank";
+        if (sLower.contains("bill payment")) return "Credit Card Bill Payment";
+        return "Bank/Card Alert";
+    }
+
+    public boolean ingestAlertEmail(
+            Long accountId,
+            String gmailMsgId,
+            String subject,
+            String bodyText,
+            LocalDate emailDate
+    ) {
+        Optional<ParsedAlert> parsedOpt = parseAlertText(subject, bodyText, emailDate);
+        if (parsedOpt.isEmpty()) {
+            return false;
+        }
+        ParsedAlert alert = parsedOpt.get();
+        String rawJson;
+        try {
+            rawJson = objectMapper.writeValueAsString(Map.of(
+                    "subject", subject == null ? "" : subject,
+                    "gmailMsgId", gmailMsgId == null ? "" : gmailMsgId
+            ));
+        } catch (Exception e) {
+            rawJson = "{}";
+        }
+        return txnIngestion.insertIfAbsent(
+                null,
+                accountId,
+                gmailMsgId,
+                alert.txnDate(),
+                alert.merchant(),
+                alert.description(),
+                alert.amount(),
+                alert.txnType(),
+                "EMAIL_BODY",
+                rawJson
+        );
+    }
+
+    private String stripHtml(String html) {
+        return html.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    public record ParsedAlert(
+            LocalDate txnDate,
+            String merchant,
+            String description,
+            BigDecimal amount,
+            String txnType
+    ) {
+    }
+}

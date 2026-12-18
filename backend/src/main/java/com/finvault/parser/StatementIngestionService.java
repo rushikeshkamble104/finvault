@@ -1,0 +1,544 @@
+package com.finvault.parser;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.finvault.storage.VaultStorageService;
+import com.finvault.transactions.TransactionIngestionService;
+import com.finvault.vault.PdfPasswordCandidateService;
+import com.finvault.worker.PythonWorkerClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+@Service
+public class StatementIngestionService {
+
+    private static final Logger log = LoggerFactory.getLogger(StatementIngestionService.class);
+    private static final DateTimeFormatter LOG_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
+
+    private final VaultStorageService storageService;
+    private final PdfPasswordCandidateService passwordCandidates;
+    private final PythonWorkerClient workerClient;
+    private final StatementParserFactory parserFactory;
+    private final TransactionIngestionService txnIngestion;
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper objectMapper;
+    private final ExecutorService analysisExecutor = Executors.newSingleThreadExecutor();
+
+    public StatementIngestionService(
+            VaultStorageService storageService,
+            PdfPasswordCandidateService passwordCandidates,
+            PythonWorkerClient workerClient,
+            StatementParserFactory parserFactory,
+            TransactionIngestionService txnIngestion,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper
+    ) {
+        this.storageService = storageService;
+        this.passwordCandidates = passwordCandidates;
+        this.workerClient = workerClient;
+        this.parserFactory = parserFactory;
+        this.txnIngestion = txnIngestion;
+        this.jdbc = jdbc;
+        this.objectMapper = objectMapper;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void cleanupStaleAnalysisJobs() {
+        jdbc.update(
+                """
+                UPDATE analysis_jobs
+                SET status = 'FAILED', current_step = 'Interrupted by server restart', finished_at = NOW()
+                WHERE status = 'RUNNING'
+                """
+        );
+    }
+
+    public IngestionResult ingestPdfBytes(
+            Long accountId,
+            String gmailMessageId,
+            String bankName,
+            String productName,
+            String periodYm,
+            String fileName,
+            byte[] pdfBytes
+    ) throws IOException {
+        return ingestPdfBytes(accountId, gmailMessageId, bankName, productName, periodYm, fileName, pdfBytes, null, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public IngestionResult ingestPdfBytes(
+            Long accountId,
+            String gmailMessageId,
+            String bankName,
+            String productName,
+            String periodYm,
+            String fileName,
+            byte[] pdfBytes,
+            String sourceSubject,
+            String passwordHint
+    ) throws IOException {
+        String sha256 = sha256Hex(pdfBytes);
+        Integer existing = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM documents WHERE sha256_hash = ?",
+                Integer.class,
+                sha256
+        );
+        if (existing != null && existing > 0) {
+            return new IngestionResult(null, sha256, "DUPLICATE_SKIPPED", 0, 0);
+        }
+
+        String safeFileName = (fileName == null || fileName.isBlank()) ? "statement.pdf" : fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        Path lockedDir = storageService.resolveLockedStagingDir(bankName, productName, periodYm);
+        Path unlockedDir = storageService.resolveStatementDir(bankName, productName, periodYm);
+        Path lockedPath = lockedDir.resolve(safeFileName);
+        Path unlockedPath = unlockedDir.resolve(safeFileName);
+        Files.write(lockedPath, pdfBytes);
+
+        String resolvedHint = (passwordHint != null && !passwordHint.isBlank())
+                ? passwordHint
+                : defaultBankPasswordHint(bankName, productName);
+
+        List<String> candidates = passwordCandidates.buildCandidates(bankName, productName);
+        Map<String, Object> workerResp;
+        try {
+            workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, candidates);
+        } catch (Exception unlockEx) {
+            Long lockedDocId = jdbc.queryForObject(
+                    """
+                    INSERT INTO documents (
+                        account_id, gmail_message_id, bank_name, product_name, period_ym,
+                        file_path_locked, file_path_unlocked, sha256_hash, status, source_subject, password_hint
+                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'NEEDS_PASSWORD', ?, ?)
+                    RETURNING id
+                    """,
+                    Long.class,
+                    accountId, gmailMessageId, bankName, productName, periodYm,
+                    lockedPath.toString(), sha256, sourceSubject, resolvedHint
+            );
+            return new IngestionResult(lockedDocId, sha256, "NEEDS_PASSWORD", 0, 0);
+        }
+        Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
+        String rawJson = objectMapper.writeValueAsString(extracted);
+
+        Long docId = jdbc.queryForObject(
+                """
+                INSERT INTO documents (
+                    account_id, gmail_message_id, bank_name, product_name, period_ym,
+                    file_path_locked, file_path_unlocked, sha256_hash, raw_extracted_json, status,
+                    source_subject, password_hint
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), 'EXTRACTED', ?, ?)
+                RETURNING id
+                """,
+                Long.class,
+                accountId, gmailMessageId, bankName, productName, periodYm,
+                lockedPath.toString(), unlockedPath.toString(), sha256, rawJson,
+                sourceSubject, resolvedHint
+        );
+
+        int[] counts = applyParsedStatement(docId, accountId, gmailMessageId, bankName, productName, periodYm, extracted);
+
+        if (docId != null) {
+            jdbc.update("UPDATE documents SET status = 'PARSED' WHERE id = ?", docId);
+        }
+        return new IngestionResult(docId, sha256, "PARSED", counts[0], counts[1]);
+    }
+
+    public Map<String, Object> startAnalysisAsync() {
+        Integer lockedCount = jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD'", Integer.class);
+        Integer parsedCount = jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE raw_extracted_json IS NOT NULL", Integer.class);
+        int totalFiles = (lockedCount != null ? lockedCount : 0) + (parsedCount != null ? parsedCount : 0);
+
+        Long jobId = jdbc.queryForObject(
+                """
+                INSERT INTO analysis_jobs (status, current_step, total_files, logs_text)
+                VALUES ('RUNNING', 'Initializing statement analysis...', ?, '')
+                RETURNING id
+                """,
+                Long.class,
+                totalFiles
+        );
+
+        CompletableFuture.runAsync(() -> runAnalysisJob(jobId), analysisExecutor);
+        return Map.of("jobId", jobId, "status", "RUNNING", "totalFiles", totalFiles);
+    }
+
+    private void runAnalysisJob(Long jobId) {
+        StringBuilder logs = new StringBuilder();
+        int processed = 0;
+        int newlyUnlocked = 0;
+        int stillLocked = 0;
+        int txnsAdded = 0;
+
+        try {
+            appendLog(jobId, logs, "Starting analysis over received PDFs...", "Checking locked PDFs against Vault PII", processed, newlyUnlocked, stillLocked, txnsAdded);
+
+            List<Map<String, Object>> lockedDocs = jdbc.queryForList(
+                    """
+                    SELECT id, bank_name, product_name, period_ym, file_path_locked
+                    FROM documents
+                    WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL
+                    ORDER BY id ASC
+                    """
+            );
+
+            for (Map<String, Object> row : lockedDocs) {
+                processed++;
+                Long docId = ((Number) row.get("id")).longValue();
+                String bankName = (String) row.get("bank_name");
+                String productName = (String) row.get("product_name");
+                String periodYm = (String) row.get("period_ym");
+                Path lockedPath = Path.of((String) row.get("file_path_locked"));
+                String fileLabel = lockedPath.getFileName().toString();
+
+                if (!Files.exists(lockedPath)) {
+                    stillLocked++;
+                    appendLog(jobId, logs, "Missing locked file on disk: " + fileLabel, "Checking locked files", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    continue;
+                }
+                List<String> candidates = passwordCandidates.buildCandidates(bankName, productName);
+                if (candidates.isEmpty()) {
+                    stillLocked++;
+                    appendLog(jobId, logs, "Needs password (Vault locked or empty): " + fileLabel, "Checking locked files", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    continue;
+                }
+                try {
+                    Path unlockedDir = storageService.resolveStatementDir(bankName, productName, periodYm);
+                    Path unlockedPath = unlockedDir.resolve(lockedPath.getFileName());
+                    Map<String, Object> workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, candidates);
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
+                    String rawJson = objectMapper.writeValueAsString(extracted);
+                    jdbc.update(
+                            """
+                            UPDATE documents
+                            SET file_path_unlocked = ?, raw_extracted_json = CAST(? AS jsonb), status = 'PARSED'
+                            WHERE id = ?
+                            """,
+                            unlockedPath.toString(), rawJson, docId
+                    );
+                    newlyUnlocked++;
+                    appendLog(jobId, logs, "UNLOCKED: " + bankName + " · " + fileLabel, "Unlocking locked PDFs", processed, newlyUnlocked, stillLocked, txnsAdded);
+                } catch (Exception ex) {
+                    stillLocked++;
+                    appendLog(jobId, logs, "LOCKED (hint needed): " + bankName + " · " + fileLabel, "Unlocking locked PDFs", processed, newlyUnlocked, stillLocked, txnsAdded);
+                }
+            }
+
+            appendLog(jobId, logs, "Re-parsing extracted statements & updating Portfolio/Trends...", "Parsing statements", processed, newlyUnlocked, stillLocked, txnsAdded);
+            jdbc.update("DELETE FROM transactions WHERE source = 'PDF'");
+            jdbc.update("DELETE FROM credit_card_cycles");
+            jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
+
+            List<Map<String, Object>> docs = jdbc.queryForList(
+                    """
+                    SELECT id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_unlocked, raw_extracted_json::text AS raw_json
+                    FROM documents
+                    WHERE raw_extracted_json IS NOT NULL
+                    ORDER BY period_ym ASC, id ASC
+                    """
+            );
+
+            for (int i = 0; i < docs.size(); i++) {
+                processed++;
+                Map<String, Object> doc = docs.get(i);
+                Long docId = ((Number) doc.get("id")).longValue();
+                Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
+                String gmailMsgId = (String) doc.get("gmail_message_id");
+                String bankName = (String) doc.get("bank_name");
+                String productName = (String) doc.get("product_name");
+                String periodYm = (String) doc.get("period_ym");
+                String rawJson = (String) doc.get("raw_json");
+                Map<String, Object> extracted = objectMapper.readValue(rawJson, new TypeReference<>() {});
+
+                int[] counts = applyParsedStatement(docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+                txnsAdded += counts[0];
+                if (counts[0] > 0 || counts[1] > 0 || (i + 1) % 25 == 0 || i + 1 == docs.size()) {
+                    appendLog(
+                            jobId,
+                            logs,
+                            "Parsed " + bankName + "/" + productName + " (" + periodYm + "): +" + counts[0] + " txns, +" + counts[1] + " holdings",
+                            "Parsing statements (" + (i + 1) + "/" + docs.size() + ")",
+                            processed, newlyUnlocked, stillLocked, txnsAdded
+                    );
+                }
+            }
+
+            appendLog(
+                    jobId,
+                    logs,
+                    "DONE: " + docs.size() + " parsed, " + newlyUnlocked + " unlocked, " + stillLocked + " still locked, " + txnsAdded + " transactions.",
+                    "Completed",
+                    processed, newlyUnlocked, stillLocked, txnsAdded
+            );
+            jdbc.update(
+                    "UPDATE analysis_jobs SET status = 'COMPLETED', finished_at = NOW() WHERE id = ?",
+                    jobId
+            );
+        } catch (Exception ex) {
+            appendLog(jobId, logs, "ERROR: " + ex.getMessage(), "Failed", processed, newlyUnlocked, stillLocked, txnsAdded);
+            jdbc.update(
+                    "UPDATE analysis_jobs SET status = 'FAILED', finished_at = NOW() WHERE id = ?",
+                    jobId
+            );
+        }
+    }
+
+    private void appendLog(
+            Long jobId,
+            StringBuilder logs,
+            String line,
+            String step,
+            int processed,
+            int newlyUnlocked,
+            int stillLocked,
+            int txnsAdded
+    ) {
+        if (logs.length() > 0) logs.append('\n');
+        logs.append('[').append(LocalTime.now().format(LOG_TIME_FMT)).append("] ").append(line);
+        // Keep latest 120 lines to avoid oversized text payloads
+        String full = logs.toString();
+        String[] lines = full.split("\\n");
+        if (lines.length > 120) {
+            full = String.join("\n", java.util.Arrays.copyOfRange(lines, lines.length - 120, lines.length));
+        }
+        jdbc.update(
+                """
+                UPDATE analysis_jobs
+                SET current_step = ?, processed_files = ?, newly_unlocked = ?, still_locked = ?, txns_inserted = ?, logs_text = ?
+                WHERE id = ?
+                """,
+                step, processed, newlyUnlocked, stillLocked, txnsAdded, full, jobId
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> unlockSingleDocument(Long docId, String password) throws IOException {
+        Map<String, Object> doc = jdbc.queryForMap(
+                "SELECT id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_locked FROM documents WHERE id = ?",
+                docId
+        );
+        String lockedStr = (String) doc.get("file_path_locked");
+        if (lockedStr == null || lockedStr.isBlank()) {
+            throw new IllegalStateException("No locked PDF path stored for document #" + docId);
+        }
+        Path lockedPath = Path.of(lockedStr);
+        String bankName = (String) doc.get("bank_name");
+        String productName = (String) doc.get("product_name");
+        String periodYm = (String) doc.get("period_ym");
+        Path unlockedDir = storageService.resolveStatementDir(bankName, productName, periodYm);
+        Path unlockedPath = unlockedDir.resolve(lockedPath.getFileName());
+
+        Map<String, Object> workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, List.of(password));
+        Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
+        String rawJson = objectMapper.writeValueAsString(extracted);
+
+        jdbc.update(
+                """
+                UPDATE documents
+                SET file_path_unlocked = ?, raw_extracted_json = CAST(? AS jsonb), status = 'PARSED'
+                WHERE id = ?
+                """,
+                unlockedPath.toString(), rawJson, docId
+        );
+
+        Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
+        String gmailMsgId = (String) doc.get("gmail_message_id");
+        int[] counts = applyParsedStatement(docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+
+        return Map.of(
+                "unlocked", true,
+                "documentId", docId,
+                "transactionsInserted", counts[0],
+                "holdingsInserted", counts[1]
+        );
+    }
+
+    @Transactional
+    public Map<String, Object> reparseAllStoredDocuments() throws IOException {
+        jdbc.update("DELETE FROM transactions WHERE source = 'PDF'");
+        jdbc.update("DELETE FROM credit_card_cycles");
+        jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
+
+        List<Map<String, Object>> docs = jdbc.queryForList(
+                """
+                SELECT id, account_id, gmail_message_id, bank_name, product_name, period_ym, raw_extracted_json::text AS raw_json
+                FROM documents
+                WHERE raw_extracted_json IS NOT NULL
+                ORDER BY period_ym ASC, id ASC
+                """
+        );
+
+        int docsReparsed = 0;
+        int txnsInserted = 0;
+        int holdingsSet = 0;
+
+        for (Map<String, Object> doc : docs) {
+            Long docId = ((Number) doc.get("id")).longValue();
+            Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
+            String gmailMsgId = (String) doc.get("gmail_message_id");
+            String bankName = (String) doc.get("bank_name");
+            String productName = (String) doc.get("product_name");
+            String periodYm = (String) doc.get("period_ym");
+            String rawJson = (String) doc.get("raw_json");
+            Map<String, Object> extracted = objectMapper.readValue(rawJson, new TypeReference<>() {});
+
+            int[] counts = applyParsedStatement(docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+            docsReparsed++;
+            txnsInserted += counts[0];
+            holdingsSet += counts[1];
+        }
+        return Map.of(
+                "documentsReparsed", docsReparsed,
+                "transactionsInserted", txnsInserted,
+                "holdingsInserted", holdingsSet
+        );
+    }
+
+    private int[] applyParsedStatement(
+            Long docId,
+            Long accountId,
+            String gmailMessageId,
+            String bankName,
+            String productName,
+            String periodYm,
+            Map<String, Object> extracted
+    ) {
+        int txnsAdded = 0;
+        int holdingsAdded = 0;
+
+        StatementParserStrategy strategy = parserFactory.resolve(bankName, productName)
+                .orElseThrow(() -> new IllegalStateException("No parser strategy available"));
+        StatementParserStrategy.ParsedStatement parsed = strategy.parse(extracted, bankName, productName, periodYm);
+
+        for (StatementParserStrategy.ParsedTransaction t : parsed.transactions()) {
+            boolean inserted = txnIngestion.insertIfAbsent(
+                    docId,
+                    accountId,
+                    gmailMessageId,
+                    t.txnDate(),
+                    t.merchant(),
+                    t.description(),
+                    t.amount(),
+                    t.txnType(),
+                    "PDF",
+                    "{}"
+            );
+            if (inserted) txnsAdded++;
+        }
+
+        if (parsed.creditCycle() != null) {
+            var cc = parsed.creditCycle();
+            jdbc.update(
+                    """
+                    INSERT INTO credit_card_cycles (
+                        document_id, bank_name, card_name, period_ym, credit_limit, statement_due, minimum_due, due_date
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (bank_name, card_name, period_ym) DO UPDATE SET
+                        credit_limit = EXCLUDED.credit_limit,
+                        statement_due = EXCLUDED.statement_due,
+                        minimum_due = EXCLUDED.minimum_due,
+                        due_date = EXCLUDED.due_date
+                    """,
+                    docId, bankName, parsed.productName(), periodYm,
+                    cc.creditLimit(), cc.statementDue(), cc.minimumDue(), cc.dueDate()
+            );
+        }
+
+        if (!parsed.holdings().isEmpty()) {
+            log.info("Doc {} ({}/{}/{} via {}): {} holdings extracted", docId, bankName, productName, periodYm, strategy.getClass().getSimpleName(), parsed.holdings().size());
+            boolean isCas = strategy instanceof CasPortfolioParserStrategy;
+            if (isCas) {
+                jdbc.update("DELETE FROM holdings WHERE source = 'CAS_PDF'");
+            }
+            String holdingSource = isCas ? "CAS_PDF" : "BANK_PDF";
+            for (StatementParserStrategy.ParsedHolding h : parsed.holdings()) {
+                String acctRef = (h.accountRef() != null && !h.accountRef().isBlank()) ? h.accountRef() : h.name();
+                int updated = jdbc.update(
+                        """
+                        UPDATE holdings
+                        SET name = ?, current_value = ?, invested_value = ?, source = ?, updated_at = NOW()
+                        WHERE asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ? AND source IN ('CAS_PDF', 'BANK_PDF')
+                        """,
+                        h.name(), h.currentValue(), h.investedValue(), holdingSource,
+                        h.assetType(), h.institution(), acctRef
+                );
+                if (updated == 0) {
+                    jdbc.update(
+                            """
+                            INSERT INTO holdings (asset_type, institution, name, account_ref, current_value, invested_value, source)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            h.assetType(), h.institution(), h.name(), acctRef, h.currentValue(), h.investedValue(), holdingSource
+                    );
+                    holdingsAdded++;
+                }
+            }
+        }
+        return new int[]{txnsAdded, holdingsAdded};
+    }
+
+    public static String defaultBankPasswordHint(String bankName, String productName) {
+        String combined = ((bankName == null ? "" : bankName) + " " + (productName == null ? "" : productName)).toUpperCase();
+        if (combined.contains("CAS") || combined.contains("CDSL") || combined.contains("NSDL")) {
+            return "Usually your 10-character PAN in UPPERCASE (or PAN + DDMMYYYY).";
+        }
+        if (combined.contains("HDFC")) {
+            return "HDFC Cards: usually FIRST 4 letters of Name (UPPERCASE) + DDMM or Card last 4 digits. Bank: Customer ID.";
+        }
+        if (combined.contains("ICICI")) {
+            return "ICICI: usually first 4 letters of Name (lowercase) + DDMM (e.g. rush1508).";
+        }
+        if (combined.contains("AXIS")) {
+            return "Axis Bank: usually FIRST 4 letters of Name (UPPERCASE) + DDMM or Customer ID.";
+        }
+        if (combined.contains("SBI")) {
+            return "SBI Bank: usually last 5 or 11 digits of registered Mobile Number, or DOB (DDMMYY/DDMMYYYY).";
+        }
+        if (combined.contains("SCAPIA") || combined.contains("FEDERAL")) {
+            return "Scapia (Federal Bank): usually FIRST 4 letters of Name (UPPERCASE) + DDMM or DDMMYY.";
+        }
+        if (combined.contains("EXPERIAN")) {
+            return "Experian Credit Report: usually first 4 letters of Name + DOB or registered Mobile digits (click Fetch Email Hints for exact mail rule).";
+        }
+        if (combined.contains("AU ") || combined.contains("AU_BANK") || combined.contains("AU SMALL")) {
+            return "AU Bank Card: usually FIRST 4 letters of Name (UPPERCASE) + DDMM or DOB (DDMMYYYY).";
+        }
+        return "Check the statement email body: usually Name prefix + DDMM, DOB, PAN, Customer ID, or Card last 4 digits.";
+    }
+
+    private String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public record IngestionResult(
+            Long documentId,
+            String sha256,
+            String status,
+            int transactionsInserted,
+            int holdingsInserted
+    ) {
+    }
+}
