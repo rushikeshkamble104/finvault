@@ -1,16 +1,23 @@
-import { useEffect, useState } from 'react';
-import { Eye, EyeOff, HelpCircle, KeyRound, Lock, Mail, RefreshCw, Unlock, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, HelpCircle, KeyRound, Lock, Mail, RefreshCw, ShieldAlert, Unlock, X } from 'lucide-react';
 import { api, humanizeCode } from '../api/client';
-import { LockedDocumentRow } from '../types/finance';
+import { LockedDocumentRow, VaultPendingRequest } from '../types/finance';
 
 interface LockedFilesModalProps {
   open: boolean;
   vaultUnlocked: boolean;
   onClose: () => void;
   onUnlockedOne: () => void;
+  onOpenVaultForPending?: (req: VaultPendingRequest) => void;
 }
 
-export function LockedFilesModal({ open, vaultUnlocked, onClose, onUnlockedOne }: LockedFilesModalProps) {
+export function LockedFilesModal({
+  open,
+  vaultUnlocked,
+  onClose,
+  onUnlockedOne,
+  onOpenVaultForPending,
+}: LockedFilesModalProps) {
   const [lockedDocs, setLockedDocs] = useState<LockedDocumentRow[]>([]);
   const [passwords, setPasswords] = useState<Record<number, string>>({});
   const [saveToVault, setSaveToVault] = useState<Record<number, boolean>>({});
@@ -30,6 +37,29 @@ export function LockedFilesModal({ open, vaultUnlocked, onClose, onUnlockedOne }
       loadLocked();
     }
   }, [open, vaultUnlocked]);
+
+  const bankSummaryGroups = useMemo(() => {
+    const map = new Map<string, { bankName: string; issuerName: string; targetSection: 'CARD' | 'BANK'; last4?: string | null; count: number; note: string; askedFields: NonNullable<LockedDocumentRow['askedFields']> }>();
+    for (const d of lockedDocs) {
+      const targetSection = d.targetSection ?? (d.product_name === 'Credit_Card' ? 'CARD' : 'BANK');
+      const key = `${d.bank_name}::${targetSection}::${d.last4 || ''}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, {
+          bankName: d.bank_name,
+          issuerName: d.issuerName || humanizeCode(d.bank_name),
+          targetSection,
+          last4: d.last4,
+          count: 1,
+          note: d.vaultNote || 'Add bank or card details in Vault to unlock automatically.',
+          askedFields: d.askedFields ?? [],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [lockedDocs]);
 
   if (!open) return null;
 
@@ -83,6 +113,12 @@ export function LockedFilesModal({ open, vaultUnlocked, onClose, onUnlockedOne }
     return '•••• •••• •••• ' + val.slice(-4);
   };
 
+  const openVaultWithDoc = (req: VaultPendingRequest) => {
+    if (!onOpenVaultForPending) return;
+    onClose();
+    onOpenVaultForPending(req);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
@@ -123,6 +159,62 @@ export function LockedFilesModal({ open, vaultUnlocked, onClose, onUnlockedOne }
         {hintBanner && (
           <div className="mb-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
             {hintBanner}
+          </div>
+        )}
+
+        {bankSummaryGroups.length > 0 && (
+          <div className="mb-4 space-y-2.5">
+            {bankSummaryGroups.map((grp) => (
+              <div
+                key={`${grp.bankName}_${grp.targetSection}_${grp.last4 || ''}`}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 font-semibold text-indigo-900 dark:text-indigo-200">
+                    <ShieldAlert className="h-4 w-4 text-indigo-500" />
+                    <span>
+                      Vault Note · {grp.issuerName} ({grp.count} locked PDF{grp.count > 1 ? 's' : ''})
+                    </span>
+                  </div>
+                  <p className="text-slate-700 dark:text-slate-300">{grp.note}</p>
+                  {grp.askedFields.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {grp.askedFields.map((f) => (
+                        <span
+                          key={f.key}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                            f.inVault
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {f.inVault ? <CheckCircle2 className="h-3 w-3" /> : <AlertCircle className="h-3 w-3" />}
+                          {f.label}
+                          {f.currentMasked ? ` (${f.currentMasked})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {onOpenVaultForPending && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openVaultWithDoc({
+                        targetSection: grp.targetSection,
+                        bankName: grp.bankName,
+                        last4: grp.last4,
+                        askedFields: grp.askedFields,
+                        note: grp.note,
+                      })
+                    }
+                    className="shrink-0 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    Add / Update {humanizeCode(grp.bankName)} {grp.targetSection === 'CARD' ? 'Card' : 'Bank'} in Vault
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
         )}
 
@@ -202,6 +294,32 @@ export function LockedFilesModal({ open, vaultUnlocked, onClose, onUnlockedOne }
                       {doc.password_hint}
                     </div>
                   </div>
+
+                  {doc.vaultNote && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/25 bg-indigo-500/5 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300">
+                      <div>
+                        <span className="font-semibold text-indigo-600 dark:text-indigo-400">Vault Note: </span>
+                        {doc.vaultNote}
+                      </div>
+                      {onOpenVaultForPending && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openVaultWithDoc({
+                              targetSection: doc.targetSection ?? (doc.product_name === 'Credit_Card' ? 'CARD' : 'BANK'),
+                              bankName: doc.bank_name,
+                              last4: doc.last4,
+                              askedFields: doc.askedFields ?? [],
+                              note: doc.vaultNote || '',
+                            })
+                          }
+                          className="rounded-md border border-indigo-500/40 px-2 py-1 font-semibold text-indigo-600 hover:bg-indigo-500/10 dark:text-indigo-300"
+                        >
+                          Open in Vault
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <input

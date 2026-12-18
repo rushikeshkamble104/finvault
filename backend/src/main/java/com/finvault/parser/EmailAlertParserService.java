@@ -26,14 +26,14 @@ public class EmailAlertParserService {
     );
 
     private static final Pattern REAL_ALERT_SUBJECT_OR_BODY = Pattern.compile(
-            "(?i)(transaction alert|upi txn|has been debited|debited from|has been credited|credited to|spent on|credit card payment|bill payment was successful|payment successful for)"
+            "(?i)(transaction alert|upi txn|has been debited|debited from|has been credited|credited to|spent on|has been used for|purchase transaction|credit card payment|bill payment was successful|payment successful for)"
     );
 
     private static final Pattern AMOUNT_PAT = Pattern.compile(
             "(?i)(?:Rs\\.?|INR|₹)\\s*([0-9,]+(?:\\.\\d{1,2})?)"
     );
     private static final Pattern VPA_OR_AT_PAT = Pattern.compile(
-            "(?i)(?:to VPA|at|towards)\\s+([A-Za-z0-9@._\\-\\s]{2,40}?)(?:\\s+(?:on|via|using|with|Ref|UTR|Avl|available)|[.,;\\r\\n]|$)"
+            "(?i)(?:for payment to|to VPA|at|towards)\\s+([A-Za-z0-9@._\\-\\s]{2,50}?)(?:\\s+(?:on|via|using|with|Ref|UTR|Avl|available)|[.,;\\r\\n]|$)"
     );
     private static final Pattern DATE_PAT = Pattern.compile(
             "(\\d{2}[/-]\\d{2}[/-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2}|\\d{2}\\s+[A-Za-z]{3}\\s+\\d{4})"
@@ -62,6 +62,7 @@ public class EmailAlertParserService {
         }
 
         boolean isDebit = lower.contains("debited") || lower.contains("spent") || lower.contains("upi txn")
+                || lower.contains("has been used for") || lower.contains("purchase transaction")
                 || lower.contains("payment successful") || lower.contains("withdrawn");
         boolean isCredit = lower.contains("credited") || lower.contains("refund");
         if (!isDebit && !isCredit) {

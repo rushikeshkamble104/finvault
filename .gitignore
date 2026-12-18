@@ -26,13 +26,20 @@ backend/target/
 backend/.mvn/timing.properties
 backend/.mvn/wrapper/maven-wrapper.jar
 
-# Python / Worker
+# Python / Worker / Vault Service
 worker/.venv/
 worker/venv/
 worker/__pycache__/
 worker/**/__pycache__/
 worker/.pytest_cache/
+vault-service/.venv/
+vault-service/venv/
+vault-service/__pycache__/
+vault-service/**/__pycache__/
+vault-service/.pytest_cache/
 *.pyc
+*.db
+*.sqlite
 
 # Node / React Frontend
 frontend/node_modules/

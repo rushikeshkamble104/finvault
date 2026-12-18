@@ -1,11 +1,15 @@
 import { useState } from 'react';
-import { CheckCircle2, CreditCard, Wifi } from 'lucide-react';
-import { formatINR, humanizeCode } from '../api/client';
+import { CheckCircle2, CreditCard, Eye, EyeOff, Pencil, Trash2, Wifi } from 'lucide-react';
+import { api, formatINR, humanizeCode } from '../api/client';
 import { DetectedCard } from '../types/finance';
 
 interface CardStackProps {
   cards: DetectedCard[];
   title?: string;
+  secretIdMap?: Record<string, number>;
+  allowReveal?: boolean;
+  onEditCard?: (card: DetectedCard, secretId?: number, revealedFields?: Record<string, string>) => void;
+  onDeleteCard?: (secretId: number) => void;
 }
 
 const CARD_THEMES: Record<string, string> = {
@@ -17,14 +21,50 @@ const CARD_THEMES: Record<string, string> = {
   SBI: 'from-sky-950 via-blue-900 to-slate-900 border-sky-500/30',
 };
 
-export function CardStack({ cards, title = 'Your Credit Cards' }: CardStackProps) {
+export function CardStack({ cards, title = 'Your Credit Cards', secretIdMap, allowReveal = false, onEditCard, onDeleteCard }: CardStackProps) {
   const [activeIdx, setActiveIdx] = useState(0);
+  const [revealedCardNum, setRevealedCardNum] = useState<string | null>(null);
+  const [revealedSecretId, setRevealedSecretId] = useState<number | null>(null);
 
   if (cards.length === 0) {
     return null;
   }
 
   const active = cards[activeIdx] ?? cards[0];
+  const activeKey = `${active.issuer}_${active.last4}`;
+  const activeSecretId = secretIdMap?.[activeKey] ?? active.secretId;
+  const isShowingFull = allowReveal && Boolean(activeSecretId) && revealedSecretId === activeSecretId && Boolean(revealedCardNum);
+
+  const handleToggleReveal = async () => {
+    if (!allowReveal || !activeSecretId) return;
+    if (isShowingFull) {
+      setRevealedSecretId(null);
+      setRevealedCardNum(null);
+      return;
+    }
+    try {
+      const res = await api.revealVaultSecret(activeSecretId);
+      const num = res.fields?.cardNumber || res.fields?.cardLast4 || '';
+      setRevealedCardNum(num);
+      setRevealedSecretId(activeSecretId);
+    } catch {
+      // Ignore if locked
+    }
+  };
+
+  const handleEdit = async () => {
+    if (!onEditCard) return;
+    if (activeSecretId) {
+      try {
+        const res = await api.revealVaultSecret(activeSecretId);
+        onEditCard(active, activeSecretId, res.fields);
+        return;
+      } catch {
+        // fallback without revealed fields
+      }
+    }
+    onEditCard(active, activeSecretId);
+  };
   const stacked = [
     ...cards.filter((_, idx) => idx !== activeIdx).slice(0, 5),
     active,
@@ -54,12 +94,19 @@ export function CardStack({ cards, title = 'Your Credit Cards' }: CardStackProps
               const gradient = CARD_THEMES[card.issuer] ?? 'from-slate-800 via-slate-900 to-zinc-950 border-slate-600/30';
               const isFront = pos === stacked.length - 1;
               return (
-                <button
+                <div
                   key={`${card.issuer}_${card.last4}`}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setActiveIdx(origIndex >= 0 ? origIndex : 0)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setActiveIdx(origIndex >= 0 ? origIndex : 0);
+                    }
+                  }}
                   style={{ zIndex: 10 + pos }}
-                  className={`relative block w-full rounded-2xl border bg-gradient-to-br ${gradient} p-5 text-left text-white shadow-xl transition-all duration-200 ${
+                  className={`relative block w-full cursor-pointer rounded-2xl border bg-gradient-to-br ${gradient} p-5 text-left text-white shadow-xl transition-all duration-200 ${
                     isFront ? 'ring-2 ring-emerald-400/60' : 'opacity-95 hover:-translate-y-2'
                   }`}
                 >
@@ -88,16 +135,34 @@ export function CardStack({ cards, title = 'Your Credit Cards' }: CardStackProps
                     <div className="h-7 w-10 rounded-md border border-amber-200/40 bg-gradient-to-br from-amber-200/80 to-amber-400/60" />
                   </div>
 
-                  <div className="mt-4 flex items-end justify-between">
-                    <div className="font-mono text-base tracking-[0.22em] text-white/95">
-                      •••• •••• •••• {card.last4}
+                  <div className="mt-4 flex items-end justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="whitespace-nowrap font-mono text-sm tracking-[0.15em] text-white/95">
+                        {isFront && isShowingFull && revealedCardNum
+                          ? revealedCardNum.replace(/(.{4})/g, '$1 ').trim()
+                          : `•••• •••• •••• ${card.last4}`}
+                      </span>
+                      {allowReveal && isFront && activeSecretId && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleReveal();
+                          }}
+                          title={isShowingFull ? 'Hide card number' : 'Show full card number'}
+                          aria-label={isShowingFull ? 'Hide card number' : 'Show full card number'}
+                          className="shrink-0 rounded-md bg-white/10 p-1 text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+                        >
+                          {isShowingFull ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      )}
                     </div>
-                    <div className="text-right text-xs">
+                    <div className="shrink-0 whitespace-nowrap text-right text-xs">
                       <div className="text-[10px] text-white/60">Latest Due</div>
                       <div className="font-semibold">{formatINR(card.statementDue ?? 0)}</div>
                     </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -111,9 +176,42 @@ export function CardStack({ cards, title = 'Your Credit Cards' }: CardStackProps
                 <div className="text-xs uppercase tracking-wider text-slate-500">{humanizeCode(active.issuer)}</div>
                 <div className="text-lg font-semibold">{active.cardName || `Card **${active.last4}`}</div>
               </div>
-              <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs dark:bg-slate-800">
-                **{active.last4}
-              </span>
+              <div className="flex items-center gap-1.5">
+                {allowReveal && activeSecretId && (
+                  <button
+                    type="button"
+                    onClick={handleToggleReveal}
+                    title={isShowingFull ? 'Hide card number' : 'Reveal saved card number'}
+                    className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    {isShowingFull ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                )}
+                {onEditCard && (
+                  <button
+                    type="button"
+                    onClick={handleEdit}
+                    title="Edit card details"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Edit
+                  </button>
+                )}
+                {onDeleteCard && activeSecretId && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteCard(activeSecretId)}
+                    title="Remove card from Vault"
+                    className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:text-rose-500 dark:border-slate-700"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs dark:bg-slate-800">
+                  **{active.last4}
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-sm">

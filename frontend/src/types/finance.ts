@@ -36,6 +36,8 @@ export interface PortfolioSummary {
     invested_value: number;
   }>;
   cashflow: {
+    cashflow_month?: string;
+    is_current_month?: boolean;
     monthly_income: number;
     monthly_spend: number;
     total_transactions: number;
@@ -43,6 +45,13 @@ export interface PortfolioSummary {
   creditUtilization: {
     total_limit: number;
     total_due: number;
+    latest_period?: string | null;
+    fy_label?: string;
+    fy_cycles?: number;
+    fy_total_due?: number;
+    fy_total_limit?: number;
+    fy_utilization_pct?: number;
+    fy_peak_pct?: number;
   };
 }
 
@@ -58,6 +67,39 @@ export interface TrendsOverview {
     statement_due: number;
     utilization_pct: number;
   }>;
+  bySourceMonthly?: Array<{
+    month: string;
+    source_label: string;
+    bank_name: string;
+    product_name: string;
+    is_credit_card: boolean;
+    income: number;
+    spend: number;
+  }>;
+  cardsAndAccounts?: Array<{
+    bank_name: string;
+    product_name: string;
+    source_label: string;
+    is_credit_card: boolean;
+    txn_count: number;
+    total_income: number;
+    total_spend: number;
+    latest_due: number;
+    credit_limit: number;
+    latest_period?: string | null;
+    utilization_pct: number;
+  }>;
+  filterOptions?: {
+    banks: string[];
+    cards: Array<{
+      bank_name: string;
+      product_name: string;
+      source_label: string;
+      is_credit_card: boolean;
+    }>;
+    years: string[];
+    months: string[];
+  };
 }
 
 export interface SystemHealth {
@@ -68,6 +110,7 @@ export interface SystemHealth {
   components: {
     postgres: { status: string; error?: string };
     worker: { status: string; url?: string; error?: string };
+    vaultService?: { status: string; url?: string; error?: string };
     ollama: { status: string; url?: string; error?: string };
     vault: { initialized: boolean; unlocked: boolean };
   };
@@ -82,6 +125,9 @@ export interface TransactionRow {
   txn_type: 'DEBIT' | 'CREDIT';
   category: string;
   source: 'PDF' | 'EMAIL_BODY' | 'MANUAL';
+  bank_name?: string | null;
+  product_name?: string | null;
+  source_label?: string | null;
 }
 
 export interface GmailAccountRow {
@@ -90,6 +136,14 @@ export interface GmailAccountRow {
   last_synced_at?: string | null;
   last_message_id?: string | null;
   sync_status: string;
+}
+
+export interface LocalMailboxCandidate {
+  path: string;
+  kind: string;
+  name: string;
+  importable: boolean;
+  note: string;
 }
 
 export interface DocumentRow {
@@ -135,23 +189,81 @@ export interface VaultSecretLabel {
     hasName?: boolean;
     fullName?: string;
     hasDob?: boolean;
+    dobMasked?: string;
     hasPan?: boolean;
+    panMasked?: string;
+    hasMobile?: boolean;
+    mobileMasked?: string;
     cardLast4?: string;
+    cardName?: string;
     hasFullCard?: boolean;
+    accountLast4?: string;
+    hasAccountNumber?: boolean;
     hasCustomerId?: boolean;
+    hasCustomPassword?: boolean;
   };
+}
+
+export interface VaultReadiness {
+  initialized: boolean;
+  unlocked: boolean;
+  ready: boolean;
+  hasName?: boolean;
+  firstName?: string;
+  fullName?: string;
+  hasDob?: boolean;
+  dobMasked?: string;
+  hasPan?: boolean;
+  panMasked?: string;
+  hasMobile?: boolean;
+  mobileMasked?: string;
+  missingFields: string[];
 }
 
 export interface DetectedCard {
   issuer: string;
   last4: string;
   cardName?: string;
+  secretId?: number;
   periodYm?: string;
   creditLimit?: number;
   statementDue?: number;
   utilizationPct?: number;
   autoSaved?: boolean;
   source?: string;
+}
+
+export interface AskedField {
+  key: string;
+  label: string;
+  reason: string;
+  suggestedTarget: 'CARD' | 'BANK' | 'IDENTITY';
+  required?: boolean;
+  inVault: boolean;
+  hasBankOverride?: boolean;
+  currentMasked?: string;
+}
+
+export interface PendingUnlockGroup {
+  bank_name: string;
+  product_name: string;
+  issuerName: string;
+  cardOrAccountName: string;
+  last4?: string | null;
+  targetSection: 'CARD' | 'BANK';
+  lockedCount: number;
+  periods: string[];
+  sampleHint: string;
+  askedFields: AskedField[];
+  note: string;
+}
+
+export interface VaultPendingRequest {
+  targetSection: 'CARD' | 'BANK';
+  bankName: string;
+  last4?: string | null;
+  askedFields: AskedField[];
+  note: string;
 }
 
 export interface LockedDocumentRow {
@@ -166,6 +278,9 @@ export interface LockedDocumentRow {
   issuerName?: string;
   cardOrAccountName?: string;
   last4?: string | null;
+  targetSection?: 'CARD' | 'BANK';
+  askedFields?: AskedField[];
+  vaultNote?: string;
   vaultUnlocked?: boolean;
   vaultCardNumber?: string | null;
   vaultCustomerId?: string | null;

@@ -24,6 +24,7 @@ spring:
 finvault:
   storage-root: ${FINVAULT_STORAGE_ROOT:${user.home}/finance-vault}
   worker-url: ${FINVAULT_WORKER_URL:http://127.0.0.1:8001}
+  vault-service-url: ${FINVAULT_VAULT_SERVICE_URL:http://127.0.0.1:8002}
   ollama-url: ${FINVAULT_OLLAMA_URL:http://127.0.0.1:11434}
   ollama-model: ${FINVAULT_OLLAMA_MODEL:qwen2.5-coder:3b}
   ollama-keep-alive: ${FINVAULT_OLLAMA_KEEP_ALIVE:2m}

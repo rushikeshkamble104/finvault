@@ -45,4 +45,26 @@ public class PythonWorkerClient {
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {});
     }
+
+    public Map<String, Object> discoverLocalMailboxes() {
+        return restClient.get()
+                .uri("/mailbox/discover")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> extractLocalMailbox(String sourcePath, String afterDate, int maxMessages) {
+        Map<String, Object> payload = new java.util.HashMap<>();
+        payload.put("source_path", sourcePath);
+        if (afterDate != null && !afterDate.isBlank()) {
+            payload.put("after_date", afterDate.trim());
+        }
+        payload.put("max_messages", maxMessages);
+        return restClient.post()
+                .uri("/mailbox/extract")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
 }

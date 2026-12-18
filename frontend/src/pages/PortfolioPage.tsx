@@ -1,5 +1,5 @@
 import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
-import { formatINR } from '../api/client';
+import { formatINR, humanizeCode } from '../api/client';
 import { CardStack } from '../components/CardStack';
 import { DetectedCard, PortfolioSummary } from '../types/finance';
 
@@ -22,9 +22,17 @@ export function PortfolioPage({ summary, cards }: PortfolioPageProps) {
   const gain = netWorth - invested;
   const monthlyIncome = Number(summary?.cashflow.monthly_income ?? 0);
   const monthlySpend = Number(summary?.cashflow.monthly_spend ?? 0);
+  const cashflowMonth = summary?.cashflow.cashflow_month;
+  const isCurrentMonth = summary?.cashflow.is_current_month ?? true;
   const ccLimit = Number(summary?.creditUtilization.total_limit ?? 0);
   const ccDue = Number(summary?.creditUtilization.total_due ?? 0);
-  const utilPct = ccLimit > 0 ? ((ccDue / ccLimit) * 100).toFixed(1) : '0.0';
+  const fyLabel = summary?.creditUtilization.fy_label ?? 'FY';
+  const fyCycles = Number(summary?.creditUtilization.fy_cycles ?? 0);
+  const fyDue = Number(summary?.creditUtilization.fy_total_due ?? 0);
+  const fyPeak = Number(summary?.creditUtilization.fy_peak_pct ?? 0);
+  const fyPct = Number(summary?.creditUtilization.fy_utilization_pct ?? 0);
+  const latestPct = ccLimit > 0 ? ((ccDue / ccLimit) * 100).toFixed(1) : '0.0';
+  const displayUtilPct = fyCycles > 0 ? fyPct.toFixed(1) : latestPct;
 
   const allocationData = (summary?.allocation ?? []).map((item) => ({
     name: item.asset_type,
@@ -49,14 +57,18 @@ export function PortfolioPage({ summary, cards }: PortfolioPageProps) {
           sub={invested > 0 ? `${((gain / invested) * 100).toFixed(1)}% overall` : 'Add holdings to track'}
         />
         <StatCard
-          label="This Month Cashflow"
+          label={isCurrentMonth ? 'This Month Cashflow' : 'Latest Month Cashflow'}
           value={`${formatINR(monthlyIncome - monthlySpend)}`}
-          sub={`In ${formatINR(monthlyIncome)} · Out ${formatINR(monthlySpend)}`}
+          sub={`${cashflowMonth ? `${humanizeCode(cashflowMonth)} · ` : ''}In ${formatINR(monthlyIncome)} · Out ${formatINR(monthlySpend)}`}
         />
         <StatCard
-          label="Credit Utilization"
-          value={`${utilPct}%`}
-          sub={`${formatINR(ccDue)} / ${formatINR(ccLimit)} limit`}
+          label={`Credit Utilization (${fyLabel})`}
+          value={`${displayUtilPct}%`}
+          sub={
+            fyCycles > 0
+              ? `${formatINR(fyDue)} across ${fyCycles} cycles · Peak ${fyPeak.toFixed(1)}% · Current limit ${formatINR(ccLimit)}`
+              : `${formatINR(ccDue)} / ${formatINR(ccLimit)} limit`
+          }
         />
       </div>
 

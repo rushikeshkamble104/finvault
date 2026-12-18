@@ -1,5 +1,6 @@
 package com.finvault.vault;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -31,25 +32,74 @@ public class VaultCryptoService {
     private static final String VERIFIER_PLAINTEXT = "FINVAULT_VERIFIED_V1";
 
     private final JdbcTemplate jdbc;
+    private final VaultServiceClient remoteClient;
     private final SecureRandom secureRandom = new SecureRandom();
     private volatile SecretKey activeKey;
 
     public VaultCryptoService(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
+
+    @Autowired
+    public VaultCryptoService(JdbcTemplate jdbc, VaultServiceClient remoteClient) {
         this.jdbc = jdbc;
+        this.remoteClient = remoteClient;
+    }
+
+    public boolean usingRemoteService() {
+        return remoteClient != null && remoteClient.isAvailable();
+    }
+
+    private void ensureLegacyMigratedToRemote() {
+        if (!usingRemoteService()) return;
+        Map<String, Object> st = remoteClient.status();
+        if (st != null && Boolean.TRUE.equals(st.get("initialized"))) {
+            return;
+        }
+        List<Map<String, Object>> cfgRows = jdbc.queryForList(
+                "SELECT kdf_algorithm, kdf_iterations, salt_b64, verifier_cipher_b64, verifier_iv_b64 FROM vault_config WHERE id = 1"
+        );
+        if (cfgRows.isEmpty()) return;
+        Map<String, Object> cfg = cfgRows.get(0);
+        List<Map<String, Object>> secretRows = jdbc.queryForList(
+                "SELECT label, bank_name, product_name, encrypted_payload, iv_b64 FROM vault_secrets ORDER BY id"
+        );
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("kdf_algorithm", cfg.get("kdf_algorithm"));
+        payload.put("kdf_iterations", cfg.get("kdf_iterations"));
+        payload.put("salt_b64", cfg.get("salt_b64"));
+        payload.put("verifier_cipher_b64", cfg.get("verifier_cipher_b64"));
+        payload.put("verifier_iv_b64", cfg.get("verifier_iv_b64"));
+        payload.put("secrets", secretRows);
+        remoteClient.migrateFromLegacy(payload);
     }
 
     public boolean isInitialized() {
+        if (usingRemoteService()) {
+            ensureLegacyMigratedToRemote();
+            Map<String, Object> st = remoteClient.status();
+            return st != null && Boolean.TRUE.equals(st.get("initialized"));
+        }
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM vault_config WHERE id = 1", Integer.class);
         return count != null && count > 0;
     }
 
     public boolean isUnlocked() {
+        if (usingRemoteService()) {
+            Map<String, Object> st = remoteClient.status();
+            return st != null && Boolean.TRUE.equals(st.get("unlocked"));
+        }
         return activeKey != null;
     }
 
     public synchronized void initializeVault(String masterPassphrase) {
         if (masterPassphrase == null || masterPassphrase.length() < 8) {
             throw new IllegalArgumentException("Master passphrase must be at least 8 characters");
+        }
+        if (usingRemoteService()) {
+            ensureLegacyMigratedToRemote();
+            remoteClient.init(masterPassphrase);
+            return;
         }
         if (isInitialized()) {
             throw new IllegalStateException("Vault is already initialized");
@@ -74,6 +124,16 @@ public class VaultCryptoService {
     }
 
     public synchronized boolean unlockVault(String masterPassphrase) {
+        if (usingRemoteService()) {
+            ensureLegacyMigratedToRemote();
+            try {
+                return remoteClient.unlock(masterPassphrase);
+            } catch (org.springframework.web.client.HttpClientErrorException.Unauthorized e) {
+                return false;
+            } catch (org.springframework.web.client.HttpClientErrorException.BadRequest e) {
+                throw new IllegalStateException("Vault is not initialized yet");
+            }
+        }
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT kdf_iterations, salt_b64, verifier_cipher_b64, verifier_iv_b64 FROM vault_config WHERE id = 1"
         );
@@ -100,15 +160,25 @@ public class VaultCryptoService {
     }
 
     public synchronized void lockVault() {
+        if (usingRemoteService()) {
+            remoteClient.lock();
+        }
         this.activeKey = null;
     }
 
     public EncryptedPayload encrypt(String plaintext) {
+        if (usingRemoteService()) {
+            Map<String, Object> res = remoteClient.encrypt(plaintext);
+            return new EncryptedPayload(String.valueOf(res.get("cipherB64")), String.valueOf(res.get("ivB64")));
+        }
         SecretKey key = requireKey();
         return encryptWithKey(key, plaintext);
     }
 
     public String decrypt(String cipherB64, String ivB64) {
+        if (usingRemoteService()) {
+            return remoteClient.decrypt(cipherB64, ivB64);
+        }
         SecretKey key = requireKey();
         return decryptWithKey(key, cipherB64, ivB64);
     }

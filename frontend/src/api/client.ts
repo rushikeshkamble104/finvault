@@ -8,6 +8,7 @@ import {
   Holding,
   HoldingInput,
   LockedDocumentRow,
+  PendingUnlockGroup,
   PortfolioSummary,
   SyncJobRow,
   SystemHealth,
@@ -34,7 +35,22 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getHealth: () => request<SystemHealth>('/api/health'),
   getPortfolioSummary: () => request<PortfolioSummary>('/api/portfolio/summary'),
-  getTrendsOverview: () => request<TrendsOverview>('/api/trends/overview'),
+  getTrendsOverview: (params?: {
+    bank?: string;
+    accountType?: string;
+    card?: string;
+    year?: string;
+    month?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.bank) qs.set('bank', params.bank);
+    if (params?.accountType) qs.set('accountType', params.accountType);
+    if (params?.card) qs.set('card', params.card);
+    if (params?.year) qs.set('year', params.year);
+    if (params?.month) qs.set('month', params.month);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<TrendsOverview>(`/api/trends/overview${suffix}`);
+  },
   getHoldings: (assetType?: string) =>
     request<Holding[]>(assetType ? `/api/holdings?assetType=${encodeURIComponent(assetType)}` : '/api/holdings'),
   createHolding: (payload: HoldingInput) =>
@@ -60,11 +76,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ question }),
     }),
-  getTransactions: (params?: { search?: string; txnType?: string; category?: string }) => {
+  getTransactions: (params?: {
+    search?: string;
+    txnType?: string;
+    category?: string;
+    bank?: string;
+    accountType?: string;
+    card?: string;
+    year?: string;
+    month?: string;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.txnType) qs.set('txnType', params.txnType);
     if (params?.category) qs.set('category', params.category);
+    if (params?.bank) qs.set('bank', params.bank);
+    if (params?.accountType) qs.set('accountType', params.accountType);
+    if (params?.card) qs.set('card', params.card);
+    if (params?.year) qs.set('year', params.year);
+    if (params?.month) qs.set('month', params.month);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<TransactionRow[]>(`/api/transactions${suffix}`);
   },
@@ -80,10 +110,17 @@ export const api = {
   getGmailOAuthStatus: () => request<{ configured: boolean }>('/api/gmail/oauth/status'),
   getGmailOAuthUrl: (emailHint?: string) =>
     request<{ url: string }>(`/api/gmail/oauth/url${emailHint ? `?emailHint=${encodeURIComponent(emailHint)}` : ''}`),
-  triggerGmailSync: (accountId: number, yearsBack: number, includeEmailBodies: boolean) =>
+  triggerGmailSync: (accountId: number, yearsBack: number, includeEmailBodies: boolean, focusScope = 'ALL') =>
     request<Record<string, unknown>>('/api/gmail/sync', {
       method: 'POST',
-      body: JSON.stringify({ accountId, yearsBack, includeEmailBodies }),
+      body: JSON.stringify({ accountId, yearsBack, includeEmailBodies, focusScope }),
+    }),
+  discoverLocalMailboxes: () =>
+    request<{ candidates: import('../types/finance').LocalMailboxCandidate[] }>('/api/local-mail/discover'),
+  importLocalMailbox: (sourcePath: string, afterDate?: string, maxMessages = 2000, focusScope = 'ALL') =>
+    request<Record<string, unknown>>('/api/local-mail/import', {
+      method: 'POST',
+      body: JSON.stringify({ sourcePath, afterDate: afterDate || null, maxMessages, focusScope }),
     }),
   getDocuments: () => request<DocumentRow[]>('/api/documents'),
   getLockedDocuments: () => request<LockedDocumentRow[]>('/api/documents/locked'),
@@ -107,6 +144,12 @@ export const api = {
     return res.json() as Promise<{ documentId: number; status: string; transactionsInserted: number; holdingsInserted: number }>;
   },
   getVaultSecrets: () => request<VaultSecretLabel[]>('/api/vault/secrets'),
+  getVaultReadiness: () => request<import('../types/finance').VaultReadiness>('/api/vault/readiness'),
+  getPendingUnlocks: () => request<PendingUnlockGroup[]>('/api/vault/pending-unlocks'),
+  revealVaultSecret: (id: number) =>
+    request<{ id: number; label: string; bank_name?: string; product_name?: string; fields: Record<string, string> }>(
+      `/api/vault/secrets/${id}/reveal`
+    ),
   getDetectedCards: () => request<DetectedCard[]>('/api/vault/detected-cards'),
   saveVaultSecret: (payload: { label: string; bankName: string; productName: string; secretJson: string }) =>
     request<{ saved: boolean; label: string }>('/api/vault/secrets', {

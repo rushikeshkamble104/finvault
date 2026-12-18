@@ -20,6 +20,7 @@ class VaultStorageServiceTest {
         AppProperties props = new AppProperties(
                 tempDir.toString(),
                 "http://127.0.0.1:8001",
+                "http://127.0.0.1:8002",
                 "http://127.0.0.1:11434",
                 "qwen2.5:1.5b",
                 "2m",

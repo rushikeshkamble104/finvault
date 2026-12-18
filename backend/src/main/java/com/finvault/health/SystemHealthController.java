@@ -37,6 +37,9 @@ public class SystemHealthController {
         Map<String, Object> components = new LinkedHashMap<>();
         components.put("postgres", checkPostgres());
         components.put("worker", checkHttp(properties.workerUrl() + "/health"));
+        if (properties.vaultServiceUrl() != null && !properties.vaultServiceUrl().isBlank()) {
+            components.put("vaultService", checkHttp(properties.vaultServiceUrl() + "/health"));
+        }
         components.put("ollama", checkHttp(properties.ollamaUrl() + "/api/tags"));
         components.put("vault", Map.of(
                 "initialized", vaultCrypto.isInitialized(),

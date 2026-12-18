@@ -12,7 +12,6 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.nio.charset.StandardCharsets;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -37,6 +36,7 @@ public class GmailSyncService {
     private final GmailOAuthService oauthService;
     private final StatementIngestionService statementIngestion;
     private final EmailAlertParserService emailAlertParser;
+    private final FinanceEmailSupport emailSupport;
     private final JdbcTemplate jdbc;
     private final RestClient restClient;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
@@ -45,12 +45,14 @@ public class GmailSyncService {
             GmailOAuthService oauthService,
             StatementIngestionService statementIngestion,
             EmailAlertParserService emailAlertParser,
+            FinanceEmailSupport emailSupport,
             JdbcTemplate jdbc,
             RestClient.Builder restClientBuilder
     ) {
         this.oauthService = oauthService;
         this.statementIngestion = statementIngestion;
         this.emailAlertParser = emailAlertParser;
+        this.emailSupport = emailSupport;
         this.jdbc = jdbc;
         this.restClient = restClientBuilder.build();
     }
@@ -68,33 +70,40 @@ public class GmailSyncService {
     }
 
     public Map<String, Object> startSyncAsync(Long accountId, int yearsBack, boolean includeEmailBodies) {
+        return startSyncAsync(accountId, yearsBack, includeEmailBodies, "ALL");
+    }
+
+    public Map<String, Object> startSyncAsync(Long accountId, int yearsBack, boolean includeEmailBodies, String focusScope) {
         String accessToken = oauthService.mintAccessToken(accountId);
         int boundedYears = Math.max(1, Math.min(yearsBack, 5));
+        String normalizedScope = (focusScope == null || focusScope.isBlank()) ? "ALL" : focusScope.trim().toUpperCase();
 
         Long jobId = jdbc.queryForObject(
                 """
                 INSERT INTO sync_jobs (account_id, sync_mode, status, current_stage, last_item)
-                VALUES (?, ?, 'RUNNING', 'Starting Gmail query...', '')
+                VALUES (?, ?, 'RUNNING', 'Starting Gmail query...', ?)
                 RETURNING id
                 """,
                 Long.class,
                 accountId,
-                boundedYears >= 5 ? "FULL_5Y" : "INCREMENTAL"
+                boundedYears >= 5 ? "FULL_5Y" : "INCREMENTAL",
+                "Scope: " + normalizedScope
         );
 
         CompletableFuture.runAsync(
-                () -> runSync(jobId, accountId, accessToken, boundedYears, includeEmailBodies),
+                () -> runSync(jobId, accountId, accessToken, boundedYears, includeEmailBodies, normalizedScope),
                 syncExecutor
         );
 
         return Map.of(
                 "jobId", jobId,
                 "status", "RUNNING",
+                "focusScope", normalizedScope,
                 "currentStage", "Starting Gmail query..."
         );
     }
 
-    private void runSync(Long jobId, Long accountId, String accessToken, int boundedYears, boolean includeEmailBodies) {
+    private void runSync(Long jobId, Long accountId, String accessToken, int boundedYears, boolean includeEmailBodies, String focusScope) {
         String afterDate = LocalDate.now().minusYears(boundedYears).format(GMAIL_DATE_FMT);
         int maxMessages = boundedYears >= 5 ? 1000 : 300;
         int scanned = 0;
@@ -107,9 +116,10 @@ public class GmailSyncService {
             Set<String> alreadyProcessedDocs = loadProcessedDocMessageIds();
             Set<String> alreadyProcessedTxns = loadProcessedTxnMessageIds();
 
-            updateProgress(jobId, "Searching PDF statement emails...", "", scanned, pdfsSaved, emailsParsed, txnsInserted);
-            String pdfQuery = "has:attachment filename:pdf after:" + afterDate
-                    + " (statement OR bill OR \"credit card\" OR bank OR CAS OR NSDL OR CDSL)";
+            updateProgress(jobId, "Searching PDF statement emails (" + focusScope + ")...", "", scanned, pdfsSaved, emailsParsed, txnsInserted);
+            String pdfQuery = "SBI_HSBC".equals(focusScope)
+                    ? "has:attachment filename:pdf after:" + afterDate + " ((SBI (\"e-account\" OR \"account statement\" OR statement)) OR (HSBC (\"credit card\" OR statement)))"
+                    : "has:attachment filename:pdf after:" + afterDate + " (statement OR bill OR \"credit card\" OR bank OR CAS OR NSDL OR CDSL)";
             List<String> pdfMsgIds = listMessageIds(jobId, accessToken, pdfQuery, maxMessages, scanned, pdfsSaved, emailsParsed, txnsInserted);
 
             for (int i = 0; i < pdfMsgIds.size(); i++) {
@@ -136,7 +146,7 @@ public class GmailSyncService {
                         subject,
                         scanned, pdfsSaved, emailsParsed, txnsInserted
                 );
-                int[] counts = processPdfAttachments(jobId, accountId, accessToken, msgId, msg, scanned, pdfsSaved, emailsParsed, txnsInserted);
+                int[] counts = processPdfAttachments(jobId, accountId, accessToken, msgId, msg, scanned, pdfsSaved, emailsParsed, txnsInserted, focusScope);
                 pdfsSaved += counts[0];
                 txnsInserted += counts[1];
                 alreadyProcessedDocs.add(msgId);
@@ -150,9 +160,10 @@ public class GmailSyncService {
             }
 
             if (includeEmailBodies) {
-                updateProgress(jobId, "Searching transaction alert emails...", "", scanned, pdfsSaved, emailsParsed, txnsInserted);
-                String alertQuery = "after:" + afterDate
-                        + " (debited OR credited OR \"spent on\" OR \"transaction alert\" OR UPI)";
+                updateProgress(jobId, "Searching transaction alert emails (" + focusScope + ")...", "", scanned, pdfsSaved, emailsParsed, txnsInserted);
+                String alertQuery = "SBI_HSBC".equals(focusScope)
+                        ? "after:" + afterDate + " ((cbssbi OR (SBI (debited OR credited OR \"A/c\" OR \"e-account\"))) OR (HSBC (\"credit card\" OR spent OR debited OR transaction OR statement)))"
+                        : "after:" + afterDate + " (debited OR credited OR \"spent on\" OR \"transaction alert\" OR UPI)";
                 List<String> alertMsgIds = listMessageIds(jobId, accessToken, alertQuery, maxMessages, scanned, pdfsSaved, emailsParsed, txnsInserted);
 
                 for (int i = 0; i < alertMsgIds.size(); i++) {
@@ -173,7 +184,7 @@ public class GmailSyncService {
 
                     Map<String, Object> msg = fetchMessage(jobId, accessToken, msgId, scanned, pdfsSaved, emailsParsed, txnsInserted);
                     emailsParsed++;
-                    if (processEmailAlert(accountId, msgId, msg)) {
+                    if (processEmailAlert(accountId, msgId, msg, focusScope)) {
                         txnsInserted++;
                     }
                     alreadyProcessedTxns.add(msgId);
@@ -385,7 +396,8 @@ public class GmailSyncService {
             int scanned,
             int pdfsSaved,
             int emailsParsed,
-            int txnsInserted
+            int txnsInserted,
+            String focusScope
     ) throws Exception {
         int pdfs = 0;
         int txns = 0;
@@ -395,14 +407,17 @@ public class GmailSyncService {
         String subject = extractHeader((Map<String, Object>) payload, "Subject");
         String from = extractHeader((Map<String, Object>) payload, "From");
         String bodyText = extractPlainText((Map<String, Object>) payload);
-        String passwordHint = extractPasswordHint(bodyText);
+        if (!emailSupport.matchesFocusScope(focusScope, from, subject, bodyText)) {
+            return new int[]{0, 0};
+        }
+        String passwordHint = emailSupport.extractPasswordHint(bodyText);
         Instant receivedAt = extractMessageInstant(msg);
         LocalDate msgDate = receivedAt.atZone(ZoneOffset.UTC).toLocalDate();
         String periodYm = String.format("%04d_%02d", msgDate.getYear(), msgDate.getMonthValue());
-        String bankName = inferBankName(from, subject);
-        String productName = inferProductName(subject);
+        String bankName = emailSupport.inferBankName(from, subject);
+        String productName = emailSupport.inferProductName(subject);
 
-        archiveFinanceEmail(accountId, msgId, from, subject, bodyText, receivedAt, bankName, "STATEMENT_EMAIL");
+        emailSupport.archiveFinanceEmail(accountId, msgId, from, subject, bodyText, receivedAt, bankName, "STATEMENT_EMAIL");
 
         List<Map<String, Object>> parts = new java.util.ArrayList<>();
         collectParts((Map<String, Object>) payload, parts);
@@ -476,12 +491,12 @@ public class GmailSyncService {
                 String from = extractHeader(payload, "From");
                 rawForHint = extractPlainText(payload);
                 Instant receivedAt = extractMessageInstant(msg);
-                inferredBank = inferBankName(from, subject);
-                archiveFinanceEmail(acctId, msgId, from, subject, rawForHint, receivedAt, inferredBank, "STATEMENT_EMAIL");
+                inferredBank = emailSupport.inferBankName(from, subject);
+                emailSupport.archiveFinanceEmail(acctId, msgId, from, subject, rawForHint, receivedAt, inferredBank, "STATEMENT_EMAIL");
                 sleepQuietly(120);
             }
 
-            String hint = extractPasswordHint(rawForHint);
+            String hint = emailSupport.extractPasswordHint(rawForHint);
             jdbc.update(
                     """
                     UPDATE documents
@@ -497,87 +512,18 @@ public class GmailSyncService {
         return Map.of("updatedDocuments", updated);
     }
 
-    private void archiveFinanceEmail(
-            Long accountId,
-            String msgId,
-            String sender,
-            String subject,
-            String rawBody,
-            Instant receivedAt,
-            String bankName,
-            String category
-    ) {
-        if (msgId == null || msgId.isBlank()) return;
-        String cleanBody = stripHtmlAndCss(rawBody);
-        if (cleanBody.length() > 15000) {
-            cleanBody = cleanBody.substring(0, 15000);
-        }
-        jdbc.update(
-                """
-                INSERT INTO finance_emails (account_id, gmail_message_id, sender, subject, body_text, received_at, bank_name, category)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (gmail_message_id) DO UPDATE SET
-                    sender = EXCLUDED.sender,
-                    subject = EXCLUDED.subject,
-                    body_text = EXCLUDED.body_text,
-                    bank_name = EXCLUDED.bank_name
-                """,
-                accountId, msgId, sender, subject, cleanBody,
-                receivedAt != null ? Timestamp.from(receivedAt) : null,
-                bankName, category
-        );
-    }
-
-    private String stripHtmlAndCss(String rawBody) {
-        if (rawBody == null || rawBody.isBlank()) return "";
-        return rawBody
-                .replaceAll("(?is)<head\\b[^>]*>.*?</head>", " ")
-                .replaceAll("(?is)<style\\b[^>]*>.*?</style>", " ")
-                .replaceAll("(?is)<script\\b[^>]*>.*?</script>", " ")
-                .replaceAll("<[^>]+>", " ")
-                .replace("&nbsp;", " ")
-                .replace("&amp;", "&")
-                .replace("&bull;", "•")
-                .replace("&quot;", "\"")
-                .replaceAll("\\s+", " ")
-                .trim();
-    }
-
-    private String extractPasswordHint(String rawBody) {
-        String plain = stripHtmlAndCss(rawBody);
-        if (plain.isBlank()) return null;
-
-        String[] sentences = plain.split("(?<=[.!?])\\s+");
-        StringBuilder matched = new StringBuilder();
-        for (int i = 0; i < sentences.length; i++) {
-            String lower = sentences[i].toLowerCase();
-            if (lower.contains("password") || lower.contains("protected")) {
-                matched.append(sentences[i]);
-                if (i + 1 < sentences.length && matched.length() < 340) {
-                    String next = sentences[i + 1];
-                    if (!next.toLowerCase().contains("never ask for any confidential")) {
-                        matched.append(" ").append(next);
-                    }
-                }
-                break;
-            }
-        }
-        if (matched.length() > 0) {
-            String s = matched.toString().trim();
-            return s.length() > 450 ? s.substring(0, 450) + "..." : s;
-        }
-        return plain.length() > 300 ? plain.substring(0, 300) + "..." : plain;
-    }
-
     @SuppressWarnings("unchecked")
-    private boolean processEmailAlert(Long accountId, String msgId, Map<String, Object> msg) {
+    private boolean processEmailAlert(Long accountId, String msgId, Map<String, Object> msg, String focusScope) {
         if (msg == null || !(msg.get("payload") instanceof Map<?, ?> payload)) return false;
         String subject = extractHeader((Map<String, Object>) payload, "Subject");
         String from = extractHeader((Map<String, Object>) payload, "From");
         String bodyText = extractPlainText((Map<String, Object>) payload);
+        if (!emailSupport.matchesFocusScope(focusScope, from, subject, bodyText)) {
+            return false;
+        }
         Instant receivedAt = extractMessageInstant(msg);
         LocalDate msgDate = receivedAt.atZone(ZoneOffset.UTC).toLocalDate();
-        archiveFinanceEmail(accountId, msgId, from, subject, bodyText, receivedAt, inferBankName(from, subject), "TXN_ALERT");
+        emailSupport.archiveFinanceEmail(accountId, msgId, from, subject, bodyText, receivedAt, emailSupport.inferBankName(from, subject), "TXN_ALERT");
         return emailAlertParser.ingestAlertEmail(accountId, msgId, subject, bodyText, msgDate);
     }
 
@@ -628,30 +574,5 @@ public class GmailSyncService {
             }
         }
         return Instant.now();
-    }
-
-    private String inferBankName(String from, String subject) {
-        String s = ((from == null ? "" : from) + " " + (subject == null ? "" : subject)).toUpperCase();
-        if (s.contains("SCAPIA") || s.contains("FEDERAL")) return "Federal_Bank_Scapia";
-        if (s.contains("EXPERIAN")) return "Experian";
-        if (s.contains("HDFC")) return "HDFC_Bank";
-        if (s.contains("ICICI")) return "ICICI_Bank";
-        if (s.contains("SBI")) return "SBI";
-        if (s.contains("AXIS")) return "Axis_Bank";
-        if (s.contains("KOTAK")) return "Kotak_Bank";
-        if (s.contains("INDUSIND")) return "IndusInd_Bank";
-        if (s.contains("IDFC")) return "IDFC_FIRST";
-        if (s.contains("AU ") || s.contains("AUBANK")) return "AU_Bank";
-        if (s.contains("HSBC")) return "HSBC";
-        if (s.contains("SBM") || s.contains("STCB")) return "SBM_Bank";
-        if (s.contains("CDSL") || s.contains("NSDL") || s.contains("CAS")) return "CDSL_NSDL";
-        return "Other_Bank";
-    }
-
-    private String inferProductName(String subject) {
-        String s = (subject == null ? "" : subject).toUpperCase();
-        if (s.contains("CREDIT CARD") || s.contains("CARD STATEMENT")) return "Credit_Card";
-        if (s.contains("CAS") || s.contains("CDSL") || s.contains("NSDL")) return "CAS_Portfolio";
-        return "Bank_Account";
     }
 }

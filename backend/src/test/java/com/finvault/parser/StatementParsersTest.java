@@ -89,6 +89,17 @@ class StatementParsersTest {
         assertThat(realAlert.get().amount()).isEqualByComparingTo(new BigDecimal("559.30"));
         assertThat(realAlert.get().merchant()).isEqualTo("YOUSTA");
         assertThat(realAlert.get().txnType()).isEqualTo("DEBIT");
+
+        var hsbcAlert = emailParser.parseAlertText(
+                "You have used your HSBC Credit Card ending with 8549 for a purchase transaction",
+                "Dear Customer, We write to confirm that your Credit card no ending with 8549,has been used for INR 159.00 for payment to BUNDL TECHNOLOGIES PVT LT on 22 Jun 2026.",
+                LocalDate.of(2026, 6, 22)
+        );
+        assertThat(hsbcAlert).isPresent();
+        assertThat(hsbcAlert.get().amount()).isEqualByComparingTo(new BigDecimal("159.00"));
+        assertThat(hsbcAlert.get().merchant()).isEqualTo("BUNDL TECHNOLOGIES PVT LT");
+        assertThat(hsbcAlert.get().txnType()).isEqualTo("DEBIT");
+        assertThat(hsbcAlert.get().txnDate()).isEqualTo(LocalDate.of(2026, 6, 22));
     }
 
     @Test
@@ -156,5 +167,109 @@ class StatementParsersTest {
         var bomParsed = bankParser.parse(bomRaw, "Other_Bank", "Bank_Account", "2026_12");
         assertThat(bomParsed.holdings()).hasSize(1);
         assertThat(bomParsed.holdings().get(0).currentValue()).isEqualByComparingTo("12345.67");
+    }
+
+    @Test
+    void parsesSbiSavingsWithoutLoanBalanceInflationAndSkipsMitc() {
+        SbiBankStatementParserStrategy sbiParser = new SbiBankStatementParserStrategy();
+        Map<String, Object> sbiRaw = Map.of(
+                "pages", List.of(
+                        Map.of("page", 2, "text", "SAVINGS ACCOUNTS\nP SINGLE XXXXXXX9001 OPEN INR 1325.48 0.00 0.00 1325.48"),
+                        Map.of("page", 4, "text", """
+                                SAVING ACCOUNT
+                                XXXXXXX9001
+                                Available Balance 1325.48
+                                Multi-Option Deposit Balance 0.00
+                                TRANSACTION OVERVIEW
+                                Date Transaction Reference Ref.No./Chq.No. Credit Debit Balance
+                                Your Opening Balance on 01-05-25: 1918.00 null null null null
+                                UPI/CR/549700000001/AARAV/HDFC/9900000001/Paid
+                                11-05-25 - 200.00 - 2118.00
+                                16-05-25 DIRECT DR - 0 20929.00 1325.48
+                                Your Closing Balance on 30-11-26: 1325.48
+                                """),
+                        Map.of("page", 5, "text", """
+                                DL/TL ACCOUNT
+                                XXXXXXX1657
+                                TRANSACTION OVERVIEW
+                                Date Transaction Reference Ref.No./Chq.No. Credit Debit Balance
+                                16-05-25 O.S. DEPOSIT TRANSFER - 20929.00 0 697145.00
+                                """)
+                )
+        );
+        var sbiParsed = sbiParser.parse(sbiRaw, "SBI", "Bank_Account", "2026_12");
+        assertThat(sbiParsed.holdings()).hasSize(1);
+        assertThat(sbiParsed.holdings().get(0).currentValue()).isEqualByComparingTo("1325.48");
+        assertThat(sbiParsed.transactions()).hasSize(2);
+        assertThat(sbiParsed.transactions().get(0).txnType()).isEqualTo("CREDIT");
+        assertThat(sbiParsed.transactions().get(0).amount()).isEqualByComparingTo("200.00");
+        assertThat(sbiParsed.transactions().get(0).merchant()).isEqualTo("UPI: AARAV");
+        assertThat(sbiParsed.transactions().get(1).txnType()).isEqualTo("DEBIT");
+        assertThat(sbiParsed.transactions().get(1).amount()).isEqualByComparingTo("20929.00");
+        assertThat(sbiParsed.transactions().get(1).merchant()).isEqualTo("SBI Direct Debit / EMI");
+
+        GenericCreditCardParserStrategy ccParser = new GenericCreditCardParserStrategy();
+        Map<String, Object> mitcRaw = Map.of(
+                "pages", List.of(Map.of(
+                        "page", 1,
+                        "text", "Key Fact Statement\nImportant Terms and Conditions\nTotal Amount due 21,500"
+                ))
+        );
+        var mitcParsed = ccParser.parse(mitcRaw, "HSBC", "Credit_Card", "2026_10");
+        assertThat(mitcParsed.creditCycle()).isNull();
+        assertThat(mitcParsed.transactions()).isEmpty();
+    }
+
+    @Test
+    void parsesHsbcPlatinumWithDecJanRolloverAndEmiDeduplication() {
+        HsbcCreditCardParserStrategy hsbc = new HsbcCreditCardParserStrategy();
+        Map<String, Object> raw = Map.of(
+                "pages", List.of(
+                        Map.of("page", 1, "text", """
+                                10 FEB 2026 8,737.01
+                                MR TEST USER
+                                XXXXXXXXXXX 24 DEC 2025 To 23 JAN 2026 8,737.01
+                                HSBC PLATINUM
+                                48xx xxxx xxxx 8549 48xx xxxx xxxx 8549
+                                150,000.00 30,000.00
+                                OPENING BALANCE 2,938.49
+                                24DEC BBPS PMT BBPSDP015358094114 739.41 CR
+                                PURCHASES & INSTALLMENTS
+                                28DEC SAMPLE TRAVEL IN 49,664.68
+                                28DEC SAMPLE TRAVEL PVT 49,664.68 CR
+                                30DEC Cashback on spends 1,500.00 CR
+                                30DEC PRINCIPAL DEBIT ADJUSTMENT 1,500.00
+                                30DEC PRINCIPAL CREDIT ADJUSTMENT 1,500.00 CR
+                                23JAN SAMPLE TRAVEL CC26023401381 8,122.80 CR
+                                2ND OF 6 INSTALLMENTS PRINCIPAL
+                                23JAN SAMPLE TRAVEL CC26023401381 8,122.80
+                                2ND OF 6 INSTALLMENTS PRINCIPAL
+                                23JAN SAMPLE TRAVEL CC26023401381 520.53 CR
+                                2ND OF 6 INSTALLMENTS INTEREST
+                                23JAN SAMPLE TRAVEL CC26023401381 520.53
+                                2ND OF 6 INSTALLMENTS INTEREST
+                                23JAN CGST ASSESSMENT @09.00% CC26023401381 46.84
+                                TOTAL PURCHASE OUTSTANDING 8,737.01
+                                """),
+                        Map.of("page", 2, "text", "TARIFF SHEET\nJoining fee NIL")
+                )
+        );
+        var parsed = hsbc.parse(raw, "HSBC", "Credit_Card", "2026_01");
+        assertThat(parsed.productName()).isEqualTo("HSBC Platinum **8549");
+        assertThat(parsed.creditCycle()).isNotNull();
+        assertThat(parsed.creditCycle().creditLimit()).isEqualByComparingTo("150000.00");
+        assertThat(parsed.creditCycle().statementDue()).isEqualByComparingTo("8737.01");
+        assertThat(parsed.creditCycle().dueDate()).isEqualTo(LocalDate.of(2026, 2, 10));
+
+        assertThat(parsed.transactions()).hasSize(4);
+        assertThat(parsed.transactions().get(0).txnDate()).isEqualTo(LocalDate.of(2025, 12, 30));
+        assertThat(parsed.transactions().get(0).txnType()).isEqualTo("CREDIT");
+        assertThat(parsed.transactions().get(0).amount()).isEqualByComparingTo("1500.00");
+
+        assertThat(parsed.transactions().get(1).txnDate()).isEqualTo(LocalDate.of(2026, 1, 23));
+        assertThat(parsed.transactions().get(1).txnType()).isEqualTo("DEBIT");
+        assertThat(parsed.transactions().get(1).amount()).isEqualByComparingTo("8122.80");
+        assertThat(parsed.transactions().get(2).amount()).isEqualByComparingTo("520.53");
+        assertThat(parsed.transactions().get(3).amount()).isEqualByComparingTo("46.84");
     }
 }

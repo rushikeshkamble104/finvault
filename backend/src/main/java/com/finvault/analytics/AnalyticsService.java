@@ -4,9 +4,18 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.sql.Date;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 public class AnalyticsService {
@@ -39,26 +48,74 @@ public class AnalyticsService {
 
         Map<String, Object> cashflow = jdbc.queryForMap(
                 """
+                WITH target AS (
+                    SELECT COALESCE(
+                        CASE WHEN EXISTS (SELECT 1 FROM transactions WHERE txn_date >= date_trunc('month', CURRENT_DATE))
+                             THEN date_trunc('month', CURRENT_DATE)
+                             ELSE date_trunc('month', MAX(txn_date))
+                        END,
+                        date_trunc('month', CURRENT_DATE)
+                    ) AS month_start
+                    FROM transactions
+                )
                 SELECT
-                    COALESCE(SUM(CASE WHEN txn_type = 'CREDIT' AND txn_date >= date_trunc('month', CURRENT_DATE) THEN amount ELSE 0 END), 0) AS monthly_income,
-                    COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' AND txn_date >= date_trunc('month', CURRENT_DATE) THEN amount ELSE 0 END), 0) AS monthly_spend,
-                    COUNT(*) AS total_transactions
-                FROM transactions
+                    TO_CHAR(t.month_start, 'YYYY-MM') AS cashflow_month,
+                    (t.month_start = date_trunc('month', CURRENT_DATE)) AS is_current_month,
+                    COALESCE(SUM(CASE WHEN tx.txn_type = 'CREDIT' AND date_trunc('month', tx.txn_date) = t.month_start THEN tx.amount ELSE 0 END), 0) AS monthly_income,
+                    COALESCE(SUM(CASE WHEN tx.txn_type = 'DEBIT' AND date_trunc('month', tx.txn_date) = t.month_start THEN tx.amount ELSE 0 END), 0) AS monthly_spend,
+                    COUNT(tx.id) AS total_transactions
+                FROM target t
+                LEFT JOIN transactions tx ON TRUE
+                GROUP BY t.month_start
                 """
         );
 
-        Map<String, Object> ccUtilization = jdbc.queryForMap(
+        LocalDate today = LocalDate.now();
+        int fyStartYear = today.getMonthValue() >= 4 ? today.getYear() : today.getYear() - 1;
+        String fyLabel = "FY " + fyStartYear + "-" + String.format("%02d", (fyStartYear + 1) % 100);
+        String fyStartYm = fyStartYear + "_04";
+        String fyEndYm = (fyStartYear + 1) + "_03";
+
+        Map<String, Object> fyUtil = jdbc.queryForMap(
+                """
+                SELECT
+                    COUNT(*) AS fy_cycles,
+                    COALESCE(SUM(statement_due), 0) AS fy_total_due,
+                    COALESCE(SUM(credit_limit), 0) AS fy_total_limit,
+                    COALESCE(MAX(utilization_pct), 0) AS fy_peak_pct
+                FROM credit_card_cycles
+                WHERE period_ym >= ? AND period_ym <= ?
+                """,
+                fyStartYm, fyEndYm
+        );
+        long fyCycles = ((Number) fyUtil.get("fy_cycles")).longValue();
+        BigDecimal fyTotalDue = (BigDecimal) fyUtil.get("fy_total_due");
+        BigDecimal fyTotalLimit = (BigDecimal) fyUtil.get("fy_total_limit");
+        BigDecimal fyPeakPct = (BigDecimal) fyUtil.get("fy_peak_pct");
+        BigDecimal fyUtilPct = fyTotalLimit.compareTo(BigDecimal.ZERO) > 0
+                ? fyTotalDue.multiply(BigDecimal.valueOf(100)).divide(fyTotalLimit, 2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
+        Map<String, Object> ccUtilizationRaw = jdbc.queryForMap(
                 """
                 SELECT
                     COALESCE(SUM(credit_limit), 0) AS total_limit,
-                    COALESCE(SUM(statement_due), 0) AS total_due
+                    COALESCE(SUM(statement_due), 0) AS total_due,
+                    MAX(period_ym) AS latest_period
                 FROM (
-                    SELECT DISTINCT ON (bank_name, card_name) credit_limit, statement_due
+                    SELECT DISTINCT ON (bank_name, card_name) credit_limit, statement_due, period_ym
                     FROM credit_card_cycles
                     ORDER BY bank_name, card_name, period_ym DESC
                 ) latest_cycles
                 """
         );
+        Map<String, Object> ccUtilization = new LinkedHashMap<>(ccUtilizationRaw);
+        ccUtilization.put("fy_label", fyLabel);
+        ccUtilization.put("fy_cycles", fyCycles);
+        ccUtilization.put("fy_total_due", fyTotalDue);
+        ccUtilization.put("fy_total_limit", fyTotalLimit);
+        ccUtilization.put("fy_utilization_pct", fyUtilPct);
+        ccUtilization.put("fy_peak_pct", fyPeakPct);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("netWorth", totalCurrent);
@@ -69,53 +126,362 @@ public class AnalyticsService {
         return result;
     }
 
+    private static final Pattern FY_PATTERN = Pattern.compile("^FY\\s+(\\d{4})-\\d{2}$");
+    private static final Pattern YEAR_PATTERN = Pattern.compile("^(\\d{4})$");
+    private static final Pattern MONTH_PATTERN = Pattern.compile("^(0[1-9]|1[0-2])$");
+
+    private static final String SOURCE_JOIN_SQL =
+            """
+            LEFT JOIN documents d ON d.id = t.document_id
+            LEFT JOIN (
+                SELECT DISTINCT ON (document_id) document_id, card_name
+                FROM credit_card_cycles
+                WHERE document_id IS NOT NULL
+                ORDER BY document_id, id DESC
+            ) c ON c.document_id = d.id
+            """;
+
+    private static final String SOURCE_LABEL_SQL =
+            """
+            COALESCE(
+                NULLIF(c.card_name, ''),
+                CASE
+                    WHEN d.bank_name IS NOT NULL THEN REPLACE(d.bank_name, '_', ' ') || ' · ' || REPLACE(d.product_name, '_', ' ')
+                    WHEN t.source = 'MANUAL' THEN 'Manual Entry'
+                    ELSE 'Email Alert'
+                END
+            )
+            """;
+
     public Map<String, Object> getTrendsOverview() {
+        return getTrendsOverview(null, null, null, null, null);
+    }
+
+    public Map<String, Object> getTrendsOverview(
+            String bank,
+            String accountType,
+            String card,
+            String year,
+            String month
+    ) {
+        StringBuilder baseFilterSql = new StringBuilder(" WHERE 1=1 ");
+        List<Object> baseParams = new ArrayList<>();
+        appendAccountFilters(baseFilterSql, baseParams, bank, accountType, card);
+
+        StringBuilder yearFilterSql = new StringBuilder(baseFilterSql);
+        List<Object> yearParams = new ArrayList<>(baseParams);
+        appendDateFilters(yearFilterSql, yearParams, year, null);
+
+        StringBuilder fullFilterSql = new StringBuilder(baseFilterSql);
+        List<Object> fullParams = new ArrayList<>(baseParams);
+        appendDateFilters(fullFilterSql, fullParams, year, month);
+
         List<Map<String, Object>> monthlySeries = jdbc.queryForList(
-                """
-                SELECT TO_CHAR(date_trunc('month', txn_date), 'YYYY-MM') AS month,
-                       COALESCE(SUM(CASE WHEN txn_type = 'CREDIT' THEN amount ELSE 0 END), 0) AS income,
-                       COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' THEN amount ELSE 0 END), 0) AS spend
-                FROM transactions
-                GROUP BY date_trunc('month', txn_date)
-                ORDER BY date_trunc('month', txn_date) ASC
-                """
+                "SELECT TO_CHAR(date_trunc('month', t.txn_date), 'YYYY-MM') AS month, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'CREDIT' THEN t.amount ELSE 0 END), 0) AS income, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'DEBIT' THEN t.amount ELSE 0 END), 0) AS spend "
+                        + "FROM transactions t "
+                        + SOURCE_JOIN_SQL
+                        + yearFilterSql
+                        + " GROUP BY date_trunc('month', t.txn_date) "
+                        + " ORDER BY date_trunc('month', t.txn_date) ASC",
+                yearParams.toArray()
         );
 
         List<Map<String, Object>> yearlySeries = jdbc.queryForList(
-                """
-                SELECT EXTRACT(YEAR FROM txn_date)::INT AS year,
-                       COALESCE(SUM(CASE WHEN txn_type = 'CREDIT' THEN amount ELSE 0 END), 0) AS income,
-                       COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' THEN amount ELSE 0 END), 0) AS spend
-                FROM transactions
-                GROUP BY EXTRACT(YEAR FROM txn_date)
-                ORDER BY year ASC
-                """
+                "SELECT EXTRACT(YEAR FROM t.txn_date)::INT AS year, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'CREDIT' THEN t.amount ELSE 0 END), 0) AS income, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'DEBIT' THEN t.amount ELSE 0 END), 0) AS spend "
+                        + "FROM transactions t "
+                        + SOURCE_JOIN_SQL
+                        + baseFilterSql
+                        + " GROUP BY EXTRACT(YEAR FROM t.txn_date) "
+                        + " ORDER BY year ASC",
+                baseParams.toArray()
+        );
+
+        // Per-bank / per-card monthly breakdown (for side-by-side comparison on MoM graph)
+        StringBuilder sourceSeriesSql = new StringBuilder(" WHERE 1=1 ");
+        List<Object> sourceSeriesParams = new ArrayList<>();
+        appendAccountFilters(sourceSeriesSql, sourceSeriesParams, bank, accountType, card);
+        appendDateFilters(sourceSeriesSql, sourceSeriesParams, year, null);
+
+        List<Map<String, Object>> bySourceMonthly = jdbc.queryForList(
+                "SELECT TO_CHAR(date_trunc('month', t.txn_date), 'YYYY-MM') AS month, "
+                        + SOURCE_LABEL_SQL + " AS source_label, "
+                        + "COALESCE(d.bank_name, 'OTHER') AS bank_name, "
+                        + "COALESCE(d.product_name, t.source) AS product_name, "
+                        + "(UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL) AS is_credit_card, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'CREDIT' THEN t.amount ELSE 0 END), 0) AS income, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'DEBIT' THEN t.amount ELSE 0 END), 0) AS spend "
+                        + "FROM transactions t "
+                        + SOURCE_JOIN_SQL
+                        + sourceSeriesSql
+                        + " GROUP BY date_trunc('month', t.txn_date), " + SOURCE_LABEL_SQL + ", d.bank_name, d.product_name, t.source, c.document_id "
+                        + " ORDER BY date_trunc('month', t.txn_date) ASC, source_label ASC",
+                sourceSeriesParams.toArray()
         );
 
         List<Map<String, Object>> topCategories = jdbc.queryForList(
+                "SELECT t.category, COALESCE(SUM(t.amount), 0) AS total_spend "
+                        + "FROM transactions t "
+                        + SOURCE_JOIN_SQL
+                        + fullFilterSql
+                        + " AND t.txn_type = 'DEBIT' "
+                        + " GROUP BY t.category "
+                        + " ORDER BY total_spend DESC "
+                        + " LIMIT 10",
+                fullParams.toArray()
+        );
+
+        List<Map<String, Object>> ccHistory = queryCcHistory(bank, accountType, card, year, month);
+        List<Map<String, Object>> cardsAndAccounts = buildCardsAndAccountsSummary(year);
+        Map<String, Object> filterOptions = buildFilterOptions();
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("monthly", monthlySeries);
+        result.put("yearly", yearlySeries);
+        result.put("categories", topCategories);
+        result.put("creditUtilizationHistory", ccHistory);
+        result.put("bySourceMonthly", bySourceMonthly);
+        result.put("cardsAndAccounts", cardsAndAccounts);
+        result.put("filterOptions", filterOptions);
+        return result;
+    }
+
+    private void appendAccountFilters(
+            StringBuilder sql,
+            List<Object> params,
+            String bank,
+            String accountType,
+            String card
+    ) {
+        if (bank != null && !bank.isBlank()) {
+            sql.append(" AND LOWER(COALESCE(d.bank_name, '')) = ?");
+            params.add(bank.trim().toLowerCase());
+        }
+        if (accountType != null && !accountType.isBlank()) {
+            String norm = accountType.trim().toUpperCase();
+            if ("CREDIT_CARD".equals(norm)) {
+                sql.append(" AND (UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL)");
+            } else if ("BANK_ACCOUNT".equals(norm)) {
+                sql.append(" AND UPPER(COALESCE(d.product_name, '')) LIKE '%BANK%' AND c.document_id IS NULL");
+            }
+        }
+        if (card != null && !card.isBlank()) {
+            sql.append(" AND LOWER(").append(SOURCE_LABEL_SQL).append(") = ?");
+            params.add(card.trim().toLowerCase());
+        }
+    }
+
+    private void appendDateFilters(
+            StringBuilder sql,
+            List<Object> params,
+            String year,
+            String month
+    ) {
+        if (year != null && !year.isBlank()) {
+            String trimmed = year.trim();
+            Matcher fy = FY_PATTERN.matcher(trimmed);
+            Matcher cal = YEAR_PATTERN.matcher(trimmed);
+            if (fy.matches()) {
+                int startYear = Integer.parseInt(fy.group(1));
+                sql.append(" AND t.txn_date >= ? AND t.txn_date <= ?");
+                params.add(Date.valueOf(LocalDate.of(startYear, 4, 1)));
+                params.add(Date.valueOf(LocalDate.of(startYear + 1, 3, 31)));
+            } else if (cal.matches()) {
+                sql.append(" AND EXTRACT(YEAR FROM t.txn_date) = ?");
+                params.add(Integer.parseInt(cal.group(1)));
+            }
+        }
+        if (month != null && !month.isBlank()) {
+            Matcher m = MONTH_PATTERN.matcher(month.trim());
+            if (m.matches()) {
+                sql.append(" AND EXTRACT(MONTH FROM t.txn_date) = ?");
+                params.add(Integer.parseInt(m.group(1)));
+            }
+        }
+    }
+
+    private List<Map<String, Object>> queryCcHistory(
+            String bank,
+            String accountType,
+            String card,
+            String year,
+            String month
+    ) {
+        if (accountType != null && "BANK_ACCOUNT".equalsIgnoreCase(accountType.trim())) {
+            return List.of();
+        }
+        StringBuilder sql = new StringBuilder(
+                "SELECT period_ym, bank_name, card_name, credit_limit, statement_due, utilization_pct "
+                        + "FROM credit_card_cycles WHERE 1=1 "
+        );
+        List<Object> params = new ArrayList<>();
+        if (bank != null && !bank.isBlank()) {
+            sql.append(" AND LOWER(bank_name) = ?");
+            params.add(bank.trim().toLowerCase());
+        }
+        if (card != null && !card.isBlank()) {
+            sql.append(" AND LOWER(card_name) = ?");
+            params.add(card.trim().toLowerCase());
+        }
+        if (year != null && !year.isBlank()) {
+            String trimmed = year.trim();
+            Matcher fy = FY_PATTERN.matcher(trimmed);
+            Matcher cal = YEAR_PATTERN.matcher(trimmed);
+            if (fy.matches()) {
+                int startYear = Integer.parseInt(fy.group(1));
+                sql.append(" AND period_ym >= ? AND period_ym <= ?");
+                params.add(startYear + "_04");
+                params.add((startYear + 1) + "_03");
+            } else if (cal.matches()) {
+                sql.append(" AND period_ym LIKE ?");
+                params.add(cal.group(1) + "_%");
+            }
+        }
+        if (month != null && !month.isBlank()) {
+            Matcher m = MONTH_PATTERN.matcher(month.trim());
+            if (m.matches()) {
+                sql.append(" AND period_ym LIKE ?");
+                params.add("%_" + m.group(1));
+            }
+        }
+        sql.append(" ORDER BY period_ym ASC, bank_name ASC, card_name ASC");
+        return jdbc.queryForList(sql.toString(), params.toArray());
+    }
+
+    private List<Map<String, Object>> buildCardsAndAccountsSummary(String year) {
+        StringBuilder txnWhere = new StringBuilder(" WHERE 1=1 ");
+        List<Object> txnParams = new ArrayList<>();
+        appendDateFilters(txnWhere, txnParams, year, null);
+
+        List<Map<String, Object>> txnAgg = jdbc.queryForList(
+                "SELECT COALESCE(d.bank_name, 'OTHER') AS bank_name, "
+                        + "COALESCE(d.product_name, t.source) AS product_name, "
+                        + SOURCE_LABEL_SQL + " AS source_label, "
+                        + "BOOL_OR(UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL) AS is_credit_card, "
+                        + "COUNT(*) AS txn_count, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'CREDIT' THEN t.amount ELSE 0 END), 0) AS total_income, "
+                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'DEBIT' THEN t.amount ELSE 0 END), 0) AS total_spend "
+                        + "FROM transactions t "
+                        + SOURCE_JOIN_SQL
+                        + txnWhere
+                        + " GROUP BY COALESCE(d.bank_name, 'OTHER'), COALESCE(d.product_name, t.source), " + SOURCE_LABEL_SQL,
+                txnParams.toArray()
+        );
+
+        Map<String, Map<String, Object>> merged = new LinkedHashMap<>();
+        for (Map<String, Object> row : txnAgg) {
+            String key = String.valueOf(row.get("bank_name")) + "::" + String.valueOf(row.get("source_label"));
+            Map<String, Object> entry = new LinkedHashMap<>(row);
+            entry.put("latest_due", BigDecimal.ZERO);
+            entry.put("credit_limit", BigDecimal.ZERO);
+            entry.put("latest_period", null);
+            entry.put("utilization_pct", BigDecimal.ZERO);
+            merged.put(key, entry);
+        }
+
+        List<Map<String, Object>> ccLatest = jdbc.queryForList(
                 """
-                SELECT category, COALESCE(SUM(amount), 0) AS total_spend
-                FROM transactions
-                WHERE txn_type = 'DEBIT'
-                GROUP BY category
-                ORDER BY total_spend DESC
-                LIMIT 10
+                SELECT DISTINCT ON (bank_name, card_name)
+                       bank_name, card_name, period_ym, credit_limit, statement_due, utilization_pct
+                FROM credit_card_cycles
+                ORDER BY bank_name, card_name, period_ym DESC
                 """
         );
 
-        List<Map<String, Object>> ccHistory = jdbc.queryForList(
+        for (Map<String, Object> cc : ccLatest) {
+            String bankName = String.valueOf(cc.get("bank_name"));
+            String cardName = String.valueOf(cc.get("card_name"));
+            String key = bankName + "::" + cardName;
+            Map<String, Object> entry = merged.get(key);
+            if (entry == null) {
+                entry = new LinkedHashMap<>();
+                entry.put("bank_name", bankName);
+                entry.put("product_name", "Credit_Card");
+                entry.put("source_label", cardName);
+                entry.put("is_credit_card", true);
+                entry.put("txn_count", 0);
+                entry.put("total_income", BigDecimal.ZERO);
+                entry.put("total_spend", BigDecimal.ZERO);
+                merged.put(key, entry);
+            }
+            entry.put("is_credit_card", true);
+            entry.put("latest_due", cc.get("statement_due"));
+            entry.put("credit_limit", cc.get("credit_limit"));
+            entry.put("latest_period", cc.get("period_ym"));
+            entry.put("utilization_pct", cc.get("utilization_pct"));
+        }
+
+        List<Map<String, Object>> result = new ArrayList<>(merged.values());
+        result.sort(Comparator
+                .comparing((Map<String, Object> m) -> Boolean.TRUE.equals(m.get("is_credit_card")) ? 0 : 1)
+                .thenComparing(m -> String.valueOf(m.get("bank_name")))
+                .thenComparing(m -> String.valueOf(m.get("source_label"))));
+        return result;
+    }
+
+    private Map<String, Object> buildFilterOptions() {
+        List<String> banks = jdbc.queryForList(
                 """
-                SELECT period_ym, bank_name, card_name, credit_limit, statement_due, utilization_pct
-                FROM credit_card_cycles
-                ORDER BY period_ym ASC, bank_name ASC
-                """
+                SELECT DISTINCT bank_name FROM (
+                    SELECT bank_name FROM documents WHERE bank_name IS NOT NULL AND bank_name <> ''
+                    UNION
+                    SELECT bank_name FROM credit_card_cycles WHERE bank_name IS NOT NULL AND bank_name <> ''
+                ) b
+                ORDER BY bank_name ASC
+                """,
+                String.class
         );
+
+        List<Map<String, Object>> cards = buildCardsAndAccountsSummary(null).stream()
+                .map(m -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("bank_name", m.get("bank_name"));
+                    item.put("product_name", m.get("product_name"));
+                    item.put("source_label", m.get("source_label"));
+                    item.put("is_credit_card", m.get("is_credit_card"));
+                    return item;
+                })
+                .toList();
+
+        List<String> ymList = jdbc.queryForList(
+                """
+                SELECT DISTINCT ym FROM (
+                    SELECT TO_CHAR(txn_date, 'YYYY_MM') AS ym FROM transactions
+                    UNION
+                    SELECT period_ym AS ym FROM credit_card_cycles
+                ) y
+                ORDER BY ym DESC
+                """,
+                String.class
+        );
+
+        Set<String> fyYears = new LinkedHashSet<>();
+        Set<String> calYears = new LinkedHashSet<>();
+        Set<String> months = new LinkedHashSet<>();
+        for (String ym : ymList) {
+            if (ym != null && ym.matches("\\d{4}_\\d{2}")) {
+                int y = Integer.parseInt(ym.substring(0, 4));
+                int m = Integer.parseInt(ym.substring(5, 7));
+                int fyStart = m >= 4 ? y : y - 1;
+                fyYears.add(String.format("FY %d-%02d", fyStart, (fyStart + 1) % 100));
+                calYears.add(String.valueOf(y));
+                months.add(ym.substring(5, 7));
+            }
+        }
+        List<String> years = new ArrayList<>();
+        fyYears.stream().sorted(Comparator.reverseOrder()).forEach(years::add);
+        calYears.stream().sorted(Comparator.reverseOrder()).forEach(years::add);
+
+        List<String> sortedMonths = months.stream().sorted().toList();
 
         return Map.of(
-                "monthly", monthlySeries,
-                "yearly", yearlySeries,
-                "categories", topCategories,
-                "creditUtilizationHistory", ccHistory
+                "banks", banks,
+                "cards", cards,
+                "years", years,
+                "months", sortedMonths
         );
     }
 }

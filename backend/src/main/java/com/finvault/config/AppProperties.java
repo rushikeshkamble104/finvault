@@ -6,6 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record AppProperties(
         String storageRoot,
         String workerUrl,
+        String vaultServiceUrl,
         String ollamaUrl,
         String ollamaModel,
         String ollamaKeepAlive,

@@ -4,6 +4,7 @@ import {
   CreditCard,
   FileText,
   FileUp,
+  FolderOpen,
   KeyRound,
   Landmark,
   Loader2,
@@ -14,6 +15,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { BankStack } from './BankStack';
 import { CardStack } from './CardStack';
 import { api, humanizeCode } from '../api/client';
 import {
@@ -21,6 +23,7 @@ import {
   DocumentRow,
   DocumentSummary,
   GmailAccountRow,
+  LocalMailboxCandidate,
   SyncJobRow,
   VaultSecretLabel,
 } from '../types/finance';
@@ -68,7 +71,12 @@ export function SyncVaultModal({
   onStartAnalysis,
 }: SyncVaultModalProps) {
   const [tab, setTab] = useState<'gmail' | 'files' | 'pii' | 'import'>(initialTab);
+  const [syncSource, setSyncSource] = useState<'gmail_oauth' | 'mailcraft_local'>('gmail_oauth');
+  const [focusScope, setFocusScope] = useState<'SBI_HSBC' | 'ALL'>('SBI_HSBC');
   const [accounts, setAccounts] = useState<GmailAccountRow[]>([]);
+  const [localCandidates, setLocalCandidates] = useState<LocalMailboxCandidate[]>([]);
+  const [localSourcePath, setLocalSourcePath] = useState('');
+  const [localAfterDate, setLocalAfterDate] = useState('');
   const [jobs, setJobs] = useState<SyncJobRow[]>([]);
   const [oauthConfigured, setOauthConfigured] = useState(false);
   const [secrets, setSecrets] = useState<VaultSecretLabel[]>([]);
@@ -102,13 +110,14 @@ export function SyncVaultModal({
 
   const loadModalData = async () => {
     try {
-      const [accs, jobList, oauth, docList, summary, detected] = await Promise.all([
+      const [accs, jobList, oauth, docList, summary, detected, discovered] = await Promise.all([
         api.getGmailAccounts(),
         api.getGmailJobs(),
         api.getGmailOAuthStatus(),
         api.getDocuments(),
         api.getDocumentSummary(),
         api.getDetectedCards(),
+        api.discoverLocalMailboxes().catch(() => ({ candidates: [] })),
       ]);
       setAccounts(accs);
       setJobs(jobList);
@@ -116,6 +125,7 @@ export function SyncVaultModal({
       setDocs(docList);
       setDocSummary(summary);
       setDetectedCards(detected);
+      setLocalCandidates(discovered.candidates ?? []);
       if (vaultUnlocked) {
         setSecrets(await api.getVaultSecrets());
       } else {
@@ -156,9 +166,16 @@ export function SyncVaultModal({
 
   if (!open) return null;
 
-  const personalSecret = secrets.find((s) => s.label === 'PERSONAL_IDENTITY');
+  const personalSecret =
+    secrets.find((s) => s.label === 'PERSONAL_IDENTITY') ??
+    secrets.find((s) => s.label === 'PRIMARY_PROFILE');
   const cardSecrets = secrets.filter((s) => s.product_name === 'Credit_Card');
-  const bankSecrets = secrets.filter((s) => s.label !== 'PERSONAL_IDENTITY' && s.product_name !== 'Credit_Card');
+  const bankSecrets = secrets.filter(
+    (s) =>
+      s.label !== 'PERSONAL_IDENTITY' &&
+      s.label !== 'PRIMARY_PROFILE' &&
+      s.product_name !== 'Credit_Card'
+  );
 
   const isCardSaved = (issuer: string, last4: string) =>
     cardSecrets.some((c) => c.bank_name === issuer && c.summary?.cardLast4 === last4);
@@ -179,11 +196,31 @@ export function SyncVaultModal({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await api.triggerGmailSync(accountId, yearsBack, true);
+      await api.triggerGmailSync(accountId, yearsBack, true, focusScope);
       setStatusMsg('Sync started — tracking live fetch progress below.');
       await loadModalData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Sync failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportLocalMailbox = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!localSourcePath.trim()) {
+      setErrorMsg('Enter the path to a .mailcraft export, .mbox archive, or .eml folder.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await api.importLocalMailbox(localSourcePath.trim(), localAfterDate.trim() || undefined, 5000, focusScope);
+      setStatusMsg('Local mailbox import started — extracting finance emails & PDFs below.');
+      await loadModalData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Local mailbox import failed');
     } finally {
       setBusy(false);
     }
@@ -311,7 +348,7 @@ export function SyncVaultModal({
         </div>
 
         <div className="mb-5 flex flex-wrap gap-2">
-          <TabBtn active={tab === 'gmail'} onClick={() => setTab('gmail')} icon={<Mail className="h-4 w-4" />} label="Gmail Sync" />
+          <TabBtn active={tab === 'gmail'} onClick={() => setTab('gmail')} icon={<Mail className="h-4 w-4" />} label="Gmail / MailCraft Sync" />
           <TabBtn
             active={tab === 'files'}
             onClick={() => setTab('files')}
@@ -335,80 +372,243 @@ export function SyncVaultModal({
 
         {tab === 'gmail' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-800/60">
-              <div>
-                <div className="font-medium">
-                  Google OAuth2 (read-only: <code className="rounded bg-slate-200 px-1 py-0.5 text-xs dark:bg-slate-700">gmail.readonly</code>)
-                </div>
-                <div className="text-xs text-slate-500">
-                  {oauthConfigured
-                    ? 'Client credentials detected. Unlock the Vault before connecting or syncing.'
-                    : 'Set FINVAULT_GMAIL_CLIENT_ID and FINVAULT_GMAIL_CLIENT_SECRET.'}
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/50">
+              <span className="font-medium text-slate-600 dark:text-slate-300">Account Scope:</span>
+              <div className="flex gap-1.5">
                 <button
-                  onClick={loadModalData}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700"
+                  type="button"
+                  onClick={() => setFocusScope('SBI_HSBC')}
+                  className={`rounded-lg px-2.5 py-1 font-medium ${
+                    focusScope === 'SBI_HSBC'
+                      ? 'bg-indigo-600 text-white'
+                      : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                  }`}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Refresh
+                  Focused: SBI Bank + HSBC Card
                 </button>
-                {onStartAnalysis && (
-                  <button
-                    onClick={() => {
-                      onClose();
-                      onStartAnalysis();
-                    }}
-                    disabled={Boolean(runningJob)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    Start Analysis
-                  </button>
-                )}
                 <button
-                  onClick={handleConnectGmail}
-                  disabled={!vaultUnlocked}
-                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  type="button"
+                  onClick={() => setFocusScope('ALL')}
+                  className={`rounded-lg px-2.5 py-1 font-medium ${
+                    focusScope === 'ALL'
+                      ? 'bg-indigo-600 text-white'
+                      : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                  }`}
                 >
-                  Connect Gmail Account
+                  All Banks &amp; Cards
                 </button>
               </div>
             </div>
 
-            <div className="space-y-2">
-              {accounts.map((acc) => (
-                <div
-                  key={acc.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm dark:border-slate-800"
-                >
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setSyncSource('gmail_oauth')}
+                className={`rounded-xl border p-3 text-left transition ${
+                  syncSource === 'gmail_oauth'
+                    ? 'border-emerald-500 bg-emerald-500/10'
+                    : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span>Option 1 · Gmail API Sync (OAuth2)</span>
+                  {syncSource === 'gmail_oauth' && <CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  Current OAuth2 read-only sync directly from Gmail. Subject to Google API query limits.
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSyncSource('mailcraft_local')}
+                className={`rounded-xl border p-3 text-left transition ${
+                  syncSource === 'mailcraft_local'
+                    ? 'border-emerald-500 bg-emerald-500/10'
+                    : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span>Option 2 · MailCraft / Local Mailbox</span>
+                  {syncSource === 'mailcraft_local' && <CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  Download all mail locally via MailCraft (IMAP) or .mbox/.eml with zero Gmail API quota.
+                </div>
+              </button>
+            </div>
+
+            {syncSource === 'gmail_oauth' ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-800/60">
                   <div>
-                    <div className="font-medium">{acc.email}</div>
+                    <div className="font-medium">
+                      Google OAuth2 (read-only: <code className="rounded bg-slate-200 px-1 py-0.5 text-xs dark:bg-slate-700">gmail.readonly</code>)
+                    </div>
                     <div className="text-xs text-slate-500">
-                      Status: {acc.sync_status}
-                      {acc.last_synced_at ? ` · Last sync: ${new Date(acc.last_synced_at).toLocaleString()}` : ''}
+                      {oauthConfigured
+                        ? 'Client credentials detected. Unlock the Vault before connecting or syncing.'
+                        : 'Set FINVAULT_GMAIL_CLIENT_ID and FINVAULT_GMAIL_CLIENT_SECRET.'}
                     </div>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <button
-                      disabled={busy || Boolean(runningJob) || !vaultUnlocked}
-                      onClick={() => handleSyncAccount(acc.id, 1)}
-                      className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                      onClick={loadModalData}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700"
                     >
-                      Sync Recent (1Y)
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Refresh
                     </button>
+                    {onStartAnalysis && (
+                      <button
+                        onClick={() => {
+                          onClose();
+                          onStartAnalysis();
+                        }}
+                        disabled={Boolean(runningJob)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Start Analysis
+                      </button>
+                    )}
                     <button
-                      disabled={busy || Boolean(runningJob) || !vaultUnlocked}
-                      onClick={() => handleSyncAccount(acc.id, 5)}
-                      className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      onClick={handleConnectGmail}
+                      disabled={!vaultUnlocked}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
-                      5-Year Backfill
+                      Connect Gmail Account
                     </button>
                   </div>
                 </div>
-              ))}
-            </div>
+
+                <div className="space-y-2">
+                  {accounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm dark:border-slate-800"
+                    >
+                      <div>
+                        <div className="font-medium">{acc.email}</div>
+                        <div className="text-xs text-slate-500">
+                          Status: {acc.sync_status}
+                          {acc.last_synced_at ? ` · Last sync: ${new Date(acc.last_synced_at).toLocaleString()}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          disabled={busy || Boolean(runningJob) || !vaultUnlocked}
+                          onClick={() => handleSyncAccount(acc.id, 1)}
+                          className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                        >
+                          Sync Recent (1Y)
+                        </button>
+                        <button
+                          disabled={busy || Boolean(runningJob) || !vaultUnlocked}
+                          onClick={() => handleSyncAccount(acc.id, 5)}
+                          className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          5-Year Backfill
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <FolderOpen className="h-4 w-4 text-emerald-500" />
+                      <span>MailCraft / Local Mailbox Import (.mailcraft, .mbox, .eml)</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      1. Install MailCraft &amp; sync your Gmail locally (no Gmail API rate limits).
+                      <br />
+                      2. Click your detected live <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">mailbox.mailcraft</code> below (or any exported <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">.mbox</code> / <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">.eml</code> folder) and import directly.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={loadModalData}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Scan Disk
+                    </button>
+                    {onStartAnalysis && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onStartAnalysis();
+                        }}
+                        disabled={Boolean(runningJob)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Start Analysis
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {localCandidates.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase text-slate-500">Detected Local Mailboxes</div>
+                    <div className="flex flex-wrap gap-2">
+                      {localCandidates.map((c) => (
+                        <button
+                          key={c.path}
+                          type="button"
+                          onClick={() => setLocalSourcePath(c.path)}
+                          title={`${c.path} — ${c.note}`}
+                          className={`rounded-lg border px-2.5 py-1 text-left text-xs ${
+                            c.importable
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                              : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          <span className="font-medium">{c.name}</span>
+                          {!c.importable && <span className="ml-1.5 text-[10px] opacity-80">(needs Export)</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <form onSubmit={handleImportLocalMailbox} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={localSourcePath}
+                    onChange={(e) => setLocalSourcePath(e.target.value)}
+                    placeholder="C:\Users\...\mailcraft-export.mailcraft or .mbox / .eml folder"
+                    className="sm:col-span-2 rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-xs dark:border-slate-700"
+                    required
+                  />
+                  <input
+                    type="date"
+                    value={localAfterDate}
+                    onChange={(e) => setLocalAfterDate(e.target.value)}
+                    aria-label="Filter emails after date"
+                    className="rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-xs dark:border-slate-700"
+                  />
+                  <div className="sm:col-span-3 flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] text-slate-500">
+                      Filters finance alerts, bank/card statements, CAS PDFs &amp; exact password hints locally.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={busy || Boolean(runningJob)}
+                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      Import Local Mailbox
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
 
             {runningJob && (
               <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs">
@@ -608,14 +808,36 @@ export function SyncVaultModal({
                     )}
                   </div>
 
-                  {detectedCards.length > 0 && (
-                    <div className="space-y-3">
-                      <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-300">
-                        {detectedCards.length} cards auto-detected &amp; saved automatically to your unlocked Vault. Add another card or full 16-digit card number below only if needed.
-                      </div>
-                      <CardStack cards={detectedCards} title="Saved Card Stack" />
-                    </div>
-                  )}
+                  {(() => {
+                    const cardSecretMap: Record<string, number> = {};
+                    const combinedCards: DetectedCard[] = [...detectedCards];
+                    for (const s of cardSecrets) {
+                      const issuer = s.bank_name || 'Other_Bank';
+                      const last4 = s.summary?.cardLast4 || '0000';
+                      cardSecretMap[`${issuer}_${last4}`] = s.id;
+                      if (!combinedCards.some((c) => c.issuer === issuer && c.last4 === last4)) {
+                        combinedCards.push({
+                          issuer,
+                          last4,
+                          cardName: s.summary?.cardName || `${humanizeCode(issuer)} Card **${last4}`,
+                          autoSaved: true,
+                        });
+                      }
+                    }
+                    return combinedCards.length > 0 ? (
+                      <CardStack
+                        cards={combinedCards}
+                        title="Saved Card Stack"
+                        secretIdMap={cardSecretMap}
+                        allowReveal
+                        onEditCard={(card, _sid, revealed) => {
+                          setCardIssuer(card.issuer);
+                          setCardNumberInput(revealed?.cardNumber || card.last4);
+                        }}
+                        onDeleteCard={handleDeleteSecret}
+                      />
+                    ) : null;
+                  })()}
 
                   <form
                     onSubmit={(e) => {
@@ -648,26 +870,9 @@ export function SyncVaultModal({
                       Save Card
                     </button>
                   </form>
-
-                  {cardSecrets.length > 0 && (
-                    <div className="space-y-1.5">
-                      {cardSecrets.map((s) => (
-                        <div key={s.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60">
-                          <span className="flex items-center gap-2">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                            <strong>{humanizeCode(s.bank_name)}</strong> · Card **{s.summary?.cardLast4 ?? '----'}
-                            {s.summary?.hasFullCard && <span className="text-[11px] text-slate-400">(Full number saved)</span>}
-                          </span>
-                          <button onClick={() => handleDeleteSecret(s.id)} className="text-slate-400 hover:text-rose-500">
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
-                {/* 3. Bank / Broker Accounts (Optional Customer ID / Password) */}
+                {/* 3. Bank / Broker Accounts (Stacked Bank Wallet + Edit) */}
                 <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-sm font-semibold">
@@ -713,19 +918,16 @@ export function SyncVaultModal({
                     </button>
                   </form>
                   {bankSecrets.length > 0 && (
-                    <div className="space-y-1.5">
-                      {bankSecrets.map((s) => (
-                        <div key={s.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60">
-                          <span className="flex items-center gap-2">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                            <strong>{humanizeCode(s.bank_name)}</strong> · {s.label}
-                          </span>
-                          <button onClick={() => handleDeleteSecret(s.id)} className="text-slate-400 hover:text-rose-500">
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
+                    <BankStack
+                      banks={bankSecrets}
+                      title="Saved Bank Stack"
+                      onEditBank={(bank, revealed) => {
+                        setAccountBank(bank.bank_name || 'SBI');
+                        setCustomerId(revealed?.customerId || '');
+                        setCustomPassword(revealed?.customPassword || '');
+                      }}
+                      onDeleteBank={handleDeleteSecret}
+                    />
                   )}
                 </div>
               </>

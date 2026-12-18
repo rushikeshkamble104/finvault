@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.finvault.storage.VaultStorageService;
 import com.finvault.transactions.TransactionIngestionService;
 import com.finvault.vault.PdfPasswordCandidateService;
+import com.finvault.vault.VaultController;
 import com.finvault.worker.PythonWorkerClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +40,8 @@ public class StatementIngestionService {
     private final PythonWorkerClient workerClient;
     private final StatementParserFactory parserFactory;
     private final TransactionIngestionService txnIngestion;
+    private final EmailAlertParserService emailAlertParser;
+    private final VaultController vaultController;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final ExecutorService analysisExecutor = Executors.newSingleThreadExecutor();
@@ -49,6 +52,8 @@ public class StatementIngestionService {
             PythonWorkerClient workerClient,
             StatementParserFactory parserFactory,
             TransactionIngestionService txnIngestion,
+            EmailAlertParserService emailAlertParser,
+            VaultController vaultController,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper
     ) {
@@ -57,6 +62,8 @@ public class StatementIngestionService {
         this.workerClient = workerClient;
         this.parserFactory = parserFactory;
         this.txnIngestion = txnIngestion;
+        this.emailAlertParser = emailAlertParser;
+        this.vaultController = vaultController;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
     }
@@ -244,7 +251,7 @@ public class StatementIngestionService {
             }
 
             appendLog(jobId, logs, "Re-parsing extracted statements & updating Portfolio/Trends...", "Parsing statements", processed, newlyUnlocked, stillLocked, txnsAdded);
-            jdbc.update("DELETE FROM transactions WHERE source = 'PDF'");
+            jdbc.update("DELETE FROM transactions WHERE source IN ('PDF', 'EMAIL_BODY')");
             jdbc.update("DELETE FROM credit_card_cycles");
             jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
 
@@ -258,7 +265,7 @@ public class StatementIngestionService {
             );
 
             for (int i = 0; i < docs.size(); i++) {
-                processed++;
+                processed = Math.min(Math.max(processed, i + 1), lockedDocs.size() + docs.size());
                 Map<String, Object> doc = docs.get(i);
                 Long docId = ((Number) doc.get("id")).longValue();
                 Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
@@ -282,12 +289,65 @@ public class StatementIngestionService {
                 }
             }
 
+            // Also re-run deterministic alert parser on archived TXN_ALERT emails,
+            // skipping HSBC alerts whose date is already covered by parsed HSBC PDF statements.
+            java.time.LocalDate hsbcCoveredUntil = jdbc.queryForObject(
+                    """
+                    SELECT MAX(
+                        make_date(
+                            SUBSTRING(period_ym, 1, 4)::INT,
+                            SUBSTRING(period_ym, 6, 2)::INT,
+                            23
+                        )
+                    )
+                    FROM documents
+                    WHERE bank_name = 'HSBC' AND product_name = 'Credit_Card'
+                      AND status = 'PARSED' AND raw_extracted_json::text LIKE '%HSBC PLATINUM%'
+                    """,
+                    java.time.LocalDate.class
+            );
+
+            List<Map<String, Object>> alerts = jdbc.queryForList(
+                    """
+                    SELECT account_id, gmail_message_id, bank_name, subject, body_text, received_at
+                    FROM finance_emails
+                    WHERE category = 'TXN_ALERT'
+                    ORDER BY received_at DESC NULLS LAST
+                    """
+            );
+            int alertTxns = 0;
+            for (Map<String, Object> a : alerts) {
+                Long acctId = a.get("account_id") != null ? ((Number) a.get("account_id")).longValue() : null;
+                String msgId = (String) a.get("gmail_message_id");
+                String bank = (String) a.get("bank_name");
+                String subject = (String) a.get("subject");
+                String body = (String) a.get("body_text");
+                java.sql.Timestamp ts = (java.sql.Timestamp) a.get("received_at");
+                java.time.LocalDate emailDate = ts != null ? ts.toInstant().atZone(java.time.ZoneOffset.UTC).toLocalDate() : java.time.LocalDate.now();
+                if ("HSBC".equalsIgnoreCase(bank) && hsbcCoveredUntil != null && !emailDate.isAfter(hsbcCoveredUntil)) {
+                    continue;
+                }
+                if (emailAlertParser.ingestAlertEmail(acctId, msgId, subject, body, emailDate)) {
+                    alertTxns++;
+                }
+            }
+            txnsAdded += alertTxns;
+
+            // Auto-detect & persist discovered card last-4 digits into Vault automatically during analysis
+            try {
+                var detectedCards = vaultController.detectedCardsFromStatements();
+                if (!detectedCards.isEmpty()) {
+                    appendLog(jobId, logs, "Detected & synced " + detectedCards.size() + " card(s) to Vault.", "Syncing detected cards", docs.size(), newlyUnlocked, stillLocked, txnsAdded);
+                }
+            } catch (Exception ignored) {
+            }
+
             appendLog(
                     jobId,
                     logs,
-                    "DONE: " + docs.size() + " parsed, " + newlyUnlocked + " unlocked, " + stillLocked + " still locked, " + txnsAdded + " transactions.",
+                    "DONE: " + docs.size() + " PDFs parsed, " + newlyUnlocked + " unlocked, " + stillLocked + " still locked, " + txnsAdded + " txns (" + alertTxns + " from alerts).",
                     "Completed",
-                    processed, newlyUnlocked, stillLocked, txnsAdded
+                    docs.size(), newlyUnlocked, stillLocked, txnsAdded
             );
             jdbc.update(
                     "UPDATE analysis_jobs SET status = 'COMPLETED', finished_at = NOW() WHERE id = ?",

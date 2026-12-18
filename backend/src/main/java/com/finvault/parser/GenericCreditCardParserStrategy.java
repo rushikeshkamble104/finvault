@@ -54,8 +54,7 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
             String periodYm
     ) {
         String text = ParserSupport.joinPagesText(rawExtractedJson);
-        if (IGNORE_DOC.matcher(text).find() && !text.toUpperCase().contains("TOTAL AMOUNT DUE")
-                && !text.toUpperCase().contains("TOTAL PAYMENT DUE")) {
+        if (IGNORE_DOC.matcher(text).find()) {
             return new ParsedStatement(bankName, productName, periodYm, List.of(), null, List.of());
         }
 

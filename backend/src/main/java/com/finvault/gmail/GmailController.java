@@ -37,11 +37,12 @@ public class GmailController {
     public List<Map<String, Object>> listSyncJobs() {
         return jdbc.queryForList(
                 """
-                SELECT j.id, a.email, j.sync_mode, j.status, j.current_stage, j.last_item,
+                SELECT j.id, COALESCE(a.email, 'MailCraft / Local Mailbox') AS email,
+                       j.sync_mode, j.status, j.current_stage, j.last_item,
                        j.messages_scanned, j.pdfs_saved, j.emails_parsed, j.txns_inserted,
                        j.error_message, j.started_at, j.finished_at
                 FROM sync_jobs j
-                JOIN gmail_accounts a ON a.id = j.account_id
+                LEFT JOIN gmail_accounts a ON a.id = j.account_id
                 ORDER BY j.started_at DESC
                 LIMIT 25
                 """
@@ -81,13 +82,13 @@ public class GmailController {
     public ResponseEntity<?> triggerSync(@RequestBody SyncRequest req) {
         try {
             return ResponseEntity.accepted().body(
-                    syncService.startSyncAsync(req.accountId(), req.yearsBack(), req.includeEmailBodies())
+                    syncService.startSyncAsync(req.accountId(), req.yearsBack(), req.includeEmailBodies(), req.focusScope())
             );
         } catch (Exception ex) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", ex.getMessage()));
         }
     }
 
-    public record SyncRequest(Long accountId, int yearsBack, boolean includeEmailBodies) {
+    public record SyncRequest(Long accountId, int yearsBack, boolean includeEmailBodies, String focusScope) {
     }
 }

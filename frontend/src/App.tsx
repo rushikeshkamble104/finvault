@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, Loader2, Lock, Play, RefreshCw, Terminal, Unlock } from 'lucide-react';
+import { FileText, Loader2, Lock, Play, RefreshCw, Terminal, Unlock, UserCircle2 } from 'lucide-react';
 import { api } from './api/client';
 import { LockedFilesModal } from './components/LockedFilesModal';
 import { Sidebar } from './components/Sidebar';
 import { SyncVaultModal } from './components/SyncVaultModal';
 import { VaultBanner } from './components/VaultBanner';
+import { VaultProfileModal } from './components/VaultProfileModal';
 import { AgentPage } from './pages/AgentPage';
 import { HoldingsPage } from './pages/HoldingsPage';
 import { PortfolioPage } from './pages/PortfolioPage';
@@ -19,6 +20,8 @@ import {
   SyncJobRow,
   SystemHealth,
   TrendsOverview,
+  VaultPendingRequest,
+  VaultReadiness,
 } from './types/finance';
 
 export function App() {
@@ -26,9 +29,15 @@ export function App() {
   const [dark, setDark] = useState(true);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncModalTab, setSyncModalTab] = useState<'gmail' | 'files' | 'pii' | 'import'>('gmail');
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [autoRunAfterProfile, setAutoRunAfterProfile] = useState(false);
+  const [beginnerPromptDismissed, setBeginnerPromptDismissed] = useState(false);
+  const [isFirstRunPrompt, setIsFirstRunPrompt] = useState(false);
   const [lockedModalOpen, setLockedModalOpen] = useState(false);
+  const [pendingVaultReq, setPendingVaultReq] = useState<VaultPendingRequest | null>(null);
 
   const [health, setHealth] = useState<SystemHealth | null>(null);
+  const [readiness, setReadiness] = useState<VaultReadiness | null>(null);
   const [summary, setSummary] = useState<PortfolioSummary | null>(null);
   const [trends, setTrends] = useState<TrendsOverview | null>(null);
   const [holdings, setHoldings] = useState<Holding[]>([]);
@@ -52,8 +61,9 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [h, p, t, list, dSum, jobs, aStat, detected] = await Promise.all([
+      const [h, r, p, t, list, dSum, jobs, aStat, detected] = await Promise.all([
         api.getHealth(),
+        api.getVaultReadiness().catch(() => null),
         api.getPortfolioSummary(),
         api.getTrendsOverview(),
         api.getHoldings(),
@@ -63,6 +73,7 @@ export function App() {
         api.getDetectedCards(),
       ]);
       setHealth(h);
+      setReadiness(r);
       setSummary(p);
       setTrends(t);
       setHoldings(list);
@@ -79,6 +90,20 @@ export function App() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // First-time user check: only auto-open Vault setup wizard if user is brand new (vault uninitialized or no name saved yet)
+  useEffect(() => {
+    if (!health || beginnerPromptDismissed || profileModalOpen || syncModalOpen || lockedModalOpen) {
+      return;
+    }
+    const isFirstTimeUser =
+      !health.components.vault.initialized ||
+      (health.components.vault.unlocked && readiness !== null && !readiness.hasName);
+    if (isFirstTimeUser) {
+      setIsFirstRunPrompt(true);
+      setProfileModalOpen(true);
+    }
+  }, [health, readiness, beginnerPromptDismissed, profileModalOpen, syncModalOpen, lockedModalOpen]);
 
   const runningSync = syncJobs.find((j) => j.status === 'RUNNING');
   const isAnalyzing = analysisStatus?.status === 'RUNNING';
@@ -109,7 +134,7 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [isAnalyzing, refreshAll]);
 
-  const handleStartAnalysis = async () => {
+  const runAnalysisNow = async () => {
     setShowLogs(true);
     prevAnalysisStatusRef.current = 'RUNNING';
     try {
@@ -119,6 +144,15 @@ export function App() {
     } catch (err) {
       setBackendError(err instanceof Error ? err.message : 'Unable to start analysis');
     }
+  };
+
+  const handleStartAnalysis = async () => {
+    if (!readiness?.unlocked || !readiness?.ready) {
+      setAutoRunAfterProfile(true);
+      setProfileModalOpen(true);
+      return;
+    }
+    await runAnalysisNow();
   };
 
   const openModal = (tab: 'gmail' | 'files' | 'pii' | 'import') => {
@@ -137,7 +171,6 @@ export function App() {
         onSelect={setSection}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
-        health={health}
       />
       <main ref={mainRef} className="flex-1 overflow-y-auto p-6 lg:p-8">
         <div className="mx-auto max-w-6xl space-y-5">
@@ -175,14 +208,17 @@ export function App() {
 
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => openModal('pii')}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                onClick={() => {
+                  setAutoRunAfterProfile(false);
+                  setProfileModalOpen(true);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
               >
-                Vault Details
+                Vault
               </button>
               <button
                 onClick={() => openModal('gmail')}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
               >
                 <RefreshCw className={`h-3.5 w-3.5 text-emerald-500 ${runningSync ? 'animate-spin' : ''}`} />
                 Gmail Sync
@@ -190,10 +226,21 @@ export function App() {
               <button
                 onClick={handleStartAnalysis}
                 disabled={isAnalyzing}
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
               >
                 {isAnalyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 {isAnalyzing ? 'Analyzing...' : 'Start Analysis'}
+              </button>
+              <button
+                onClick={() => {
+                  setAutoRunAfterProfile(false);
+                  setProfileModalOpen(true);
+                }}
+                title="Open Profile & Vault"
+                className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-slate-100/80 py-1.5 pl-2 pr-3 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                <UserCircle2 className="h-4 w-4 text-emerald-500" />
+                <span>{readiness?.unlocked && readiness?.firstName ? readiness.firstName : 'Profile'}</span>
               </button>
             </div>
           </div>
@@ -256,11 +303,40 @@ export function App() {
         onStartAnalysis={handleStartAnalysis}
       />
 
+      <VaultProfileModal
+        open={profileModalOpen}
+        vaultInitialized={health?.components.vault.initialized ?? false}
+        vaultUnlocked={health?.components.vault.unlocked ?? false}
+        autoRunAnalysisAfterSave={autoRunAfterProfile}
+        isFirstRunPrompt={isFirstRunPrompt}
+        initialPendingRequest={pendingVaultReq}
+        onSkipForNow={() => {
+          setBeginnerPromptDismissed(true);
+          setIsFirstRunPrompt(false);
+          setProfileModalOpen(false);
+          setPendingVaultReq(null);
+        }}
+        onClose={() => {
+          setBeginnerPromptDismissed(true);
+          setIsFirstRunPrompt(false);
+          setProfileModalOpen(false);
+          setAutoRunAfterProfile(false);
+          setPendingVaultReq(null);
+        }}
+        onDataChanged={refreshAll}
+        onProceedAnalysis={runAnalysisNow}
+      />
+
       <LockedFilesModal
         open={lockedModalOpen}
         vaultUnlocked={health?.components.vault.unlocked ?? false}
         onClose={() => setLockedModalOpen(false)}
         onUnlockedOne={refreshAll}
+        onOpenVaultForPending={(req) => {
+          setPendingVaultReq(req);
+          setIsFirstRunPrompt(false);
+          setProfileModalOpen(true);
+        }}
       />
     </div>
   );
