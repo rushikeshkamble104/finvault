@@ -17,11 +17,52 @@ import {
   VaultSecretLabel,
 } from '../types/finance';
 
+export interface AuthStatus {
+  hasAccount: boolean;
+  authenticated: boolean;
+  username?: string;
+  email?: string;
+  displayName?: string;
+  clientMode?: 'PORTAL' | 'APP';
+  preferredMailSource?: 'MAILCRAFT' | 'GMAIL_OAUTH';
+  hasPin?: boolean;
+  idleTimeoutSeconds?: number;
+}
+
+export interface SecurityAuditEvent {
+  id: number;
+  event_type: string;
+  actor: string;
+  client_mode: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface EncryptedBackupRow {
+  fileName: string;
+  sizeBytes: number;
+  modifiedAt: string;
+  sha256Prefix: string;
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
+}
+
+function secureHeaders(extra?: HeadersInit): HeadersInit {
+  return { 'X-Requested-With': 'FinVault', ...(extra ?? {}) };
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    credentials: 'include',
+    headers: secureHeaders({ 'Content-Type': 'application/json', ...(init?.headers ?? {}) }),
     ...init,
   });
+  if (res.status === 401 && !url.startsWith('/api/auth/') && !url.startsWith('/api/vault/unlock')) {
+    unauthorizedHandler?.();
+  }
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -33,6 +74,35 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // Authentication & Security
+  getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
+  registerOwner: (payload: {
+    email: string;
+    displayName: string;
+    password: string;
+    pin?: string;
+    preferredMailSource: 'MAILCRAFT' | 'GMAIL_OAUTH';
+    clientMode: 'PORTAL' | 'APP';
+  }) =>
+    request<AuthStatus>('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+  loginPassword: (email: string, password: string, clientMode: 'PORTAL' | 'APP') =>
+    request<AuthStatus>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, username: email, password, clientMode }) }),
+  loginPin: (email: string, pin: string) =>
+    request<AuthStatus>('/api/auth/pin-login', { method: 'POST', body: JSON.stringify({ email, username: email, pin }) }),
+  logout: () => request<{ authenticated: boolean }>('/api/auth/logout', { method: 'POST' }),
+  updatePin: (currentPassword: string, pin: string) =>
+    request<{ hasPin: boolean }>('/api/security/pin', { method: 'POST', body: JSON.stringify({ currentPassword, pin }) }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ updated: boolean }>('/api/security/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }),
+  emergencyLockdown: () => request<{ lockedDown: boolean }>('/api/security/lockdown', { method: 'POST' }),
+  getSecurityAudit: (limit = 40) => request<SecurityAuditEvent[]>(`/api/security/audit?limit=${limit}`),
+  createEncryptedBackup: (passphrase: string) =>
+    request<{ fileName: string; sizeBytes: number; sha256: string; createdAt: string }>('/api/security/backup', {
+      method: 'POST',
+      body: JSON.stringify({ passphrase }),
+    }),
+  listEncryptedBackups: () => request<EncryptedBackupRow[]>('/api/security/backups'),
+
   getHealth: () => request<SystemHealth>('/api/health'),
   getPortfolioSummary: () => request<PortfolioSummary>('/api/portfolio/summary'),
   getTrendsOverview: (params?: {
@@ -80,23 +150,30 @@ export const api = {
     search?: string;
     txnType?: string;
     category?: string;
+    source?: string;
     bank?: string;
     accountType?: string;
     card?: string;
     year?: string;
     month?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    limit?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.txnType) qs.set('txnType', params.txnType);
     if (params?.category) qs.set('category', params.category);
+    if (params?.source) qs.set('source', params.source);
     if (params?.bank) qs.set('bank', params.bank);
     if (params?.accountType) qs.set('accountType', params.accountType);
     if (params?.card) qs.set('card', params.card);
     if (params?.year) qs.set('year', params.year);
     if (params?.month) qs.set('month', params.month);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<TransactionRow[]>(`/api/transactions${suffix}`);
+    if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) qs.set('dateTo', params.dateTo);
+    qs.set('limit', String(params?.limit ?? 0));
+    return request<TransactionRow[]>(`/api/transactions?${qs.toString()}`);
   },
   createManualTransaction: (payload: {
     txnDate: string;
@@ -107,6 +184,10 @@ export const api = {
   }) => request<{ inserted: boolean }>('/api/transactions', { method: 'POST', body: JSON.stringify(payload) }),
   getGmailAccounts: () => request<GmailAccountRow[]>('/api/gmail/accounts'),
   getGmailJobs: () => request<SyncJobRow[]>('/api/gmail/jobs'),
+  stopSyncJob: (jobId: number) =>
+    request<{ jobId: number; stopped: boolean; status: string }>(`/api/gmail/jobs/${jobId}/stop`, {
+      method: 'POST',
+    }),
   getGmailOAuthStatus: () => request<{ configured: boolean }>('/api/gmail/oauth/status'),
   getGmailOAuthUrl: (emailHint?: string) =>
     request<{ url: string }>(`/api/gmail/oauth/url${emailHint ? `?emailHint=${encodeURIComponent(emailHint)}` : ''}`),
@@ -122,6 +203,44 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ sourcePath, afterDate: afterDate || null, maxMessages, focusScope }),
     }),
+  testImapConnection: (payload: { email: string; appPassword: string; host?: string; port?: number; folder?: string }) =>
+    request<{ ok: boolean; host: string; folder: string; totalMessages: number }>('/api/local-mail/imap/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  startImapSync: (payload: {
+    email: string;
+    appPassword: string;
+    host?: string;
+    port?: number;
+    folder?: string;
+    sinceDate?: string;
+    maxMessages?: number;
+  }) =>
+    request<{
+      status: string;
+      email: string;
+      host: string;
+      total: number;
+      downloaded: number;
+      skipped: number;
+      errors: number;
+      targetPath: string;
+      error?: string | null;
+    }>('/api/local-mail/imap/sync', { method: 'POST', body: JSON.stringify(payload) }),
+  getImapProgress: () =>
+    request<{
+      status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'STOPPED' | 'FAILED';
+      email: string;
+      host: string;
+      total: number;
+      downloaded: number;
+      skipped: number;
+      errors: number;
+      targetPath: string;
+      error?: string | null;
+    }>('/api/local-mail/imap/progress'),
+  stopImapSync: () => request<Record<string, unknown>>('/api/local-mail/imap/stop', { method: 'POST' }),
   getDocuments: () => request<DocumentRow[]>('/api/documents'),
   getLockedDocuments: () => request<LockedDocumentRow[]>('/api/documents/locked'),
   refreshLockedHints: () => request<{ updatedDocuments: number }>('/api/documents/refresh-hints', { method: 'POST' }),
@@ -139,7 +258,7 @@ export const api = {
     formData.append('bankName', bankName);
     formData.append('productName', productName);
     formData.append('periodYm', periodYm);
-    const res = await fetch('/api/documents/import', { method: 'POST', body: formData });
+    const res = await fetch('/api/documents/import', { method: 'POST', credentials: 'include', headers: secureHeaders(), body: formData });
     if (!res.ok) throw new Error(await res.text());
     return res.json() as Promise<{ documentId: number; status: string; transactionsInserted: number; holdingsInserted: number }>;
   },
@@ -151,12 +270,240 @@ export const api = {
       `/api/vault/secrets/${id}/reveal`
     ),
   getDetectedCards: () => request<DetectedCard[]>('/api/vault/detected-cards'),
+  getDetectedBanks: () => request<import('../types/finance').DetectedBank[]>('/api/vault/detected-banks'),
+  scanVaultFromMail: () =>
+    request<{
+      pdfsSyncedToVaultDb: number;
+      cardsDiscovered: number;
+      cardsReconciled: number;
+      banksDiscovered: number;
+      banksReconciled: number;
+      repairedCardNames: number;
+      cleanedFalsePositives: number;
+      vaultUnlocked: boolean;
+    }>('/api/vault/scan-from-mail', { method: 'POST' }),
+  mergeVaultSecret: (payload: { label: string; bankName: string; productName: string; patch: Record<string, unknown> }) =>
+    request<{ saved: boolean; label: string }>('/api/vault/secrets/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getVaultDocuments: (status?: string, limit = 500) => {
+    const qs = new URLSearchParams();
+    if (status) qs.set('status', status);
+    qs.set('limit', String(limit));
+    return request<import('../types/finance').VaultDocumentRow[]>(`/api/vault/documents?${qs.toString()}`);
+  },
+  getVaultDocumentsSummary: () =>
+    request<{ totals: { total: number; parsed: number; needs_password: number }; breakdown: Array<Record<string, unknown>>; dbPath?: string }>(
+      '/api/vault/documents/summary'
+    ),
+  syncVaultDocuments: () => request<{ synced: number }>('/api/vault/documents/sync', { method: 'POST' }),
+  getMailSummary: () =>
+    request<{ total: number; byBank: Array<{ bank_name: string; count: number }>; byCategory: Array<{ category: string; count: number }> }>(
+      '/api/mail/summary'
+    ),
+  getSyncedEmails: (params?: { search?: string; bank?: string; category?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.bank) qs.set('bank', params.bank);
+    if (params?.category) qs.set('category', params.category);
+    qs.set('limit', String(params?.limit ?? 200));
+    return request<import('../types/finance').SyncedEmailRow[]>(`/api/mail/emails?${qs.toString()}`);
+  },
+  askBudgetAssistant: (monthKey: string, question?: string) =>
+    request<import('../types/finance').BudgetAssistantResponse>('/api/budget/assistant', {
+      method: 'POST',
+      body: JSON.stringify({ monthKey, question: question ?? '' }),
+    }),
   saveVaultSecret: (payload: { label: string; bankName: string; productName: string; secretJson: string }) =>
     request<{ saved: boolean; label: string }>('/api/vault/secrets', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   deleteVaultSecret: (id: number) => request<void>(`/api/vault/secrets/${id}`, { method: 'DELETE' }),
+
+  // Personal Budget Tracker
+  getBudgetSummary: (month?: string) =>
+    request<import('../types/finance').BudgetSummary>(
+      month ? `/api/budget/summary?month=${encodeURIComponent(month)}` : '/api/budget/summary'
+    ),
+  getBudgetMonth: (monthKey: string) =>
+    request<import('../types/finance').BudgetPlan>(`/api/budget/month/${encodeURIComponent(monthKey)}`),
+  getAllBudgets: () => request<import('../types/finance').BudgetPlan[]>('/api/budget/all'),
+  saveBudget: (payload: {
+    monthKey: string;
+    monthlyIncome: number;
+    needsPct: number;
+    wantsPct: number;
+    investmentsPct: number;
+    needsSpent?: number;
+    wantsSpent?: number;
+    investmentsSpent?: number;
+    userVerified?: boolean;
+    source?: string;
+    notes?: string;
+    lineItems?: import('../types/finance').BudgetLineItem[];
+  }) =>
+    request<import('../types/finance').BudgetPlan>('/api/budget/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncBudgetFromMail: (monthKey: string) =>
+    request<import('../types/finance').BudgetPlan>(`/api/budget/month/${encodeURIComponent(monthKey)}/sync-from-mail`, {
+      method: 'POST',
+    }),
+  recategorizeTransactions: () =>
+    request<{ recategorized: number; remainingUncategorized: number }>('/api/budget/recategorize-transactions', {
+      method: 'POST',
+    }),
+  getOllamaCategorizerHealth: () =>
+    request<{
+      connected: boolean;
+      loopbackOnly: boolean;
+      availableModels: string[];
+      selectedModel?: string;
+      error?: string;
+    }>('/api/budget/ai-categorize/health'),
+  getOllamaCategorizerStatus: () =>
+    request<{
+      status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'STOPPED' | 'FAILED';
+      connectionVerified: boolean;
+      model?: string;
+      merchantsTotal: number;
+      merchantsProcessed: number;
+      batchesTotal: number;
+      batchesDone: number;
+      txnsUpdated: number;
+      skippedNoise: number;
+      failedBatches: number;
+      recentMappings: Array<{ merchant: string; category: string; txns: number }>;
+      error?: string | null;
+    }>('/api/budget/ai-categorize/status'),
+  startOllamaCategorize: (model?: string, maxMerchants = 200) =>
+    request<Record<string, unknown>>('/api/budget/ai-categorize/start', {
+      method: 'POST',
+      body: JSON.stringify({ model, maxMerchants }),
+    }),
+  stopOllamaCategorize: () =>
+    request<Record<string, unknown>>('/api/budget/ai-categorize/stop', { method: 'POST' }),
+  deleteBudget: (id: number) => request<void>(`/api/budget/${id}`, { method: 'DELETE' }),
+
+  // Gold Inventory Tracker
+  getGoldHoldings: () => request<import('../types/finance').GoldHolding[]>('/api/gold'),
+  getGoldSummary: () => request<import('../types/finance').GoldSummary>('/api/gold/summary'),
+  createGoldHolding: (payload: Record<string, unknown>) =>
+    request<import('../types/finance').GoldHolding>('/api/gold', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateGoldHolding: (id: number, payload: Record<string, unknown>) =>
+    request<import('../types/finance').GoldHolding>(`/api/gold/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  verifyGoldHolding: (id: number) =>
+    request<import('../types/finance').GoldHolding>(`/api/gold/${id}/verify`, { method: 'POST' }),
+  deleteGoldHolding: (id: number) => request<void>(`/api/gold/${id}`, { method: 'DELETE' }),
+  detectGoldFromMail: (ownerName?: string) =>
+    request<{ scannedEmails: number; newlyDetected: number; alreadyImported: number; skippedPromotions: number }>(
+      `/api/gold/detect-from-mail${ownerName ? `?ownerName=${encodeURIComponent(ownerName)}` : ''}`,
+      { method: 'POST' }
+    ),
+  getGoldPrices: () => request<import('../types/finance').GoldPriceSnapshot>('/api/gold/current-prices'),
+  refreshGoldPrices: () =>
+    request<import('../types/finance').GoldPriceSnapshot>('/api/gold/current-prices/refresh', { method: 'POST' }),
+  saveManualGoldPrices: (rates: Record<string, number>) =>
+    request<import('../types/finance').GoldPriceSnapshot>('/api/gold/current-prices/manual', {
+      method: 'POST',
+      body: JSON.stringify(rates),
+    }),
+  getGoldPriceHistory: (days = 30) =>
+    request<import('../types/finance').GoldPriceHistory>(`/api/gold/price-history?days=${days}`),
+  getGoldAnalytics: () => request<import('../types/finance').GoldAnalytics>('/api/gold/analytics'),
+  getGoldDuplicates: () => request<import('../types/finance').GoldDuplicatePair[]>('/api/gold/duplicates'),
+  resolveGoldDuplicate: (keepId: number, removeId: number) =>
+    request<{ keptId: number; removedId: number }>('/api/gold/duplicates/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ keepId, removeId }),
+    }),
+  getGoldSkills: () => request<import('../types/finance').GoldSkillPack>('/api/gold/skills'),
+  analyzeGoldPdf: async (file: File, opts?: { password?: string; ownerName?: string; geminiApiKey?: string }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (opts?.password) fd.append('password', opts.password);
+    if (opts?.ownerName) fd.append('ownerName', opts.ownerName);
+    const headers: Record<string, string> = {};
+    if (opts?.geminiApiKey) headers['X-Gemini-Api-Key'] = opts.geminiApiKey;
+    const res = await fetch('/api/gold/ai-analyze-pdf', { method: 'POST', credentials: 'include', headers: secureHeaders(headers), body: fd });
+    if (!res.ok) {
+      const txt = await res.text();
+      try { throw new Error(JSON.parse(txt).error || txt); } catch { throw new Error(txt || `HTTP ${res.status}`); }
+    }
+    return res.json() as Promise<import('../types/finance').GoldPdfAnalysisResult>;
+  },
+  auditGoldJson: (json: string, ownerName?: string) =>
+    request<{ success: boolean; rows: Array<Record<string, unknown>>; blockingErrors: string[]; warnings: string[] }>(
+      '/api/gold/ai-audit-json',
+      { method: 'POST', body: JSON.stringify({ json, ownerName: ownerName ?? '' }) }
+    ),
+  generateGoldExcelBlob: async (json: string, ownerName?: string) => {
+    const res = await fetch('/api/gold/ai-generate-excel', {
+      method: 'POST',
+      credentials: 'include',
+      headers: secureHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ json, ownerName: ownerName ?? '' }),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      try { throw new Error(JSON.parse(txt).error || txt); } catch { throw new Error(txt || `HTTP ${res.status}`); }
+    }
+    return res.blob();
+  },
+
+  // Reports & Excel (User Account -> Reports)
+  uploadReportExcel: async (
+    kind: 'gold' | 'budget' | 'assets',
+    file: File,
+    opts?: { mode?: 'preview' | 'commit'; duplicatePolicy?: 'upgrade_mail' | 'remove_and_add' | 'skip_duplicates' | 'add_new' }
+  ) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const qs = new URLSearchParams();
+    if (kind === 'gold' && opts?.mode) qs.set('mode', opts.mode);
+    if (kind === 'gold' && opts?.duplicatePolicy) qs.set('duplicatePolicy', opts.duplicatePolicy);
+    const url = `/api/reports/import/${kind}${qs.toString() ? `?${qs.toString()}` : ''}`;
+    const res = await fetch(url, { method: 'POST', credentials: 'include', headers: secureHeaders(), body: formData });
+    if (!res.ok) {
+      const text = await res.text();
+      try {
+        const parsed = JSON.parse(text);
+        throw new Error(parsed.error || text);
+      } catch {
+        throw new Error(text || `HTTP ${res.status}`);
+      }
+    }
+    return res.json() as Promise<import('../types/finance').ReportImportResult>;
+  },
+  downloadReportFile: async (url: string, fallbackName: string) => {
+    const res = await fetch(url, { credentials: 'include', headers: secureHeaders() });
+    if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+    const blob = await res.blob();
+    const cd = res.headers.get('content-disposition');
+    let filename = fallbackName;
+    if (cd) {
+      const m = cd.match(/filename="?([^"]+)"?/i);
+      if (m && m[1]) filename = m[1];
+    }
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(objUrl);
+    return filename;
+  },
 };
 
 export function formatINR(value: number | string | null | undefined): string {

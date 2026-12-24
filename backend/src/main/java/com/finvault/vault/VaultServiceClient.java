@@ -128,6 +128,58 @@ public class VaultServiceClient {
         restClient.delete().uri("/api/vault/secrets/{id}", id).retrieve().toBodilessEntity();
     }
 
+    public Map<String, Object> mergeSecret(String label, String bankName, String productName, Map<String, Object> patch) {
+        Map<String, Object> body = new java.util.HashMap<>();
+        body.put("label", label);
+        body.put("bankName", bankName);
+        body.put("productName", productName);
+        body.put("patch", patch);
+        return restClient.post()
+                .uri("/api/vault/secrets/merge")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> syncDocuments(List<Map<String, Object>> documents) {
+        return restClient.post()
+                .uri("/api/vault/documents/sync")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("documents", documents))
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public List<Map<String, Object>> listVaultDocuments(String status, int limit) {
+        String qs = status != null && !status.isBlank()
+                ? "?status=" + status + "&limit=" + limit
+                : "?limit=" + limit;
+        return restClient.get()
+                .uri("/api/vault/documents" + qs)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> vaultDocumentsSummary() {
+        return restClient.get()
+                .uri("/api/vault/documents/summary")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public void updateVaultDocumentStatus(Long externalDocId, String status, String filePathUnlocked) {
+        Map<String, Object> body = new java.util.HashMap<>();
+        body.put("status", status);
+        body.put("filePathUnlocked", filePathUnlocked);
+        restClient.put()
+                .uri("/api/vault/documents/{id}", externalDocId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
     public Map<String, Object> migrateFromLegacy(Map<String, Object> payload) {
         return restClient.post()
                 .uri("/api/vault/migrate-from-legacy")

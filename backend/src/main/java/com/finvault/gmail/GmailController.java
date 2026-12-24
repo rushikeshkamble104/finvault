@@ -15,15 +15,18 @@ public class GmailController {
     private final JdbcTemplate jdbc;
     private final GmailOAuthService oauthService;
     private final GmailSyncService syncService;
+    private final LocalMailboxSyncService localMailboxSyncService;
 
     public GmailController(
             JdbcTemplate jdbc,
             GmailOAuthService oauthService,
-            GmailSyncService syncService
+            GmailSyncService syncService,
+            LocalMailboxSyncService localMailboxSyncService
     ) {
         this.jdbc = jdbc;
         this.oauthService = oauthService;
         this.syncService = syncService;
+        this.localMailboxSyncService = localMailboxSyncService;
     }
 
     @GetMapping("/accounts")
@@ -76,6 +79,11 @@ public class GmailController {
         } catch (Exception ex) {
             return ResponseEntity.badRequest().body("OAuth Error: " + ex.getMessage());
         }
+    }
+
+    @PostMapping("/jobs/{id}/stop")
+    public ResponseEntity<Map<String, Object>> stopJob(@PathVariable Long id) {
+        return ResponseEntity.ok(localMailboxSyncService.stopJob(id));
     }
 
     @PostMapping("/sync")

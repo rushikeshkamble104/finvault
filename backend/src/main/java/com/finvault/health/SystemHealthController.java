@@ -1,7 +1,9 @@
 package com.finvault.health;
 
 import com.finvault.config.AppProperties;
+import com.finvault.security.AuthFilter;
 import com.finvault.vault.VaultCryptoService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -33,7 +35,11 @@ public class SystemHealthController {
     }
 
     @GetMapping
-    public Map<String, Object> systemHealth() {
+    public Map<String, Object> systemHealth(HttpServletRequest req) {
+        if (req.getAttribute(AuthFilter.PRINCIPAL_ATTR) == null) {
+            // Never expose internal paths, service URLs, or Vault state before sign-in
+            return Map.of("status", "UP");
+        }
         Map<String, Object> components = new LinkedHashMap<>();
         components.put("postgres", checkPostgres());
         components.put("worker", checkHttp(properties.workerUrl() + "/health"));

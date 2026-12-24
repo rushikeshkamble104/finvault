@@ -33,7 +33,7 @@ export function AgentPage() {
         {
           role: 'assistant',
           content: res.answer,
-          meta: `${res.provider} · ${res.grounded ? 'Grounded in PostgreSQL' : 'Local AI Offline'}`,
+          meta: res.grounded ? 'From your data' : 'Offline',
         },
       ]);
     } catch (err) {
@@ -41,7 +41,7 @@ export function AgentPage() {
         ...prev,
         {
           role: 'assistant',
-          content: err instanceof Error ? err.message : 'Unable to reach local backend',
+          content: err instanceof Error ? err.message : 'Unable to reach backend',
           meta: 'Error',
         },
       ]);
@@ -51,44 +51,40 @@ export function AgentPage() {
   };
 
   return (
-    <div className="flex h-[calc(100vh-8rem)] flex-col space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Finance Agent</h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Strictly local Ollama Q&amp;A grounded in deterministic PostgreSQL summaries (zero cloud calls).
-        </p>
-      </div>
+    <div className="flex h-[calc(100vh-9rem)] flex-col space-y-4">
+      <h1 className="text-[26px] font-semibold tracking-tight text-[var(--fv-ink)]">Finance Agent</h1>
 
       <div className="flex flex-wrap gap-2">
         {SUGGESTIONS.map((s) => (
           <button
             key={s}
             onClick={() => sendQuestion(s)}
-            className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-600 hover:border-emerald-500 hover:text-emerald-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+            className="fv-subcard px-3 py-1.5 text-[12px] text-[var(--fv-ink-secondary)] transition-colors hover:border-[var(--fv-accent)] hover:text-[var(--fv-accent)]"
           >
             {s}
           </button>
         ))}
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <div className="fv-card flex-1 space-y-3 overflow-y-auto p-4">
         {messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
-            <Bot className="mb-2 h-8 w-8 text-emerald-500" />
-            <p className="text-sm">Ask a question about your portfolio, holdings, or trends.</p>
+          <div className="flex h-full flex-col items-center justify-center text-center text-[var(--fv-ink-muted)]">
+            <Bot className="mb-2 h-8 w-8 text-[var(--fv-accent)]" />
+            <p className="text-[13.5px]">Ask a question about your portfolio, holdings, or trends.</p>
           </div>
         ) : (
           messages.map((m, idx) => (
             <div key={idx} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div
-                className={`max-w-2xl rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap ${
+                style={
                   m.role === 'user'
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100'
-                }`}
+                    ? { backgroundColor: 'var(--fv-accent)', color: '#FAF9F6' }
+                    : { backgroundColor: 'var(--fv-elevated)', color: 'var(--fv-ink)' }
+                }
+                className="max-w-2xl whitespace-pre-wrap rounded-xl px-4 py-2.5 text-[13.5px]"
               >
                 <div>{m.content}</div>
-                {m.meta && <div className="mt-1.5 text-[11px] opacity-65">{m.meta}</div>}
+                {m.meta && <div className="mt-1.5 text-[10.5px] opacity-65">{m.meta}</div>}
               </div>
             </div>
           ))
@@ -105,14 +101,10 @@ export function AgentPage() {
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask your local finance agent..."
-          className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+          placeholder="Ask your finance agent..."
+          className="fv-input flex-1 px-4 py-2.5 text-[13.5px]"
         />
-        <button
-          type="submit"
-          disabled={loading}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-        >
+        <button type="submit" disabled={loading} className="fv-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-[13px]">
           <Send className="h-4 w-4" />
           {loading ? 'Thinking...' : 'Ask'}
         </button>

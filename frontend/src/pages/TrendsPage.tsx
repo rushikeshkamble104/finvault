@@ -1,6 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CreditCard, Filter, Landmark, RotateCcw } from 'lucide-react';
-import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, Filter, RotateCcw } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { api, formatCompactINR, formatINR, humanizeCode } from '../api/client';
 import { TransactionRow, TrendsOverview } from '../types/finance';
 
@@ -23,46 +34,82 @@ const MONTH_NAMES: Record<string, string> = {
   '12': 'Dec',
 };
 
-const COMPARE_PALETTE = ['#10b981', '#3b82f6', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6'];
+const COMPARE_PALETTE = ['#4E8C6E', '#C69C4E', '#6B7C8D', '#C47560', '#8B7259', '#3D7559'];
 
 type MomViewMode = 'combined' | 'compare_spend' | 'compare_income';
+type MomRange = '3' | '6' | '12' | '24' | '60' | 'ALL';
+
+const MOM_RANGES: Array<{ id: MomRange; label: string }> = [
+  { id: '3', label: '3M' },
+  { id: '6', label: '6M' },
+  { id: '12', label: '1Y' },
+  { id: '24', label: '2Y' },
+  { id: '60', label: '5Y' },
+  { id: 'ALL', label: 'All' },
+];
 
 export function TrendsPage({ trends }: TrendsPageProps) {
-  const [bank, setBank] = useState('');
-  const [accountType, setAccountType] = useState('');
-  const [card, setCard] = useState('');
-  const [year, setYear] = useState('');
-  const [month, setMonth] = useState('');
+  // Independent Graph filters
+  const [chartBank, setChartBank] = useState('');
+  const [chartAccountType, setChartAccountType] = useState('');
+  const [chartCard, setChartCard] = useState('');
+  const [chartYear, setChartYear] = useState('');
+  const [chartMonth, setChartMonth] = useState('');
   const [momMode, setMomMode] = useState<MomViewMode>('combined');
+  const [momRange, setMomRange] = useState<MomRange>('12');
+
+  // Independent Ledger filters (default to current month for fast rendering)
+  const nowDate = useMemo(() => new Date(), []);
+  const currentYearStr = String(nowDate.getFullYear());
+  const currentMonthStr = String(nowDate.getMonth() + 1).padStart(2, '0');
+
+  const [ledgerBank, setLedgerBank] = useState('');
+  const [ledgerAccountType, setLedgerAccountType] = useState('');
+  const [ledgerCard, setLedgerCard] = useState('');
+  const [ledgerYear, setLedgerYear] = useState(currentYearStr);
+  const [ledgerMonth, setLedgerMonth] = useState(currentMonthStr);
+  const [txnType, setTxnType] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
+  const [merchantFilter, setMerchantFilter] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [rowLimit, setRowLimit] = useState<number>(500);
+  const fromDateRef = useRef<HTMLInputElement>(null);
+  const toDateRef = useRef<HTMLInputElement>(null);
 
   const [filteredTrends, setFilteredTrends] = useState<TrendsOverview | null>(trends);
-  const [txns, setTxns] = useState<TransactionRow[]>([]);
-  const [search, setSearch] = useState('');
-  const [txnType, setTxnType] = useState('');
+  const [rawTxns, setRawTxns] = useState<TransactionRow[]>([]);
 
-  const hasActiveFilters = Boolean(bank || accountType || card || year || month);
+  const hasChartFilters = Boolean(chartBank || chartAccountType || chartCard || chartYear || chartMonth);
+  const hasLedgerFilters = Boolean(
+    ledgerBank ||
+      ledgerAccountType ||
+      ledgerCard ||
+      ledgerYear !== currentYearStr ||
+      ledgerMonth !== currentMonthStr ||
+      txnType ||
+      categoryFilter ||
+      sourceFilter ||
+      merchantFilter ||
+      dateFrom ||
+      dateTo ||
+      rowLimit !== 500
+  );
 
-  // Sync baseline data from App props when unfiltered
   useEffect(() => {
-    if (!hasActiveFilters) {
-      setFilteredTrends(trends);
-    }
-  }, [trends, hasActiveFilters]);
-
-  // Fetch filtered Trends data whenever any top filter changes
-  useEffect(() => {
-    if (!hasActiveFilters) {
+    if (!hasChartFilters) {
       setFilteredTrends(trends);
       return;
     }
     let cancelled = false;
     api
       .getTrendsOverview({
-        bank: bank || undefined,
-        accountType: accountType || undefined,
-        card: card || undefined,
-        year: year || undefined,
-        month: month || undefined,
+        bank: chartBank || undefined,
+        accountType: chartAccountType || undefined,
+        card: chartCard || undefined,
+        year: chartYear || undefined,
+        month: chartMonth || undefined,
       })
       .then((res) => {
         if (!cancelled) setFilteredTrends(res);
@@ -73,497 +120,689 @@ export function TrendsPage({ trends }: TrendsPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [bank, accountType, card, year, month, hasActiveFilters, trends]);
+  }, [chartBank, chartAccountType, chartCard, chartYear, chartMonth, hasChartFilters, trends]);
 
-  // Fetch synchronized Transactions Ledger
   useEffect(() => {
+    const effectiveYear = dateFrom || dateTo ? '' : ledgerYear;
+    const effectiveMonth = dateFrom || dateTo ? '' : ledgerMonth;
     let cancelled = false;
     api
       .getTransactions({
-        search: search || undefined,
         txnType: txnType || undefined,
-        bank: bank || undefined,
-        accountType: accountType || undefined,
-        card: card || undefined,
-        year: year || undefined,
-        month: month || undefined,
+        category: categoryFilter || undefined,
+        source: sourceFilter || undefined,
+        bank: ledgerBank || undefined,
+        accountType: ledgerAccountType || undefined,
+        card: ledgerCard || undefined,
+        year: effectiveYear || undefined,
+        month: effectiveMonth || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        limit: rowLimit,
       })
       .then((rows) => {
-        if (!cancelled) setTxns(rows);
+        if (!cancelled) setRawTxns(rows);
       })
       .catch(() => {
-        if (!cancelled) setTxns([]);
+        if (!cancelled) setRawTxns([]);
       });
     return () => {
       cancelled = true;
     };
-  }, [search, txnType, bank, accountType, card, year, month]);
+  }, [
+    txnType,
+    categoryFilter,
+    sourceFilter,
+    ledgerBank,
+    ledgerAccountType,
+    ledgerCard,
+    ledgerYear,
+    ledgerMonth,
+    dateFrom,
+    dateTo,
+    rowLimit,
+  ]);
 
   const activeData = filteredTrends ?? trends;
-  const monthly = activeData?.monthly ?? [];
+  const monthlyAll = activeData?.monthly ?? [];
+  const monthly = useMemo(() => {
+    const sorted = [...monthlyAll].sort((a, b) => a.month.localeCompare(b.month));
+    if (momRange === 'ALL') return sorted;
+    return sorted.slice(-Number(momRange));
+  }, [monthlyAll, momRange]);
+
   const yearly = activeData?.yearly ?? [];
   const categories = activeData?.categories ?? [];
   const ccHistory = activeData?.creditUtilizationHistory ?? [];
   const bySourceMonthly = activeData?.bySourceMonthly ?? [];
-  const cardsAndAccounts = activeData?.cardsAndAccounts ?? trends?.cardsAndAccounts ?? [];
   const filterOptions = activeData?.filterOptions ?? trends?.filterOptions;
 
   const availableBanks = filterOptions?.banks ?? [];
-  const availableCards = useMemo(() => {
-    const all = filterOptions?.cards ?? [];
-    return all.filter((c) => {
-      if (bank && c.bank_name !== bank) return false;
-      if (accountType === 'CREDIT_CARD' && !c.is_credit_card) return false;
-      if (accountType === 'BANK_ACCOUNT' && c.is_credit_card) return false;
-      return true;
-    });
-  }, [filterOptions, bank, accountType]);
-  const availableYears = filterOptions?.years ?? [];
-  const availableMonths = filterOptions?.months ?? [];
+  const allCardOptions = filterOptions?.cards ?? [];
 
-  // Pivot bySourceMonthly into Recharts-friendly { month, [source_label]: number }
-  const { compareSeriesKeys, compareChartData } = useMemo(() => {
-    const keySet = new Set<string>();
-    const byMonth = new Map<string, Record<string, string | number>>();
-    for (const row of bySourceMonthly) {
-      const label = row.source_label;
-      keySet.add(label);
-      const existing = byMonth.get(row.month) ?? { month: row.month };
-      existing[label] = Number(momMode === 'compare_income' ? row.income : row.spend);
-      byMonth.set(row.month, existing);
-    }
-    const keys = Array.from(keySet);
-    const data = Array.from(byMonth.values()).map((entry) => {
-      for (const k of keys) {
-        if (entry[k] === undefined) entry[k] = 0;
-      }
-      return entry;
-    });
-    return { compareSeriesKeys: keys, compareChartData: data };
-  }, [bySourceMonthly, momMode]);
-
-  const peakUtil = useMemo(
-    () => ccHistory.reduce((max, r) => Math.max(max, Number(r.utilization_pct ?? 0)), 0),
-    [ccHistory]
+  const chartCardOptions = useMemo(
+    () =>
+      allCardOptions.filter((c) => {
+        if (chartBank && c.bank_name !== chartBank) return false;
+        if (chartAccountType === 'CREDIT_CARD' && !c.is_credit_card) return false;
+        if (chartAccountType === 'BANK_ACCOUNT' && c.is_credit_card) return false;
+        return true;
+      }),
+    [allCardOptions, chartBank, chartAccountType]
   );
-  const avgUtil = useMemo(() => {
-    const totalLimit = ccHistory.reduce((s, r) => s + Number(r.credit_limit ?? 0), 0);
-    const totalDue = ccHistory.reduce((s, r) => s + Number(r.statement_due ?? 0), 0);
-    return totalLimit > 0 ? (totalDue / totalLimit) * 100 : 0;
+
+  const ledgerCardOptions = useMemo(
+    () =>
+      allCardOptions.filter((c) => {
+        if (ledgerBank && c.bank_name !== ledgerBank) return false;
+        if (ledgerAccountType === 'CREDIT_CARD' && !c.is_credit_card) return false;
+        if (ledgerAccountType === 'BANK_ACCOUNT' && c.is_credit_card) return false;
+        return true;
+      }),
+    [allCardOptions, ledgerBank, ledgerAccountType]
+  );
+
+  const availableYears = filterOptions?.years ?? [];
+  const calendarYears = useMemo(
+    () => availableYears.filter((y) => /^\d{4}$/.test(y)),
+    [availableYears]
+  );
+  const availableMonths = filterOptions?.months ?? Object.keys(MONTH_NAMES);
+
+  const categoryOptions = useMemo(() => {
+    const set = new Set<string>();
+    categories.forEach((c) => c.category && set.add(c.category));
+    rawTxns.forEach((t) => t.category && set.add(t.category));
+    return Array.from(set).sort();
+  }, [categories, rawTxns]);
+
+  const merchantOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    rawTxns.forEach((t) => {
+      if (!t.merchant) return;
+      counts.set(t.merchant, (counts.get(t.merchant) ?? 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 60)
+      .map(([name]) => name);
+  }, [rawTxns]);
+
+  const visibleTxns = useMemo(
+    () =>
+      rawTxns.filter((t) => {
+        if (merchantFilter && t.merchant !== merchantFilter) return false;
+        return true;
+      }),
+    [rawTxns, merchantFilter]
+  );
+
+  const { compareSeriesKeys, compareChartData } = useMemo(() => {
+    if (momMode === 'combined' || bySourceMonthly.length === 0) {
+      return { compareSeriesKeys: [] as string[], compareChartData: [] as Array<Record<string, string | number>> };
+    }
+    const field = momMode === 'compare_income' ? 'income' : 'spend';
+    const totals = new Map<string, number>();
+    bySourceMonthly.forEach((row) => {
+      const k = row.source_label || row.bank_name;
+      totals.set(k, (totals.get(k) ?? 0) + Number(row[field] ?? 0));
+    });
+    const keys = Array.from(totals.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([k]) => k);
+    const byMonth = new Map<string, Record<string, string | number>>();
+    bySourceMonthly.forEach((row) => {
+      const k = row.source_label || row.bank_name;
+      if (!keys.includes(k)) return;
+      const entry = byMonth.get(row.month) ?? { month: row.month };
+      entry[k] = Number(entry[k] ?? 0) + Number(row[field] ?? 0);
+      byMonth.set(row.month, entry);
+    });
+    const sorted = Array.from(byMonth.values()).sort((a, b) => String(a.month).localeCompare(String(b.month)));
+    return {
+      compareSeriesKeys: keys,
+      compareChartData: momRange === 'ALL' ? sorted : sorted.slice(-Number(momRange)),
+    };
+  }, [momMode, bySourceMonthly, momRange]);
+
+  const utilizationChart = useMemo(() => {
+    const map = new Map<string, { period: string; due: number; limit: number }>();
+    ccHistory.forEach((r) => {
+      const cur = map.get(r.period_ym) ?? { period: r.period_ym, due: 0, limit: 0 };
+      cur.due += Number(r.statement_due ?? 0);
+      cur.limit += Number(r.credit_limit ?? 0);
+      map.set(r.period_ym, cur);
+    });
+    return Array.from(map.values())
+      .sort((a, b) => a.period.localeCompare(b.period))
+      .map((x) => ({
+        period: x.period.replace('_', '-'),
+        utilization: x.limit > 0 ? Number(((x.due / x.limit) * 100).toFixed(1)) : 0,
+      }));
   }, [ccHistory]);
 
-  const activeScopeSummary = useMemo(() => {
-    const parts: string[] = [];
-    if (bank) parts.push(humanizeCode(bank));
-    if (accountType === 'CREDIT_CARD') parts.push('Credit Cards');
-    if (accountType === 'BANK_ACCOUNT') parts.push('Bank Accounts');
-    if (card) parts.push(humanizeCode(card));
-    if (year) parts.push(year);
-    if (month) parts.push(MONTH_NAMES[month] ?? month);
-    return parts.length > 0 ? parts.join(' · ') : 'All Banks & Cards';
-  }, [bank, accountType, card, year, month]);
+  const resetGraphFilters = () => {
+    setChartBank('');
+    setChartAccountType('');
+    setChartCard('');
+    setChartYear('');
+    setChartMonth('');
+  };
 
-  const resetFilters = () => {
-    setBank('');
-    setAccountType('');
-    setCard('');
-    setYear('');
-    setMonth('');
+  const resetLedgerFilters = () => {
+    setLedgerBank('');
+    setLedgerAccountType('');
+    setLedgerCard('');
+    setLedgerYear(currentYearStr);
+    setLedgerMonth(currentMonthStr);
+    setTxnType('');
+    setCategoryFilter('');
+    setSourceFilter('');
+    setMerchantFilter('');
+    setDateFrom('');
+    setDateTo('');
+    setRowLimit(500);
+  };
+
+  const tooltipStyle = {
+    backgroundColor: 'var(--fv-tooltip-bg)',
+    borderColor: 'var(--fv-tooltip-border)',
+    borderRadius: 10,
+    fontSize: 12,
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Trends</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Year-on-Year (YoY) and Month-on-Month (MoM) income, spend, bank &amp; card breakdown, utilization, and ledger history.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-            Scope: {activeScopeSummary}
-          </span>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset All
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="space-y-8">
+      <h1 className="text-[26px] font-semibold tracking-tight text-[var(--fv-ink)]">Trends &amp; Ledger</h1>
 
-      {/* Unified Trends Filter Controls */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          <Filter className="h-3.5 w-3.5 text-emerald-500" />
-          Filter Trends Across All Banks, Credit Cards &amp; Periods
-        </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-          <select
-            aria-label="Filter trends by bank"
-            value={bank}
-            onChange={(e) => {
-              setBank(e.target.value);
-              setCard('');
-            }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="">All Banks ({availableBanks.length})</option>
-            {availableBanks.map((b) => (
-              <option key={b} value={b}>
-                {humanizeCode(b)}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filter trends by account type"
-            value={accountType}
-            onChange={(e) => {
-              setAccountType(e.target.value);
-              setCard('');
-            }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="">All Cards &amp; Bank Accounts</option>
-            <option value="CREDIT_CARD">Credit Cards Only</option>
-            <option value="BANK_ACCOUNT">Bank Accounts Only</option>
-          </select>
-
-          <select
-            aria-label="Filter trends by card or account"
-            value={card}
-            onChange={(e) => {
-              const selected = e.target.value;
-              setCard(selected);
-              if (selected) {
-                const match = availableCards.find((c) => c.source_label === selected);
-                if (match && !bank) setBank(match.bank_name);
-              }
-            }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="">All Cards / Accounts ({availableCards.length})</option>
-            {availableCards.map((c) => (
-              <option key={`${c.bank_name}_${c.source_label}`} value={c.source_label}>
-                {humanizeCode(c.bank_name)} · {humanizeCode(c.source_label)}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filter trends by year or FY"
-            value={year}
-            onChange={(e) => setYear(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="">All Years (Up to 5Y)</option>
-            {availableYears.map((y) => (
-              <option key={y} value={y}>
-                {y}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filter trends by month"
-            value={month}
-            onChange={(e) => setMonth(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="">All Months</option>
-            {availableMonths.map((m) => (
-              <option key={m} value={m}>
-                {MONTH_NAMES[m] ?? m}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Clickable Bank & Card Overview Strip */}
-        {cardsAndAccounts.length > 0 && (
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-            {cardsAndAccounts.map((item) => {
-              const isSelected = card === item.source_label && (!bank || bank === item.bank_name);
-              return (
-                <button
-                  key={`${item.bank_name}::${item.source_label}`}
-                  type="button"
-                  onClick={() => {
-                    if (isSelected) {
-                      setCard('');
-                      setBank('');
-                      setAccountType('');
-                    } else {
-                      setBank(item.bank_name);
-                      setAccountType(item.is_credit_card ? 'CREDIT_CARD' : 'BANK_ACCOUNT');
-                      setCard(item.source_label);
-                    }
-                  }}
-                  className={`rounded-xl border p-3 text-left transition-all ${
-                    isSelected
-                      ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40'
-                      : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-800/40 dark:hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold">
-                      {item.is_credit_card ? (
-                        <CreditCard className="h-3.5 w-3.5 text-emerald-500" />
-                      ) : (
-                        <Landmark className="h-3.5 w-3.5 text-sky-500" />
-                      )}
-                      <span>{humanizeCode(item.bank_name)}</span>
-                    </div>
-                    <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300">
-                      {item.is_credit_card ? 'Credit Card' : 'Bank Account'} · {item.txn_count} txns
-                    </span>
-                  </div>
-                  <div className="mt-1 truncate text-xs font-medium text-slate-700 dark:text-slate-200">
-                    {humanizeCode(item.source_label)}
-                  </div>
-                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                    <span>Spend {formatINR(item.total_spend)}</span>
-                    <span>
-                      {item.is_credit_card && item.credit_limit > 0
-                        ? `Limit ${formatCompactINR(item.credit_limit)}`
-                        : `Credits ${formatINR(item.total_income)}`}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Main MoM & YoY Charts */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Month-on-Month Income vs Spend
-            </h2>
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
-              <button
-                type="button"
-                onClick={() => setMomMode('combined')}
-                className={`rounded-md px-2 py-1 font-medium transition-colors ${
-                  momMode === 'combined'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                }`}
-              >
-                Income vs Spend
-              </button>
-              <button
-                type="button"
-                onClick={() => setMomMode('compare_spend')}
-                className={`rounded-md px-2 py-1 font-medium transition-colors ${
-                  momMode === 'compare_spend'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                }`}
-              >
-                By Card / Bank (Spend)
-              </button>
-              <button
-                type="button"
-                onClick={() => setMomMode('compare_income')}
-                className={`rounded-md px-2 py-1 font-medium transition-colors ${
-                  momMode === 'compare_income'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                }`}
-              >
-                By Card / Bank (Credits)
-              </button>
+      {/* SECTION 1: GRAPH FILTERS + GRAPHS (Independent from Ledger) */}
+      <div className="space-y-6">
+        <div className="fv-card p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">
+              <Filter className="h-3.5 w-3.5 text-[var(--fv-accent)]" />
+              Graph Filters
             </div>
+            {hasChartFilters && (
+              <button
+                type="button"
+                onClick={resetGraphFilters}
+                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--fv-accent)] hover:underline"
+              >
+                <RotateCcw className="h-3 w-3" /> Reset Graphs
+              </button>
+            )}
           </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <select
+              aria-label="Filter graphs by bank"
+              value={chartBank}
+              onChange={(e) => {
+                setChartBank(e.target.value);
+                setChartCard('');
+              }}
+              className="fv-input px-3 py-2 text-[12.5px]"
+            >
+              <option value="">All Banks</option>
+              {availableBanks.map((b) => (
+                <option key={b} value={b}>{humanizeCode(b)}</option>
+              ))}
+            </select>
 
-          {momMode === 'combined' ? (
-            monthly.length === 0 ? (
-              <EmptyChart message="No monthly cashflow matches the selected filters." />
+            <select
+              aria-label="Filter graphs by account type"
+              value={chartAccountType}
+              onChange={(e) => {
+                setChartAccountType(e.target.value);
+                setChartCard('');
+              }}
+              className="fv-input px-3 py-2 text-[12.5px]"
+            >
+              <option value="">All Accounts &amp; Cards</option>
+              <option value="CREDIT_CARD">Credit Cards</option>
+              <option value="BANK_ACCOUNT">Bank Accounts</option>
+            </select>
+
+            <select
+              aria-label="Filter graphs by card or account"
+              value={chartCard}
+              onChange={(e) => setChartCard(e.target.value)}
+              className="fv-input px-3 py-2 text-[12.5px]"
+            >
+              <option value="">All Cards / Accounts</option>
+              {chartCardOptions.map((c) => (
+                <option key={`c_${c.bank_name}_${c.source_label}`} value={c.source_label}>
+                  {humanizeCode(c.bank_name)} · {humanizeCode(c.source_label)}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter graphs by year"
+              value={chartYear}
+              onChange={(e) => setChartYear(e.target.value)}
+              className="fv-input px-3 py-2 text-[12.5px]"
+            >
+              <option value="">All Years</option>
+              {availableYears.map((y) => (
+                <option key={`cy_${y}`} value={y}>{y}</option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter graphs by month"
+              value={chartMonth}
+              onChange={(e) => setChartMonth(e.target.value)}
+              className="fv-input px-3 py-2 text-[12.5px]"
+            >
+              <option value="">All Months</option>
+              {availableMonths.map((m) => (
+                <option key={`cm_${m}`} value={m}>{MONTH_NAMES[m] ?? m}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <div className="fv-card p-6">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-[12.5px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+                  Month-on-Month
+                </h2>
+                <div className="inline-flex rounded-lg border border-[var(--fv-border)] bg-[var(--fv-elevated)] p-0.5 text-[10.5px]">
+                  {MOM_RANGES.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => setMomRange(r.id)}
+                      style={
+                        momRange === r.id ? { backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' } : undefined
+                      }
+                      className="rounded-md px-2 py-0.5 font-medium text-[var(--fv-ink-secondary)] transition-colors"
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="inline-flex rounded-lg border border-[var(--fv-border)] bg-[var(--fv-elevated)] p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'combined', label: 'Combined' },
+                    { id: 'compare_spend', label: 'Spend by Source' },
+                    { id: 'compare_income', label: 'Credits by Source' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setMomMode(opt.id)}
+                    style={
+                      momMode === opt.id ? { backgroundColor: 'var(--fv-accent)', color: '#FAF9F6' } : undefined
+                    }
+                    className="rounded-md px-2.5 py-1 font-medium text-[var(--fv-ink-secondary)] transition-colors"
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {momMode === 'combined' ? (
+              monthly.length === 0 ? (
+                <EmptyChart message="No monthly data matches these graph filters." />
+              ) : (
+                <div className="h-80">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={monthly} margin={{ top: 12, right: 20, left: 6, bottom: 12 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
+                      <XAxis dataKey="month" tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} tickMargin={10} />
+                      <YAxis tickFormatter={formatCompactINR} width={66} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
+                      <Tooltip formatter={(val: number) => formatINR(val)} contentStyle={tooltipStyle} />
+                      <Legend wrapperStyle={{ paddingTop: 12, fontSize: 12 }} />
+                      <Line type="monotone" dataKey="income" name="Credits" stroke="#4E8C6E" strokeWidth={2.2} dot={{ r: 2.5 }} />
+                      <Line type="monotone" dataKey="spend" name="Spend" stroke="#C47560" strokeWidth={2.2} dot={{ r: 2.5 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )
+            ) : compareChartData.length === 0 ? (
+              <EmptyChart message="No source breakdown matches these graph filters." />
             ) : (
-              <div className="h-64">
+              <div className="h-80">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={monthly}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
-                    <XAxis dataKey="month" />
-                    <YAxis tickFormatter={formatCompactINR} width={64} />
-                    <Tooltip formatter={(val: number) => formatINR(val)} />
-                    <Legend />
-                    <Line type="monotone" dataKey="income" name="Income / Credits" stroke="#10b981" strokeWidth={2} />
-                    <Line type="monotone" dataKey="spend" name="Spend / Debits" stroke="#f43f5e" strokeWidth={2} />
+                  <LineChart data={compareChartData} margin={{ top: 12, right: 20, left: 6, bottom: 12 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
+                    <XAxis dataKey="month" tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} tickMargin={10} />
+                    <YAxis tickFormatter={formatCompactINR} width={66} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
+                    <Tooltip formatter={(val: number) => formatINR(val)} contentStyle={tooltipStyle} />
+                    <Legend wrapperStyle={{ paddingTop: 12, fontSize: 12 }} />
+                    {compareSeriesKeys.map((seriesKey, idx) => (
+                      <Line
+                        key={seriesKey}
+                        type="monotone"
+                        dataKey={seriesKey}
+                        name={humanizeCode(seriesKey)}
+                        stroke={COMPARE_PALETTE[idx % COMPARE_PALETTE.length]}
+                        strokeWidth={2}
+                        dot={false}
+                      />
+                    ))}
                   </LineChart>
                 </ResponsiveContainer>
               </div>
-            )
-          ) : compareChartData.length === 0 ? (
-            <EmptyChart message="No card or bank breakdown matches the selected filters." />
-          ) : (
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={compareChartData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
-                  <XAxis dataKey="month" />
-                  <YAxis tickFormatter={formatCompactINR} width={64} />
-                  <Tooltip formatter={(val: number) => formatINR(val)} />
-                  <Legend />
-                  {compareSeriesKeys.map((seriesKey, idx) => (
-                    <Line
-                      key={seriesKey}
-                      type="monotone"
-                      dataKey={seriesKey}
-                      name={humanizeCode(seriesKey)}
-                      stroke={COMPARE_PALETTE[idx % COMPARE_PALETTE.length]}
-                      strokeWidth={2}
-                      dot={false}
-                    />
-                  ))}
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Year-on-Year Summary (Up to 5 Years)
-          </h2>
-          {yearly.length === 0 ? (
-            <EmptyChart message="No annual transaction rollups match the selected bank/card filter." />
-          ) : (
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={yearly}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
-                  <XAxis dataKey="year" />
-                  <YAxis tickFormatter={formatCompactINR} width={64} />
-                  <Tooltip formatter={(val: number) => formatINR(val)} />
-                  <Legend />
-                  <Bar dataKey="income" name="Income / Credits" fill="#10b981" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="spend" name="Spend / Debits" fill="#f43f5e" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Categories & Credit Utilization */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Top Spend Categories
-          </h2>
-          {categories.length === 0 ? (
-            <p className="text-sm text-slate-500">No spend categories match the selected filters.</p>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {categories.map((c) => (
-                <div key={c.category} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm dark:bg-slate-800/60">
-                  <span className="font-medium">{c.category}</span>
-                  <span className="font-semibold">{formatINR(c.total_spend)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Credit Card Utilization History ({ccHistory.length})
-            </h2>
-            {ccHistory.length > 0 && (
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                Avg {avgUtil.toFixed(1)}% · Peak {peakUtil.toFixed(1)}%
-              </span>
             )}
           </div>
 
-          {ccHistory.length === 0 ? (
-            <p className="text-xs text-slate-500">No credit card utilization cycles match the selected bank, card, type, year, or month.</p>
-          ) : (
-            <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
-              {ccHistory.map((row, idx) => (
-                <div key={idx} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60">
-                  <div>
-                    <span className="font-semibold">{humanizeCode(row.bank_name)}</span> · {humanizeCode(row.card_name)} ({humanizeCode(row.period_ym)})
-                  </div>
-                  <div>
-                    {formatINR(row.statement_due)} / {formatINR(row.credit_limit)} (<strong>{row.utilization_pct}%</strong>)
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="fv-card p-6">
+            <h2 className="mb-5 text-[12.5px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+              Year-on-Year
+            </h2>
+            {yearly.length === 0 ? (
+              <EmptyChart message="No annual data matches these graph filters." />
+            ) : (
+              <div className="h-80">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={yearly} margin={{ top: 12, right: 20, left: 6, bottom: 12 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
+                    <XAxis dataKey="year" tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} tickMargin={10} />
+                    <YAxis tickFormatter={formatCompactINR} width={66} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
+                    <Tooltip formatter={(val: number) => formatINR(val)} contentStyle={tooltipStyle} />
+                    <Legend wrapperStyle={{ paddingTop: 12, fontSize: 12 }} />
+                    <Bar dataKey="income" name="Credits" fill="#4E8C6E" radius={[5, 5, 0, 0]} maxBarSize={44} />
+                    <Bar dataKey="spend" name="Spend" fill="#C47560" radius={[5, 5, 0, 0]} maxBarSize={44} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <div className="fv-card p-6">
+            <h2 className="mb-5 text-[12.5px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+              Top Spend Categories
+            </h2>
+            {categories.length === 0 ? (
+              <EmptyChart message="No categories match these graph filters." />
+            ) : (
+              <div className="h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={categories.slice(0, 8)}
+                    layout="vertical"
+                    margin={{ top: 6, right: 24, left: 16, bottom: 6 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" horizontal={false} />
+                    <XAxis type="number" tickFormatter={formatCompactINR} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
+                    <YAxis type="category" dataKey="category" width={115} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
+                    <Tooltip formatter={(val: number) => formatINR(val)} contentStyle={tooltipStyle} />
+                    <Bar dataKey="total_spend" name="Spend" fill="#C69C4E" radius={[0, 5, 5, 0]} maxBarSize={22} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+
+          <div className="fv-card p-6">
+            <h2 className="mb-5 text-[12.5px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+              Credit Utilization (%)
+            </h2>
+            {utilizationChart.length === 0 ? (
+              <EmptyChart message="No utilization cycles match these graph filters." />
+            ) : (
+              <div className="h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={utilizationChart} margin={{ top: 12, right: 20, left: 0, bottom: 10 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
+                    <XAxis dataKey="period" tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} tickMargin={10} />
+                    <YAxis tickFormatter={(v) => `${v}%`} width={48} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
+                    <Tooltip formatter={(v: number) => `${v}%`} contentStyle={tooltipStyle} />
+                    <Line type="monotone" dataKey="utilization" name="Utilization" stroke="#C69C4E" strokeWidth={2.2} dot={{ r: 3 }} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Transactions Ledger */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Transactions Ledger ({txns.length})
-          </h2>
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search merchant..."
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-            />
+      {/* SECTION 2: TRANSACTIONS LEDGER (Completely separate filters, defaults to current month) */}
+      <div className="fv-card overflow-hidden">
+        <div className="space-y-4 border-b border-[var(--fv-border)] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-[13px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+              Transactions Ledger ({visibleTxns.length.toLocaleString('en-IN')})
+            </h2>
+            <div className="flex items-center gap-3 text-[12px]">
+              {hasLedgerFilters && (
+                <button
+                  type="button"
+                  onClick={resetLedgerFilters}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--fv-accent)] hover:underline"
+                >
+                  <RotateCcw className="h-3 w-3" /> Reset Ledger
+                </button>
+              )}
+              <div className="flex items-center gap-2">
+                <span className="text-[var(--fv-ink-muted)]">Show</span>
+                <select
+                  aria-label="Ledger row limit"
+                  value={rowLimit}
+                  onChange={(e) => setRowLimit(Number(e.target.value))}
+                  className="fv-input px-2.5 py-1 text-[12px]"
+                >
+                  <option value={500}>500 rows</option>
+                  <option value={100}>100 rows</option>
+                  <option value={1000}>1,000 rows</option>
+                  <option value={5000}>5,000 rows</option>
+                  <option value={10000}>10,000 rows</option>
+                  <option value={0}>All available</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
             <select
-              aria-label="Filter transactions by type"
+              aria-label="Ledger bank filter"
+              value={ledgerBank}
+              onChange={(e) => {
+                setLedgerBank(e.target.value);
+                setLedgerCard('');
+              }}
+              className="fv-input px-3 py-2 text-[12px]"
+            >
+              <option value="">All Banks</option>
+              {availableBanks.map((b) => (
+                <option key={`lb_${b}`} value={b}>{humanizeCode(b)}</option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Ledger account type filter"
+              value={ledgerAccountType}
+              onChange={(e) => {
+                setLedgerAccountType(e.target.value);
+                setLedgerCard('');
+              }}
+              className="fv-input px-3 py-2 text-[12px]"
+            >
+              <option value="">All Accounts &amp; Cards</option>
+              <option value="CREDIT_CARD">Credit Cards</option>
+              <option value="BANK_ACCOUNT">Bank Accounts</option>
+            </select>
+
+            <select
+              aria-label="Ledger card or account filter"
+              value={ledgerCard}
+              onChange={(e) => setLedgerCard(e.target.value)}
+              className="fv-input px-3 py-2 text-[12px]"
+            >
+              <option value="">All Cards &amp; Accounts</option>
+              {ledgerCardOptions.map((c) => (
+                <option key={`lc_${c.bank_name}_${c.source_label}`} value={c.source_label}>
+                  {humanizeCode(c.bank_name)} · {humanizeCode(c.source_label)}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Ledger source filter"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              className="fv-input px-3 py-2 text-[12px]"
+            >
+              <option value="">Fetched Via: All</option>
+              <option value="PDF">PDF Statement</option>
+              <option value="EMAIL_BODY">Email Alert</option>
+              <option value="MANUAL">Manual Entry</option>
+            </select>
+
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                aria-label="Ledger year filter"
+                value={ledgerYear}
+                onChange={(e) => setLedgerYear(e.target.value)}
+                className="fv-input px-2.5 py-2 text-[12px]"
+              >
+                <option value="">All Years</option>
+                {calendarYears.map((y) => (
+                  <option key={`l_${y}`} value={y}>{y}</option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Ledger month filter"
+                value={ledgerMonth}
+                onChange={(e) => setLedgerMonth(e.target.value)}
+                className="fv-input px-2.5 py-2 text-[12px]"
+              >
+                <option value="">All Months</option>
+                {availableMonths.map((m) => (
+                  <option key={`lm_${m}`} value={m}>{MONTH_NAMES[m] ?? m}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 text-[11px] font-medium text-[var(--fv-ink-muted)]">From</span>
+              <div className="relative flex-1">
+                <input
+                  ref={fromDateRef}
+                  type="date"
+                  aria-label="From date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  onClick={(e) => e.currentTarget.showPicker?.()}
+                  className="fv-input w-full py-2 pl-2.5 pr-7 text-[12px]"
+                />
+                <button
+                  type="button"
+                  aria-label="Open From calendar"
+                  onClick={() => fromDateRef.current?.showPicker?.()}
+                  className="absolute right-2 top-2.5 text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 text-[11px] font-medium text-[var(--fv-ink-muted)]">To</span>
+              <div className="relative flex-1">
+                <input
+                  ref={toDateRef}
+                  type="date"
+                  aria-label="To date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  onClick={(e) => e.currentTarget.showPicker?.()}
+                  className="fv-input w-full py-2 pl-2.5 pr-7 text-[12px]"
+                />
+                <button
+                  type="button"
+                  aria-label="Open To calendar"
+                  onClick={() => toDateRef.current?.showPicker?.()}
+                  className="absolute right-2 top-2.5 text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <select
+              aria-label="Ledger type filter"
               value={txnType}
               onChange={(e) => setTxnType(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+              className="fv-input px-3 py-2 text-[12px]"
             >
               <option value="">All Types</option>
               <option value="DEBIT">Debit</option>
               <option value="CREDIT">Credit</option>
             </select>
+
+            <select
+              aria-label="Ledger category filter"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="fv-input px-3 py-2 text-[12px]"
+            >
+              <option value="">All Categories</option>
+              {categoryOptions.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Ledger merchant filter"
+              value={merchantFilter}
+              onChange={(e) => setMerchantFilter(e.target.value)}
+              className="fv-input px-3 py-2 text-[12px]"
+            >
+              <option value="">All Merchants</option>
+              {merchantOptions.map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
           </div>
         </div>
-        <div className="max-h-72 overflow-y-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+
+        <div className="max-h-[460px] overflow-auto">
+          <table className="w-full text-left text-[12.5px]">
+            <thead className="sticky top-0 bg-[var(--fv-elevated)] text-[10.5px] uppercase tracking-wider text-[var(--fv-ink-muted)]">
               <tr>
-                <th className="px-3 py-2.5">Date</th>
-                <th className="px-3 py-2.5">Merchant</th>
-                <th className="px-3 py-2.5">Category</th>
-                <th className="px-3 py-2.5">Account / Card</th>
-                <th className="px-3 py-2.5 text-right">Amount</th>
+                <th className="whitespace-nowrap px-4 py-3 font-medium">Date</th>
+                <th className="px-3 py-3 font-medium">Merchant</th>
+                <th className="whitespace-nowrap px-3 py-3 font-medium">Category</th>
+                <th className="whitespace-nowrap px-3 py-3 font-medium">Fetched From</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right font-medium">Amount</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {txns.length === 0 ? (
+            <tbody className="divide-y divide-[var(--fv-border)] tabular-nums">
+              {visibleTxns.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-10 text-center text-[var(--fv-ink-muted)]">
                     No transactions match the selected filters.
                   </td>
                 </tr>
               ) : (
-                txns.map((t) => (
-                  <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="px-3 py-2.5">{t.txn_date}</td>
-                    <td className="px-3 py-2.5 font-medium">{t.merchant}</td>
-                    <td className="px-3 py-2.5">{t.category}</td>
-                    <td className="px-3 py-2.5 text-slate-500">{t.source_label || humanizeCode(t.source)}</td>
+                visibleTxns.map((t) => (
+                  <tr key={t.id} className="hover:bg-[var(--fv-elevated)]/45">
+                    <td className="whitespace-nowrap px-4 py-2.5 text-[var(--fv-ink-secondary)]">{t.txn_date}</td>
+                    <td className="max-w-[260px] truncate px-3 py-2.5 font-medium text-[var(--fv-ink)]">{t.merchant}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-[var(--fv-ink-secondary)]">{t.category}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-[var(--fv-ink-muted)]">
+                      {t.source_label || humanizeCode(t.source)}
+                      {t.source_label && t.source ? ` (${t.source === 'PDF' ? 'PDF' : t.source === 'EMAIL_BODY' ? 'Mail' : 'Manual'})` : ''}
+                    </td>
                     <td
-                      className={`px-3 py-2.5 text-right font-semibold ${
-                        t.txn_type === 'CREDIT' ? 'text-emerald-500' : 'text-rose-500'
-                      }`}
+                      style={{ color: t.txn_type === 'CREDIT' ? 'var(--fv-accent)' : 'var(--fv-danger)' }}
+                      className="whitespace-nowrap px-4 py-2.5 text-right font-semibold"
                     >
-                      {t.txn_type === 'CREDIT' ? '+' : '-'}
-                      {formatINR(t.amount)}
+                      {t.txn_type === 'CREDIT' ? '+' : '-'}{formatINR(t.amount)}
                     </td>
                   </tr>
                 ))
@@ -577,5 +816,9 @@ export function TrendsPage({ trends }: TrendsPageProps) {
 }
 
 function EmptyChart({ message }: { message: string }) {
-  return <div className="flex h-64 items-center justify-center text-center text-sm text-slate-500">{message}</div>;
+  return (
+    <div className="flex h-72 items-center justify-center text-center text-[13px] text-[var(--fv-ink-muted)]">
+      {message}
+    </div>
+  );
 }

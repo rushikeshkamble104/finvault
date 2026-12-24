@@ -43,8 +43,10 @@ public class TransactionController {
             @RequestParam(required = false) String card,
             @RequestParam(required = false) String year,
             @RequestParam(required = false) String month,
+            @RequestParam(required = false) String dateFrom,
+            @RequestParam(required = false) String dateTo,
             @RequestParam(required = false) String search,
-            @RequestParam(defaultValue = "200") int limit
+            @RequestParam(defaultValue = "0") int limit
     ) {
         String sourceLabelExpr =
                 """
@@ -124,14 +126,27 @@ public class TransactionController {
                 params.add(Integer.parseInt(m.group(1)));
             }
         }
+        if (dateFrom != null && !dateFrom.isBlank()) {
+            sql.append(" AND t.txn_date >= ?");
+            params.add(Date.valueOf(LocalDate.parse(dateFrom.trim())));
+        }
+        if (dateTo != null && !dateTo.isBlank()) {
+            sql.append(" AND t.txn_date <= ?");
+            params.add(Date.valueOf(LocalDate.parse(dateTo.trim())));
+        }
         if (search != null && !search.isBlank()) {
             sql.append(" AND (LOWER(t.merchant) LIKE ? OR LOWER(COALESCE(t.description, '')) LIKE ?)");
             String like = "%" + search.trim().toLowerCase() + "%";
             params.add(like);
             params.add(like);
         }
-        sql.append(" ORDER BY t.txn_date DESC, t.id DESC LIMIT ?");
-        params.add(Math.min(Math.max(limit, 1), 1000));
+        sql.append(" ORDER BY t.txn_date DESC, t.id DESC");
+        if (limit > 0) {
+            sql.append(" LIMIT ?");
+            params.add(Math.min(limit, 100000));
+        } else {
+            sql.append(" LIMIT 100000");
+        }
 
         return jdbc.queryForList(sql.toString(), params.toArray());
     }

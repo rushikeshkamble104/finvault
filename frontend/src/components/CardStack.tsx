@@ -86,7 +86,7 @@ export function CardStack({ cards, title = 'Your Credit Cards', secretIdMap, all
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Stacked Wallet (Apple Wallet style: headers peek cleanly above the active front card) */}
         <div className="lg:col-span-6">
-          <div className="relative space-y-[-126px] pb-2 pt-1">
+          <div className="relative space-y-[-106px] pb-2 pt-1">
             {stacked.map((card, pos) => {
               const origIndex = cards.findIndex(
                 (c) => c.issuer === card.issuer && c.last4 === card.last4

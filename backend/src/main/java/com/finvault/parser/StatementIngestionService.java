@@ -144,7 +144,9 @@ public class StatementIngestionService {
             return new IngestionResult(lockedDocId, sha256, "NEEDS_PASSWORD", 0, 0);
         }
         Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
-        String rawJson = objectMapper.writeValueAsString(extracted);
+        String rawJson = objectMapper.writeValueAsString(extracted)
+                .replace("\\u0000", "")
+                .replace("\u0000", "");
 
         Long docId = jdbc.queryForObject(
                 """
@@ -233,7 +235,9 @@ public class StatementIngestionService {
                     Map<String, Object> workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, candidates);
                     @SuppressWarnings("unchecked")
                     Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
-                    String rawJson = objectMapper.writeValueAsString(extracted);
+                    String rawJson = objectMapper.writeValueAsString(extracted)
+                .replace("\\u0000", "")
+                .replace("\u0000", "");
                     jdbc.update(
                             """
                             UPDATE documents
@@ -409,7 +413,9 @@ public class StatementIngestionService {
 
         Map<String, Object> workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, List.of(password));
         Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
-        String rawJson = objectMapper.writeValueAsString(extracted);
+        String rawJson = objectMapper.writeValueAsString(extracted)
+                .replace("\\u0000", "")
+                .replace("\u0000", "");
 
         jdbc.update(
                 """

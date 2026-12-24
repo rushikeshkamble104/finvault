@@ -2,6 +2,10 @@ package com.finvault.vault;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.finvault.security.AuthFilter;
+import com.finvault.security.AuthService;
+import com.finvault.security.SecurityAuditService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -9,26 +13,19 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
-import java.math.BigDecimal;
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/vault")
 public class VaultController {
-
-    // Strict card mask pattern: avoids false positives on NEFT/reference numbers
-    private static final Pattern STRICT_CARD_PAT = Pattern.compile(
-            "(?:\\b([3456]\\d{3,5}[X*]{4,8}(\\d{4}))\\b|(?:Card|LIT|XXXX)\\s*(?:xx|\\*\\*|XXXX\\s*)(\\d{4})\\b|Credit\\s+card(?:\\s+no\\.?|\\s+number)?\\s+ending\\s+(?:with\\s+)?(\\d{4})\\b)",
-            Pattern.CASE_INSENSITIVE
-    );
 
     private final VaultCryptoService vaultCrypto;
     private final VaultServiceClient remoteClient;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final LockedRequirementService requirementService;
+    private final VaultDiscoveryService discoveryService;
+    private final SecurityAuditService audit;
 
     @Autowired
     public VaultController(
@@ -36,13 +33,17 @@ public class VaultController {
             VaultServiceClient remoteClient,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
-            LockedRequirementService requirementService
+            LockedRequirementService requirementService,
+            VaultDiscoveryService discoveryService,
+            SecurityAuditService audit
     ) {
         this.vaultCrypto = vaultCrypto;
         this.remoteClient = remoteClient;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.requirementService = requirementService;
+        this.discoveryService = discoveryService;
+        this.audit = audit;
     }
 
     @GetMapping("/status")
@@ -104,10 +105,12 @@ public class VaultController {
     }
 
     @GetMapping("/secrets/{id}/reveal")
-    public ResponseEntity<?> revealSecret(@PathVariable Long id) {
+    public ResponseEntity<?> revealSecret(@PathVariable Long id, HttpServletRequest httpReq) {
         if (!vaultCrypto.isUnlocked()) {
             return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
         }
+        AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
+        audit.log("VAULT_REVEAL", principal != null ? principal.username() : "unknown", principal != null ? principal.clientMode() : "", "Revealed secret #" + id);
         if (vaultCrypto.usingRemoteService()) {
             try {
                 return ResponseEntity.ok(remoteClient.revealSecret(id));
@@ -151,21 +154,31 @@ public class VaultController {
     }
 
     @PostMapping("/unlock")
-    public ResponseEntity<Map<String, Object>> unlock(@RequestBody PassphraseRequest req) {
+    public ResponseEntity<Map<String, Object>> unlock(@RequestBody PassphraseRequest req, HttpServletRequest httpReq) {
+        AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
+        String actor = principal != null ? principal.username() : "unknown";
+        String mode = principal != null ? principal.clientMode() : "";
         try {
             boolean ok = vaultCrypto.unlockVault(req.passphrase());
             if (!ok) {
+                audit.log("VAULT_UNLOCK_FAIL", actor, mode, "Invalid Vault passphrase");
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("unlocked", false, "error", "Invalid passphrase"));
             }
+            audit.log("VAULT_UNLOCK_OK", actor, mode, "Vault unlocked");
             return ResponseEntity.ok(Map.of("unlocked", true));
+        } catch (org.springframework.web.client.HttpClientErrorException.TooManyRequests e) {
+            audit.log("VAULT_UNLOCK_BLOCKED", actor, mode, "Vault unlock rate-limited");
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of("unlocked", false, "error", "Too many wrong Vault passphrases. Wait 5 minutes."));
         } catch (IllegalStateException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
     }
 
     @PostMapping("/lock")
-    public Map<String, Object> lock() {
+    public Map<String, Object> lock(HttpServletRequest httpReq) {
+        AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
         vaultCrypto.lockVault();
+        audit.log("VAULT_LOCK", principal != null ? principal.username() : "unknown", principal != null ? principal.clientMode() : "", "Vault locked");
         return Map.of("unlocked", false);
     }
 
@@ -233,178 +246,54 @@ public class VaultController {
         return ResponseEntity.noContent().build();
     }
 
-    /**
-     * Auto-detects real credit cards across synced statements, cycles, and alert emails,
-     * auto-saves them into vault_secrets when unlocked, and attaches latest cycle metrics.
-     */
+    @PostMapping("/secrets/merge")
+    public ResponseEntity<?> mergeSecret(@RequestBody MergeSecretRequest req) {
+        if (!vaultCrypto.isUnlocked()) {
+            return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
+        }
+        if (vaultCrypto.usingRemoteService()) {
+            return ResponseEntity.ok(remoteClient.mergeSecret(req.label(), req.bankName(), req.productName(), req.patch()));
+        }
+        return ResponseEntity.badRequest().body(Map.of("error", "Vault service is unavailable."));
+    }
+
+    @PostMapping("/scan-from-mail")
+    public Map<String, Object> scanFromMail() {
+        return discoveryService.scanAndReconcileVault();
+    }
+
+    @GetMapping("/detected-banks")
+    public List<Map<String, Object>> detectedBanks() {
+        return discoveryService.discoverBanks();
+    }
+
+    @GetMapping("/documents")
+    public ResponseEntity<?> vaultDocuments(
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "500") int limit
+    ) {
+        if (!vaultCrypto.usingRemoteService()) {
+            return ResponseEntity.ok(List.of());
+        }
+        return ResponseEntity.ok(remoteClient.listVaultDocuments(status, limit));
+    }
+
+    @GetMapping("/documents/summary")
+    public Map<String, Object> vaultDocumentsSummary() {
+        if (!vaultCrypto.usingRemoteService()) {
+            return Map.of("totals", Map.of("total", 0, "parsed", 0, "needs_password", 0), "breakdown", List.of());
+        }
+        return remoteClient.vaultDocumentsSummary();
+    }
+
+    @PostMapping("/documents/sync")
+    public Map<String, Object> syncVaultDocuments() {
+        return Map.of("synced", discoveryService.syncAllDocumentsToVaultDb());
+    }
+
     @GetMapping("/detected-cards")
     public List<Map<String, Object>> detectedCardsFromStatements() {
-        Map<String, Map<String, Object>> cardsByKey = new LinkedHashMap<>();
-
-        // 1. Latest credit card cycles per card
-        List<Map<String, Object>> cycles = jdbc.queryForList(
-                """
-                SELECT DISTINCT ON (bank_name, card_name)
-                    bank_name, card_name, period_ym, credit_limit, statement_due, utilization_pct
-                FROM credit_card_cycles
-                ORDER BY bank_name, card_name, period_ym DESC
-                """
-        );
-        for (Map<String, Object> row : cycles) {
-            String cardName = String.valueOf(row.get("card_name"));
-            String bank = String.valueOf(row.get("bank_name"));
-            Matcher m = Pattern.compile("\\*\\*(\\d{4})").matcher(cardName);
-            if (m.find()) {
-                String last4 = m.group(1);
-                String issuer = normalizeIssuer(bank, cardName);
-                String key = issuer + "_" + last4;
-                Map<String, Object> entry = new LinkedHashMap<>();
-                entry.put("issuer", issuer);
-                entry.put("last4", last4);
-                entry.put("cardName", cardName);
-                entry.put("periodYm", row.get("period_ym"));
-                entry.put("creditLimit", row.get("credit_limit"));
-                entry.put("statementDue", row.get("statement_due"));
-                entry.put("utilizationPct", row.get("utilization_pct"));
-                entry.put("autoSaved", vaultCrypto.isUnlocked());
-                cardsByKey.put(key, entry);
-            }
-        }
-
-        // 2. Synced PDF filenames & subjects
-        List<Map<String, Object>> docs = jdbc.queryForList(
-                "SELECT bank_name, file_path_locked, source_subject FROM documents WHERE product_name = 'Credit_Card' OR LOWER(COALESCE(source_subject,'')) LIKE '%card%'"
-        );
-        for (Map<String, Object> row : docs) {
-            scanTextForCards(
-                    String.valueOf(row.get("bank_name")),
-                    row.get("file_path_locked") + " " + row.get("source_subject"),
-                    cardsByKey
-            );
-        }
-
-        // 3. Email alerts & archived finance emails (e.g. HSBC "ending with 8549", AU LIT **2361)
-        List<Map<String, Object>> txns = jdbc.queryForList(
-                "SELECT description FROM transactions WHERE source = 'EMAIL_BODY'"
-        );
-        for (Map<String, Object> row : txns) {
-            scanTextForCards("Other_Bank", String.valueOf(row.get("description")), cardsByKey);
-        }
-
-        List<Map<String, Object>> emails = jdbc.queryForList(
-                """
-                SELECT bank_name, subject, LEFT(body_text, 600) AS snippet
-                FROM finance_emails
-                WHERE LOWER(COALESCE(subject,'') || ' ' || COALESCE(body_text,'')) LIKE '%credit card%'
-                """
-        );
-        for (Map<String, Object> row : emails) {
-            scanTextForCards(
-                    String.valueOf(row.get("bank_name")),
-                    row.get("subject") + " " + row.get("snippet"),
-                    cardsByKey
-            );
-        }
-
-        // Auto-save every detected card into vault_secrets when unlocked (no manual Save click needed)
-        if (vaultCrypto.isUnlocked()) {
-            Map<String, Long> labelToId = new HashMap<>();
-            if (vaultCrypto.usingRemoteService()) {
-                for (Map<String, Object> row : remoteClient.listSecrets()) {
-                    if (row.get("label") != null && row.get("id") instanceof Number n) {
-                        labelToId.put(row.get("label").toString(), n.longValue());
-                    }
-                }
-            }
-            for (Map<String, Object> card : cardsByKey.values()) {
-                String issuer = String.valueOf(card.get("issuer"));
-                String last4 = String.valueOf(card.get("last4"));
-                String label = "CARD_" + issuer + "_" + last4;
-                if (vaultCrypto.usingRemoteService()) {
-                    if (!labelToId.containsKey(label)) {
-                        try {
-                            String json = objectMapper.writeValueAsString(Map.of(
-                                    "cardLast4", last4,
-                                    "cardName", String.valueOf(card.get("cardName"))
-                            ));
-                            remoteClient.upsertSecret(label, issuer, "Credit_Card", json);
-                        } catch (Exception ignored) {
-                        }
-                    } else {
-                        card.put("secretId", labelToId.get(label));
-                    }
-                    continue;
-                }
-                Integer exists = jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM vault_secrets WHERE label = ?",
-                        Integer.class,
-                        label
-                );
-                if (exists == null || exists == 0) {
-                    try {
-                        String json = objectMapper.writeValueAsString(Map.of(
-                                "cardLast4", last4,
-                                "cardName", String.valueOf(card.get("cardName"))
-                        ));
-                        VaultCryptoService.EncryptedPayload enc = vaultCrypto.encrypt(json);
-                        jdbc.update(
-                                """
-                                INSERT INTO vault_secrets (label, bank_name, product_name, encrypted_payload, iv_b64)
-                                VALUES (?, ?, 'Credit_Card', ?, ?)
-                                ON CONFLICT (label) DO NOTHING
-                                """,
-                                label, issuer, enc.cipherB64(), enc.ivB64()
-                        );
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        }
-
-        return new ArrayList<>(cardsByKey.values());
-    }
-
-    private void scanTextForCards(String defaultBank, String text, Map<String, Map<String, Object>> cardsByKey) {
-        if (text == null || text.isBlank()) return;
-        Matcher m = STRICT_CARD_PAT.matcher(text);
-        while (m.find()) {
-            String last4 = m.group(2) != null ? m.group(2) : (m.group(3) != null ? m.group(3) : m.group(4));
-            if (last4 == null) continue;
-            String issuer = normalizeIssuer(defaultBank, text);
-            if ("Other_Bank".equals(issuer)) continue;
-            String key = issuer + "_" + last4;
-            cardsByKey.computeIfAbsent(key, k -> {
-                Map<String, Object> entry = new LinkedHashMap<>();
-                entry.put("issuer", issuer);
-                entry.put("last4", last4);
-                entry.put("cardName", humanizeIssuer(issuer) + " Card **" + last4);
-                entry.put("creditLimit", BigDecimal.ZERO);
-                entry.put("statementDue", BigDecimal.ZERO);
-                entry.put("utilizationPct", BigDecimal.ZERO);
-                entry.put("autoSaved", vaultCrypto.isUnlocked());
-                return entry;
-            });
-        }
-    }
-
-    private String humanizeIssuer(String issuer) {
-        return issuer.replace("_", " ").replace(" Bank", "");
-    }
-
-    private String normalizeIssuer(String bank, String text) {
-        if (bank != null && !bank.isBlank() && !"Other_Bank".equalsIgnoreCase(bank)) {
-            return bank;
-        }
-        String s = (text == null ? "" : text).toUpperCase(Locale.ROOT);
-        if (s.contains("HSBC")) return "HSBC";
-        if (s.contains("AU BANK") || s.contains("AU LIT") || s.contains("AU SMALL")) return "AU_Bank";
-        if (s.contains("HDFC") || s.contains("TATA NEU")) return "HDFC_Bank";
-        if (s.contains("ICICI") || s.contains("AMAZON PAY ICICI") || s.contains("ICICI HPCL")) return "ICICI_Bank";
-        if (s.contains("AXIS")) return "Axis_Bank";
-        if (s.contains("SBI")) return "SBI";
-        if (s.contains("KOTAK")) return "Kotak_Bank";
-        if (s.contains("IDFC")) return "IDFC_FIRST";
-        return bank == null || bank.isBlank() ? "Other_Bank" : bank;
+        return discoveryService.discoverCreditCards();
     }
 
     private Map<String, Object> summarizeSecret(String json) {
@@ -436,10 +325,30 @@ public class VaultController {
             if (map.get("cardName") != null && !map.get("cardName").toString().isBlank()) {
                 out.put("cardName", map.get("cardName").toString());
             }
+            String holder = str(map.get("cardholderName"));
+            if (!holder.isEmpty()) out.put("cardholderName", holder);
+            String network = str(map.get("network"));
+            if (!network.isEmpty()) out.put("network", network);
             if (map.get("cardNumber") != null && !map.get("cardNumber").toString().isBlank()) {
                 String digits = map.get("cardNumber").toString().replaceAll("[^0-9]", "");
                 out.put("hasFullCard", digits.length() >= 12);
                 if (digits.length() >= 4) out.put("cardLast4", digits.substring(digits.length() - 4));
+            }
+            String expiry = str(map.get("expiry"));
+            if (!expiry.isEmpty()) {
+                out.put("hasExpiry", true);
+                out.put("expiryMasked", "••/••");
+            }
+            String cvv = str(map.get("cvv")).replaceAll("[^0-9]", "");
+            if (!cvv.isEmpty()) {
+                out.put("hasCvv", true);
+                out.put("cvvMasked", cvv.length() == 4 ? "••••" : "•••");
+            }
+            if (map.get("creditLimit") != null && !str(map.get("creditLimit")).isEmpty()) {
+                out.put("creditLimit", map.get("creditLimit"));
+            }
+            if (map.get("billingDay") != null && !str(map.get("billingDay")).isEmpty()) {
+                out.put("billingDay", map.get("billingDay"));
             }
             String acctNum = str(map.get("accountNumber")).replaceAll("[^0-9]", "");
             String acctLast4 = str(map.get("accountLast4")).replaceAll("[^0-9]", "");
@@ -448,6 +357,15 @@ public class VaultController {
             }
             if (!acctLast4.isEmpty()) out.put("accountLast4", acctLast4);
             if (!acctNum.isEmpty()) out.put("hasAccountNumber", true);
+            String acctType = str(map.get("accountType"));
+            if (!acctType.isEmpty()) out.put("accountType", acctType);
+            String ifsc = str(map.get("ifsc")).toUpperCase(Locale.ROOT);
+            if (!ifsc.isEmpty()) {
+                out.put("hasIfsc", true);
+                out.put("ifsc", ifsc);
+            }
+            if (!str(map.get("upiId")).isEmpty()) out.put("hasUpi", true);
+            if (!str(map.get("pin")).isEmpty()) out.put("hasPin", true);
             if (map.get("customerId") != null && !map.get("customerId").toString().isBlank()) {
                 out.put("hasCustomerId", true);
             }
@@ -493,5 +411,8 @@ public class VaultController {
     }
 
     public record SecretRequest(@NotBlank String label, String bankName, String productName, @NotBlank String secretJson) {
+    }
+
+    public record MergeSecretRequest(@NotBlank String label, String bankName, String productName, Map<String, Object> patch) {
     }
 }

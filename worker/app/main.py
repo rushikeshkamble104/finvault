@@ -6,7 +6,20 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from app.mailbox_service import discover_local_mailboxes, extract_local_mailbox
+from app.imap_sync import (
+    get_imap_progress,
+    start_imap_sync,
+    stop_imap_sync,
+    test_imap_connection,
+)
+from app.mailbox_service import (
+    close_mailbox_session,
+    discover_local_mailboxes,
+    extract_local_mailbox,
+    get_extract_progress,
+    open_mailbox_session,
+    read_mailbox_batch,
+)
 from app.pdf_service import extract_pdf_raw, get_vault_root, unlock_pdf
 
 app = FastAPI(
@@ -38,6 +51,23 @@ class MailboxExtractRequest(BaseModel):
     max_messages: int = 2000
 
 
+class MailboxSessionOpenRequest(BaseModel):
+    source_path: str
+    after_date: str | None = None
+    known_pdf_hashes: list[str] = Field(default_factory=list)
+    known_msg_ids: list[str] = Field(default_factory=list)
+
+
+class ImapConnectRequest(BaseModel):
+    email: str
+    app_password: str
+    host: str = "imap.gmail.com"
+    port: int = 993
+    folder: str = "INBOX"
+    since_date: str | None = None
+    max_messages: int = 20000
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {
@@ -51,21 +81,6 @@ def health() -> dict[str, Any]:
 def unlock_endpoint(req: UnlockRequest) -> dict[str, Any]:
     try:
         return unlock_pdf(Path(req.input_path), Path(req.output_path), req.candidate_passwords)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/mailbox/discover")
-def discover_mailbox_endpoint() -> dict[str, Any]:
-    return {"candidates": discover_local_mailboxes()}
-
-
-@app.post("/mailbox/extract")
-def extract_mailbox_endpoint(req: MailboxExtractRequest) -> dict[str, Any]:
-    try:
-        return extract_local_mailbox(Path(req.source_path), req.after_date, req.max_messages)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -90,6 +105,62 @@ def unlock_and_extract_endpoint(req: UnlockAndExtractRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/mailbox/progress")
+def mailbox_progress_endpoint() -> dict[str, Any]:
+    return get_extract_progress()
+
+
+@app.post("/imap/test")
+def imap_test_endpoint(req: ImapConnectRequest) -> dict[str, Any]:
+    try:
+        return test_imap_connection(req.email, req.app_password, req.host, req.port, req.folder)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/imap/sync")
+def imap_sync_endpoint(req: ImapConnectRequest) -> dict[str, Any]:
+    try:
+        return start_imap_sync(req.email, req.app_password, req.host, req.port, req.folder, req.since_date, req.max_messages)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/imap/progress")
+def imap_progress_endpoint() -> dict[str, Any]:
+    return get_imap_progress()
+
+
+@app.post("/imap/stop")
+def imap_stop_endpoint() -> dict[str, Any]:
+    return stop_imap_sync()
+
+
+@app.post("/mailbox/session/open")
+def mailbox_session_open_endpoint(req: MailboxSessionOpenRequest) -> dict[str, Any]:
+    try:
+        return open_mailbox_session(
+            Path(req.source_path),
+            req.after_date,
+            req.known_pdf_hashes,
+            req.known_msg_ids,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/mailbox/session/batch")
+def mailbox_session_batch_endpoint(offset: int = 0, limit: int = 250) -> dict[str, Any]:
+    return read_mailbox_batch(offset, limit)
+
+
+@app.post("/mailbox/session/close")
+def mailbox_session_close_endpoint() -> dict[str, Any]:
+    return close_mailbox_session()
 
 
 @app.get("/mailbox/discover")

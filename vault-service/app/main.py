@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from app.vault_engine import VaultConflictError, VaultEngine, VaultLockedError
+from app.vault_engine import VaultConflictError, VaultEngine, VaultLockedError, VaultRateLimitError
 
 app = FastAPI(
     title="Personal Vault Microservice",
@@ -79,6 +79,8 @@ def init_vault(req: PassphraseRequest) -> dict[str, Any]:
 def unlock_vault(req: PassphraseRequest) -> dict[str, Any]:
     try:
         ok = engine.unlock(req.passphrase)
+    except VaultRateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not ok:
@@ -153,6 +155,50 @@ def crypto_decrypt(req: DecryptRequest) -> dict[str, str]:
         return {"plaintext": engine.decrypt(req.cipherB64, req.ivB64)}
     except VaultLockedError as exc:
         raise HTTPException(status_code=423, detail=str(exc)) from exc
+
+
+class SecretMergeRequest(BaseModel):
+    label: str
+    bankName: str | None = None
+    productName: str | None = None
+    patch: dict[str, Any]
+
+
+class DocumentSyncRequest(BaseModel):
+    documents: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DocumentStatusUpdate(BaseModel):
+    status: str
+    filePathUnlocked: str | None = None
+
+
+@app.post("/api/vault/secrets/merge")
+def merge_secret(req: SecretMergeRequest) -> dict[str, Any]:
+    try:
+        return engine.merge_secret(req.label, req.bankName, req.productName, req.patch)
+    except VaultLockedError as exc:
+        raise HTTPException(status_code=423, detail=str(exc)) from exc
+
+
+@app.post("/api/vault/documents/sync")
+def sync_documents(req: DocumentSyncRequest) -> dict[str, Any]:
+    return engine.sync_documents(req.documents)
+
+
+@app.get("/api/vault/documents")
+def list_documents(status: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+    return engine.list_documents(status=status, limit=limit)
+
+
+@app.get("/api/vault/documents/summary")
+def documents_summary() -> dict[str, Any]:
+    return engine.documents_summary()
+
+
+@app.put("/api/vault/documents/{external_doc_id}")
+def update_document(external_doc_id: int, req: DocumentStatusUpdate) -> dict[str, Any]:
+    return engine.update_document_status(external_doc_id, req.status, req.filePathUnlocked)
 
 
 @app.post("/api/vault/migrate-from-legacy")

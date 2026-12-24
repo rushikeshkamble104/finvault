@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,14 @@ class VaultConflictError(RuntimeError):
     pass
 
 
+class VaultRateLimitError(RuntimeError):
+    pass
+
+
+MAX_UNLOCK_ATTEMPTS = 5
+UNLOCK_COOLDOWN_SECONDS = 300
+
+
 class VaultEngine:
     """Thread-safe standalone AES-256-GCM + PBKDF2-HMAC-SHA256 local vault."""
 
@@ -44,6 +53,8 @@ class VaultEngine:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._active_key: bytes | None = None
+        self._failed_unlocks: int = 0
+        self._unlock_locked_until: float = 0.0
         self._init_schema()
 
     @contextmanager
@@ -81,6 +92,25 @@ class VaultEngine:
                     created_at        TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     updated_at        TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
+
+                CREATE TABLE IF NOT EXISTS vault_documents (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    external_doc_id     INTEGER UNIQUE,
+                    bank_name           TEXT NOT NULL,
+                    product_name        TEXT NOT NULL,
+                    period_ym           TEXT,
+                    file_name           TEXT,
+                    file_path_locked    TEXT,
+                    file_path_unlocked  TEXT,
+                    sha256_hash         TEXT,
+                    status              TEXT NOT NULL DEFAULT 'PENDING',
+                    source_subject      TEXT,
+                    password_hint       TEXT,
+                    updated_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_vault_docs_status ON vault_documents(status);
+                CREATE INDEX IF NOT EXISTS idx_vault_docs_bank ON vault_documents(bank_name);
                 """
             )
 
@@ -156,6 +186,10 @@ class VaultEngine:
 
     def unlock(self, passphrase: str) -> bool:
         with self._lock, self._connect() as conn:
+            now = time.monotonic()
+            if self._unlock_locked_until > now:
+                remaining = int(self._unlock_locked_until - now) + 1
+                raise VaultRateLimitError(f"Too many failed Vault attempts. Wait {remaining}s.")
             cfg = conn.execute(
                 "SELECT kdf_iterations, salt_b64, verifier_cipher_b64, verifier_iv_b64 FROM vault_config WHERE id = 1"
             ).fetchone()
@@ -167,11 +201,22 @@ class VaultEngine:
             try:
                 plain = self._decrypt_with_key(candidate, cfg["verifier_cipher_b64"], cfg["verifier_iv_b64"])
                 if plain != VERIFIER_PLAINTEXT:
+                    self._record_unlock_failure()
                     return False
+                self._failed_unlocks = 0
+                self._unlock_locked_until = 0.0
                 self._active_key = candidate
                 return True
             except Exception:
+                self._record_unlock_failure()
                 return False
+
+    def _record_unlock_failure(self) -> None:
+        self._failed_unlocks += 1
+        if self._failed_unlocks >= MAX_UNLOCK_ATTEMPTS:
+            self._failed_unlocks = 0
+            self._unlock_locked_until = time.monotonic() + UNLOCK_COOLDOWN_SECONDS
+            raise VaultRateLimitError(f"Too many failed Vault attempts. Locked for {UNLOCK_COOLDOWN_SECONDS // 60} minutes.")
 
     def lock(self) -> dict[str, Any]:
         with self._lock:
@@ -314,6 +359,132 @@ class VaultEngine:
             with self._connect() as conn:
                 conn.execute("DELETE FROM vault_secrets WHERE id = ?", (secret_id,))
 
+    def merge_secret(
+        self, label: str, bank_name: str | None, product_name: str | None, patch: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Merges non-empty fields into an existing secret without wiping user-entered PII/CVV/expiry."""
+        with self._lock:
+            key = self._require_key()
+            existing: dict[str, Any] = {}
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT encrypted_payload, iv_b64 FROM vault_secrets WHERE label = ?",
+                    (label,),
+                ).fetchone()
+                if row is not None:
+                    try:
+                        existing = json.loads(self._decrypt_with_key(key, row["encrypted_payload"], row["iv_b64"]))
+                    except Exception:
+                        existing = {}
+            for k, v in patch.items():
+                if v is not None and str(v).strip() != "":
+                    existing[k] = v
+            return self.upsert_secret(label, bank_name, product_name, json.dumps(existing))
+
+    # ==================== VAULT PDF DOCUMENTS (SEPARATE DB) ====================
+
+    def sync_documents(self, docs: list[dict[str, Any]]) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            count = 0
+            for d in docs:
+                ext_id = d.get("external_doc_id")
+                if ext_id is None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO vault_documents (
+                        external_doc_id, bank_name, product_name, period_ym, file_name,
+                        file_path_locked, file_path_unlocked, sha256_hash, status,
+                        source_subject, password_hint, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT (external_doc_id) DO UPDATE SET
+                        bank_name = excluded.bank_name,
+                        product_name = excluded.product_name,
+                        period_ym = excluded.period_ym,
+                        file_name = excluded.file_name,
+                        file_path_locked = excluded.file_path_locked,
+                        file_path_unlocked = excluded.file_path_unlocked,
+                        sha256_hash = excluded.sha256_hash,
+                        status = excluded.status,
+                        source_subject = excluded.source_subject,
+                        password_hint = excluded.password_hint,
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (
+                        int(ext_id),
+                        str(d.get("bank_name") or "Other_Bank"),
+                        str(d.get("product_name") or "Statement"),
+                        str(d.get("period_ym") or ""),
+                        str(d.get("file_name") or ""),
+                        d.get("file_path_locked"),
+                        d.get("file_path_unlocked"),
+                        d.get("sha256_hash"),
+                        str(d.get("status") or "PENDING"),
+                        d.get("source_subject"),
+                        d.get("password_hint"),
+                    ),
+                )
+                count += 1
+        return {"synced": count}
+
+    def list_documents(self, status: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        clamped = max(1, min(5000, int(limit)))
+        with self._lock, self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM vault_documents WHERE status = ? ORDER BY period_ym DESC, id DESC LIMIT ?",
+                    (status, clamped),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM vault_documents ORDER BY period_ym DESC, id DESC LIMIT ?",
+                    (clamped,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def documents_summary(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            totals = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN status = 'PARSED' THEN 1 ELSE 0 END) AS parsed,
+                    SUM(CASE WHEN status = 'NEEDS_PASSWORD' THEN 1 ELSE 0 END) AS needs_password
+                FROM vault_documents
+                """
+            ).fetchone()
+            breakdown = conn.execute(
+                """
+                SELECT bank_name, product_name, status, COUNT(*) AS count
+                FROM vault_documents
+                GROUP BY bank_name, product_name, status
+                ORDER BY bank_name, product_name, status
+                """
+            ).fetchall()
+        return {
+            "totals": {
+                "total": int((totals["total"] if totals else 0) or 0),
+                "parsed": int((totals["parsed"] if totals else 0) or 0),
+                "needs_password": int((totals["needs_password"] if totals else 0) or 0),
+            },
+            "breakdown": [dict(r) for r in breakdown],
+            "dbPath": str(self.db_path),
+        }
+
+    def update_document_status(
+        self, external_doc_id: int, status: str, file_path_unlocked: str | None = None
+    ) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE vault_documents
+                SET status = ?, file_path_unlocked = COALESCE(?, file_path_unlocked), updated_at = CURRENT_TIMESTAMP
+                WHERE external_doc_id = ?
+                """,
+                (status, file_path_unlocked, int(external_doc_id)),
+            )
+        return {"updated": True, "external_doc_id": external_doc_id, "status": status}
+
     def readiness(self) -> dict[str, Any]:
         initialized = self.is_initialized()
         unlocked = self.is_unlocked()
@@ -406,11 +577,34 @@ def summarize_secret(secret_json: str) -> dict[str, Any]:
         out["cardLast4"] = str(m["cardLast4"]).strip()
     if str(m.get("cardName") or "").strip():
         out["cardName"] = str(m["cardName"]).strip()
+    if str(m.get("cardholderName") or "").strip():
+        out["cardholderName"] = str(m["cardholderName"]).strip()
+    if str(m.get("network") or "").strip():
+        out["network"] = str(m["network"]).strip()
+    if str(m.get("expiry") or "").strip():
+        out["hasExpiry"] = True
+        out["expiryMasked"] = "••/••"
+    if str(m.get("cvv") or "").strip():
+        out["hasCvv"] = True
+        out["cvvMasked"] = "•••"
+    if m.get("creditLimit") not in (None, ""):
+        out["creditLimit"] = m.get("creditLimit")
+    if m.get("billingDay") not in (None, ""):
+        out["billingDay"] = m.get("billingDay")
     card_digits = re.sub(r"[^0-9]", "", str(m.get("cardNumber") or ""))
     if card_digits:
         out["hasFullCard"] = len(card_digits) >= 12
         if len(card_digits) >= 4:
             out["cardLast4"] = card_digits[-4:]
+    if str(m.get("ifsc") or "").strip():
+        out["hasIfsc"] = True
+        out["ifsc"] = str(m["ifsc"]).strip()
+    if str(m.get("accountType") or "").strip():
+        out["accountType"] = str(m["accountType"]).strip()
+    if str(m.get("upiId") or "").strip():
+        out["hasUpi"] = True
+    if str(m.get("pin") or "").strip():
+        out["hasPin"] = True
     acct_digits = re.sub(r"[^0-9]", "", str(m.get("accountNumber") or ""))
     acct_last4 = re.sub(r"[^0-9]", "", str(m.get("accountLast4") or ""))
     if not acct_last4 and len(acct_digits) >= 4:
