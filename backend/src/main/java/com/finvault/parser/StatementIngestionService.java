@@ -233,25 +233,34 @@ public class StatementIngestionService {
     }
 
     public Map<String, Object> startAnalysisAsync() {
-        Integer lockedCount = jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD'", Integer.class);
-        Integer parsedCount = jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE raw_extracted_json IS NOT NULL", Integer.class);
+        return startAnalysisAsync(null);
+    }
+
+    public Map<String, Object> startAnalysisAsync(Long userId) {
+        Integer lockedCount = userId != null
+                ? jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD' AND user_id = ?", Integer.class, userId)
+                : jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD'", Integer.class);
+        Integer parsedCount = userId != null
+                ? jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE raw_extracted_json IS NOT NULL AND user_id = ?", Integer.class, userId)
+                : jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE raw_extracted_json IS NOT NULL", Integer.class);
         int totalFiles = (lockedCount != null ? lockedCount : 0) + (parsedCount != null ? parsedCount : 0);
 
         Long jobId = jdbc.queryForObject(
                 """
-                INSERT INTO analysis_jobs (status, current_step, total_files, logs_text)
-                VALUES ('RUNNING', 'Initializing statement analysis...', ?, '')
+                INSERT INTO analysis_jobs (user_id, status, current_step, total_files, logs_text)
+                VALUES (?, 'RUNNING', 'Initializing statement analysis...', ?, '')
                 RETURNING id
                 """,
                 Long.class,
+                userId,
                 totalFiles
         );
 
-        CompletableFuture.runAsync(() -> runAnalysisJob(jobId), analysisExecutor);
+        CompletableFuture.runAsync(() -> runAnalysisJob(jobId, userId), analysisExecutor);
         return Map.of("jobId", jobId, "status", "RUNNING", "totalFiles", totalFiles);
     }
 
-    private void runAnalysisJob(Long jobId) {
+    private void runAnalysisJob(Long jobId, Long userId) {
         StringBuilder logs = new StringBuilder();
         int processed = 0;
         int newlyUnlocked = 0;
@@ -261,14 +270,24 @@ public class StatementIngestionService {
         try {
             appendLog(jobId, logs, "Starting analysis over received PDFs...", "Checking locked PDFs against Vault PII", processed, newlyUnlocked, stillLocked, txnsAdded);
 
-            List<Map<String, Object>> lockedDocs = jdbc.queryForList(
-                    """
-                    SELECT id, bank_name, product_name, period_ym, file_path_locked
-                    FROM documents
-                    WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL
-                    ORDER BY id ASC
-                    """
-            );
+            List<Map<String, Object>> lockedDocs = userId != null
+                    ? jdbc.queryForList(
+                            """
+                            SELECT id, bank_name, product_name, period_ym, file_path_locked
+                            FROM documents
+                            WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL AND user_id = ?
+                            ORDER BY id ASC
+                            """,
+                            userId
+                    )
+                    : jdbc.queryForList(
+                            """
+                            SELECT id, bank_name, product_name, period_ym, file_path_locked
+                            FROM documents
+                            WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL
+                            ORDER BY id ASC
+                            """
+                    );
 
             int lockedTotal = lockedDocs.size();
             for (int lockIdx = 0; lockIdx < lockedTotal; lockIdx++) {
@@ -328,32 +347,66 @@ public class StatementIngestionService {
             int[] atomicResult = transactionTemplate.execute(status -> {
                 int localTxns = 0;
                 // Preserve rows belonging to DB_ONLY documents whose raw_extracted_json was intentionally pruned
-                jdbc.update(
-                        """
-                        DELETE FROM transactions
-                        WHERE (source = 'PDF' AND document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL))
-                           OR (source = 'EMAIL_BODY' AND gmail_msg_id IN (SELECT gmail_message_id FROM finance_emails WHERE category = 'TXN_ALERT'))
-                        """
-                );
-                jdbc.update(
-                        "DELETE FROM credit_card_cycles WHERE document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL)"
-                );
-                Integer dbOnlyDocs = jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM documents WHERE status = 'PARSED' AND raw_extracted_json IS NULL",
-                        Integer.class
-                );
-                if (dbOnlyDocs == null || dbOnlyDocs == 0) {
-                    jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
+                if (userId != null) {
+                    jdbc.update(
+                            """
+                            DELETE FROM transactions
+                            WHERE user_id = ?
+                              AND ((source = 'PDF' AND document_id IN (SELECT id FROM documents WHERE user_id = ? AND raw_extracted_json IS NOT NULL))
+                                OR (source = 'EMAIL_BODY' AND gmail_msg_id IN (SELECT gmail_message_id FROM finance_emails WHERE user_id = ? AND category = 'TXN_ALERT')))
+                            """,
+                            userId, userId, userId
+                    );
+                    jdbc.update(
+                            "DELETE FROM credit_card_cycles WHERE user_id = ? AND document_id IN (SELECT id FROM documents WHERE user_id = ? AND raw_extracted_json IS NOT NULL)",
+                            userId, userId
+                    );
+                    Integer dbOnlyDocs = jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM documents WHERE user_id = ? AND status = 'PARSED' AND raw_extracted_json IS NULL",
+                            Integer.class,
+                            userId
+                    );
+                    if (dbOnlyDocs == null || dbOnlyDocs == 0) {
+                        jdbc.update("DELETE FROM holdings WHERE user_id = ? AND source IN ('CAS_PDF', 'BANK_PDF')", userId);
+                    }
+                } else {
+                    jdbc.update(
+                            """
+                            DELETE FROM transactions
+                            WHERE (source = 'PDF' AND document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL))
+                               OR (source = 'EMAIL_BODY' AND gmail_msg_id IN (SELECT gmail_message_id FROM finance_emails WHERE category = 'TXN_ALERT'))
+                            """
+                    );
+                    jdbc.update(
+                            "DELETE FROM credit_card_cycles WHERE document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL)"
+                    );
+                    Integer dbOnlyDocs = jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM documents WHERE status = 'PARSED' AND raw_extracted_json IS NULL",
+                            Integer.class
+                    );
+                    if (dbOnlyDocs == null || dbOnlyDocs == 0) {
+                        jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
+                    }
                 }
 
-                List<Map<String, Object>> docs = jdbc.queryForList(
-                        """
-                        SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_unlocked, raw_extracted_json::text AS raw_json
-                        FROM documents
-                        WHERE raw_extracted_json IS NOT NULL
-                        ORDER BY period_ym ASC, id ASC
-                        """
-                );
+                List<Map<String, Object>> docs = userId != null
+                        ? jdbc.queryForList(
+                                """
+                                SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_unlocked, raw_extracted_json::text AS raw_json
+                                FROM documents
+                                WHERE user_id = ? AND raw_extracted_json IS NOT NULL
+                                ORDER BY period_ym ASC, id ASC
+                                """,
+                                userId
+                        )
+                        : jdbc.queryForList(
+                                """
+                                SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_unlocked, raw_extracted_json::text AS raw_json
+                                FROM documents
+                                WHERE raw_extracted_json IS NOT NULL
+                                ORDER BY period_ym ASC, id ASC
+                                """
+                        );
 
                 int docsTotal = docs.size();
                 for (int i = 0; i < docsTotal; i++) {

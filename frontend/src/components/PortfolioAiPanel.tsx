@@ -169,8 +169,8 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
     if (metrics.total <= 0) {
       cards.push({
         id: 'alloc', title: 'Build Your Baseline', metric: 'No holdings yet',
-        detail: 'Sync statements from Mail Sync or add Bank, FD, Stock, MF, or Gold entries manually to unlock live allocation insights.',
-        tone: 'neutral', icon: Sparkles, actionLabel: 'Mail Sync', actionSection: 'sync',
+        detail: 'Sync statements from the Mail Sync tab or add Bank, FD, Stock, MF, or Gold entries manually to unlock live allocation insights.',
+        tone: 'neutral', icon: Sparkles,
       });
     } else if (metrics.liquidPct > 45) {
       cards.push({
@@ -226,8 +226,8 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
     } else {
       cards.push({
         id: 'cashflow', title: 'Mail Cashflow Feed', metric: `${metrics.mailCount} synced · ${metrics.manualCount} manual`,
-        detail: 'Connect MailCraft or import bank/card PDFs to populate monthly cashflow, savings rate, and card cycles.',
-        tone: 'neutral', icon: CheckCircle2, actionLabel: 'Mail Sync', actionSection: 'sync',
+        detail: 'Connect MailCraft in the sidebar or import bank/card PDFs to populate monthly cashflow, savings rate, and card cycles.',
+        tone: 'neutral', icon: CheckCircle2,
       });
     }
 

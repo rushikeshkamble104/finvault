@@ -202,21 +202,35 @@ public class DocumentController {
     }
 
     @PostMapping("/analyze")
-    public ResponseEntity<Map<String, Object>> analyzeAll() {
-        return ResponseEntity.accepted().body(ingestionService.startAnalysisAsync());
+    public ResponseEntity<Map<String, Object>> analyzeAll(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        return ResponseEntity.accepted().body(ingestionService.startAnalysisAsync(userId));
     }
 
     @GetMapping("/analysis-status")
-    public Map<String, Object> analysisStatus() {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                """
-                SELECT id, status, current_step, total_files, processed_files, progress_pct,
-                       newly_unlocked, still_locked, txns_inserted, logs_text, started_at, finished_at
-                FROM analysis_jobs
-                ORDER BY id DESC
-                LIMIT 1
-                """
-        );
+    public Map<String, Object> analysisStatus(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        List<Map<String, Object>> rows = userId != null
+                ? jdbc.queryForList(
+                        """
+                        SELECT id, status, current_step, total_files, processed_files, progress_pct,
+                               newly_unlocked, still_locked, txns_inserted, logs_text, started_at, finished_at
+                        FROM analysis_jobs
+                        WHERE user_id = ?
+                        ORDER BY id DESC
+                        LIMIT 1
+                        """,
+                        userId
+                )
+                : jdbc.queryForList(
+                        """
+                        SELECT id, status, current_step, total_files, processed_files, progress_pct,
+                               newly_unlocked, still_locked, txns_inserted, logs_text, started_at, finished_at
+                        FROM analysis_jobs
+                        ORDER BY id DESC
+                        LIMIT 1
+                        """
+                );
         if (rows.isEmpty()) {
             return Map.of("status", "IDLE", "logs_text", "");
         }

@@ -243,13 +243,28 @@ export function App() {
 
   if (!auth?.authenticated) {
     return (
-      <AuthGate
-        status={auth ?? { hasAccount: true, authenticated: false }}
-        onAuthenticated={(next) => {
-          setAuth(next);
-          setBackendError(null);
-        }}
-      />
+      <div className="relative">
+        {backendError && (
+          <div
+            role="alert"
+            style={{
+              backgroundColor: 'var(--fv-danger-soft)',
+              borderColor: 'var(--fv-danger)',
+              color: 'var(--fv-danger)',
+            }}
+            className="fixed left-1/2 top-4 z-50 w-[min(440px,calc(100%-2rem))] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-center text-[12.5px] shadow-lg"
+          >
+            {backendError}
+          </div>
+        )}
+        <AuthGate
+          status={auth ?? { hasAccount: true, authenticated: false }}
+          onAuthenticated={(next) => {
+            setAuth(next);
+            setBackendError(null);
+          }}
+        />
+      </div>
     );
   }
 

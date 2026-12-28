@@ -42,7 +42,25 @@ public class GmailController {
     }
 
     @GetMapping("/jobs")
-    public List<Map<String, Object>> listSyncJobs() {
+    public List<Map<String, Object>> listSyncJobs(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId != null) {
+            return jdbc.queryForList(
+                    """
+                    SELECT j.id, COALESCE(a.email, 'MailCraft / Local Mailbox') AS email,
+                           j.sync_mode, j.status, j.current_stage, j.last_item,
+                           j.messages_scanned, j.total_messages, j.progress_pct,
+                           j.pdfs_saved, j.emails_parsed, j.txns_inserted,
+                           j.error_message, j.started_at, j.finished_at
+                    FROM sync_jobs j
+                    LEFT JOIN gmail_accounts a ON a.id = j.account_id
+                    WHERE j.user_id = ?
+                    ORDER BY j.started_at DESC
+                    LIMIT 25
+                    """,
+                    userId
+            );
+        }
         return jdbc.queryForList(
                 """
                 SELECT j.id, COALESCE(a.email, 'MailCraft / Local Mailbox') AS email,
@@ -108,8 +126,9 @@ public class GmailController {
     }
 
     @PostMapping("/jobs/{id}/stop")
-    public ResponseEntity<Map<String, Object>> stopJob(@PathVariable Long id) {
-        return ResponseEntity.ok(localMailboxSyncService.stopJob(id));
+    public ResponseEntity<Map<String, Object>> stopJob(@PathVariable Long id, HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        return ResponseEntity.ok(localMailboxSyncService.stopJob(userId, id));
     }
 
     @PostMapping("/sync")

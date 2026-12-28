@@ -10,6 +10,7 @@ const {
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -31,10 +32,30 @@ const VAULT_TOKEN = process.env.FINVAULT_VAULT_TOKEN || crypto.randomBytes(32).t
 
 const childProcesses = [];
 let mainWindow = null;
+let localServer = null;
+let localOrigin = '';
+let localHostHeader = '';
 let serviceStatus = {
   vaultService: 'stopped',
   worker: 'stopped',
   backend: 'stopped',
+};
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
 };
 
 function resolveRepoRoot() {
@@ -262,6 +283,162 @@ function resolveRendererEntry() {
   return null;
 }
 
+function listenLoopback(server, ports) {
+  return new Promise((resolve, reject) => {
+    const tryPort = (index) => {
+      const port = ports[index];
+      const onError = (err) => {
+        if (err && (err.code === 'EADDRINUSE' || err.code === 'EACCES') && index + 1 < ports.length) {
+          tryPort(index + 1);
+          return;
+        }
+        reject(err);
+      };
+      server.once('error', onError);
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', onError);
+        resolve(server.address().port);
+      });
+    };
+    tryPort(0);
+  });
+}
+
+function proxyApiRequest(req, res) {
+  let targetUrl;
+  try {
+    targetUrl = new URL(req.url || '/', API_BASE_URL);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Invalid API request path' }));
+    return;
+  }
+
+  const transport = targetUrl.protocol === 'https:' ? https : http;
+  const forwardHeaders = { ...req.headers };
+  forwardHeaders.host = targetUrl.host;
+  // Strip Origin/Referer so loopback proxy behaves like a same-origin backend call (no CORS/null-origin issues)
+  delete forwardHeaders.origin;
+  delete forwardHeaders.referer;
+  delete forwardHeaders['sec-fetch-site'];
+  delete forwardHeaders['sec-fetch-mode'];
+  delete forwardHeaders['sec-fetch-dest'];
+
+  if (!REMOTE_SERVER_URL && serviceStatus.backend !== 'external' && API_TOKEN) {
+    forwardHeaders['x-finvault-token'] = API_TOKEN;
+  }
+
+  const proxyReq = transport.request(
+    {
+      protocol: targetUrl.protocol,
+      hostname: targetUrl.hostname,
+      port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
+      path: `${targetUrl.pathname}${targetUrl.search}`,
+      method: req.method,
+      headers: forwardHeaders,
+    },
+    (proxyRes) => {
+      const responseHeaders = { ...proxyRes.headers };
+      delete responseHeaders['access-control-allow-origin'];
+      delete responseHeaders['access-control-allow-credentials'];
+      res.writeHead(proxyRes.statusCode || 502, responseHeaders);
+      proxyRes.pipe(res);
+    }
+  );
+
+  proxyReq.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Unable to reach FinVault backend at ${API_BASE_URL}` }));
+    } else {
+      res.destroy();
+    }
+  });
+
+  req.pipe(proxyReq);
+}
+
+async function startLocalUiServer() {
+  if (IS_DEV || localServer) return localOrigin;
+  const entry = resolveRendererEntry();
+  if (!entry) return '';
+  const rendererDir = path.resolve(path.dirname(entry));
+
+  const server = http.createServer((req, res) => {
+    // Defense-in-depth: block DNS rebinding and cross-origin browser requests to the loopback proxy
+    if (localHostHeader && req.headers.host !== localHostHeader) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+    const reqOrigin = req.headers.origin;
+    if (reqOrigin && reqOrigin !== localOrigin) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+
+    const reqUrl = new URL(req.url || '/', localOrigin || 'http://127.0.0.1');
+    if (reqUrl.pathname === '/api' || reqUrl.pathname.startsWith('/api/')) {
+      proxyApiRequest(req, res);
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    let decodedPath;
+    try {
+      decodedPath = decodeURIComponent(reqUrl.pathname);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+
+    const relPath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+    const candidate = path.resolve(rendererDir, relPath);
+    if (candidate !== rendererDir && !candidate.startsWith(rendererDir + path.sep)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+
+    let filePath = candidate;
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      if (path.extname(relPath)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+      }
+      filePath = entry;
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    fs.createReadStream(filePath).pipe(res);
+  });
+
+  // Prefer deterministic loopback port so localStorage (theme, remembered email) persists across restarts
+  const port = await listenLoopback(server, [18473, 18474, 18475, 0]);
+  localServer = server;
+  localHostHeader = `127.0.0.1:${port}`;
+  localOrigin = `http://${localHostHeader}`;
+  return localOrigin;
+}
+
 function buildAppMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
@@ -400,7 +577,7 @@ function createMainWindow() {
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     const allowed =
-      targetUrl.startsWith('file://') ||
+      (localOrigin && targetUrl.startsWith(`${localOrigin}/`)) ||
       (IS_DEV && targetUrl.startsWith(DEV_URL));
     if (!allowed) {
       event.preventDefault();
@@ -413,20 +590,17 @@ function createMainWindow() {
 
   if (IS_DEV) {
     mainWindow.loadURL(DEV_URL);
+  } else if (localOrigin) {
+    mainWindow.loadURL(`${localOrigin}/`);
   } else {
-    const entry = resolveRendererEntry();
-    if (entry) {
-      mainWindow.loadFile(entry);
-    } else {
-      mainWindow.loadURL(
-        'data:text/html,' +
-          encodeURIComponent(
-            '<html><body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:40px">' +
-              '<h2>FinVault Renderer Not Found</h2>' +
-              '<p>Run <code>npm run prepare:frontend</code> inside <code>desktop/</code>.</p></body></html>'
-          )
-      );
-    }
+    mainWindow.loadURL(
+      'data:text/html,' +
+        encodeURIComponent(
+          '<html><body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:40px">' +
+            '<h2>FinVault Renderer Not Found</h2>' +
+            '<p>Run <code>npm run prepare:frontend</code> inside <code>desktop/</code>.</p></body></html>'
+        )
+    );
   }
 }
 
@@ -435,8 +609,9 @@ function registerIpcHandlers() {
 
   ipcMain.on('finvault:get-runtime-config', (event) => {
     event.returnValue = {
-      apiBaseUrl: API_BASE_URL,
-      apiToken: REMOTE_SERVER_URL ? '' : (isExternalBackend() ? (process.env.FINVAULT_API_TOKEN || '') : API_TOKEN),
+      // Same-origin loopback proxy (or Vite dev proxy) serves /api/* with SameSite=Strict cookies intact
+      apiBaseUrl: '',
+      apiToken: (IS_DEV && !REMOTE_SERVER_URL && !isExternalBackend()) ? API_TOKEN : '',
       platform: process.platform,
     };
   });
@@ -487,6 +662,7 @@ if (!gotSingleInstanceLock) {
     registerIpcHandlers();
     buildAppMenu();
     await startLocalServicesIfNeeded();
+    await startLocalUiServer();
     createMainWindow();
 
     powerMonitor.on('lock-screen', async () => {
@@ -512,6 +688,14 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    if (localServer) {
+      try {
+        localServer.close();
+      } catch {
+        // Ignore close error on shutdown
+      }
+      localServer = null;
+    }
     postVaultLock().finally(() => stopManagedServices());
     stopManagedServices();
   });

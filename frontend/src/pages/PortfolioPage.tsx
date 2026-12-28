@@ -18,7 +18,6 @@ import {
   Coins,
   Download,
   Edit2,
-  Mail,
   Plus,
   RefreshCw,
   Search,
@@ -438,13 +437,6 @@ export function PortfolioPage({
           </button>
           <button
             type="button"
-            onClick={() => onNavigate?.('sync')}
-            className="fv-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-[12.5px]"
-          >
-            <Mail className="h-3.5 w-3.5" /> Mail Sync
-          </button>
-          <button
-            type="button"
             onClick={() => onChanged?.()}
             title="Refresh portfolio"
             className="fv-btn-secondary inline-flex items-center justify-center p-2"
@@ -748,9 +740,6 @@ export function PortfolioPage({
               <div className="mt-3 flex flex-wrap justify-center gap-2">
                 <button type="button" onClick={openAdd} className="fv-btn-primary px-3.5 py-1.5 text-[12px]">
                   + Add Asset
-                </button>
-                <button type="button" onClick={() => onNavigate?.('sync')} className="fv-btn-secondary px-3.5 py-1.5 text-[12px]">
-                  Go to Mail Sync
                 </button>
               </div>
             </div>

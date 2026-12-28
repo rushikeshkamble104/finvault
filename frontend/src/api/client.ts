@@ -550,7 +550,7 @@ export const api = {
     if (opts?.ownerName) fd.append('ownerName', opts.ownerName);
     const headers: Record<string, string> = {};
     if (opts?.geminiApiKey) headers['X-Gemini-Api-Key'] = opts.geminiApiKey;
-    const res = await fetch('/api/gold/ai-analyze-pdf', { method: 'POST', credentials: 'include', headers: secureHeaders(headers), body: fd });
+    const res = await fetch(resolveUrl('/api/gold/ai-analyze-pdf'), { method: 'POST', credentials: 'include', headers: secureHeaders(headers), body: fd });
     if (!res.ok) {
       const txt = await res.text();
       try { throw new Error(JSON.parse(txt).error || txt); } catch { throw new Error(txt || `HTTP ${res.status}`); }
@@ -563,7 +563,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ json, ownerName: ownerName ?? '' }) }
     ),
   generateGoldExcelBlob: async (json: string, ownerName?: string) => {
-    const res = await fetch('/api/gold/ai-generate-excel', {
+    const res = await fetch(resolveUrl('/api/gold/ai-generate-excel'), {
       method: 'POST',
       credentials: 'include',
       headers: secureHeaders({ 'Content-Type': 'application/json' }),
@@ -588,7 +588,7 @@ export const api = {
     if (kind === 'gold' && opts?.mode) qs.set('mode', opts.mode);
     if (kind === 'gold' && opts?.duplicatePolicy) qs.set('duplicatePolicy', opts.duplicatePolicy);
     const url = `/api/reports/import/${kind}${qs.toString() ? `?${qs.toString()}` : ''}`;
-    const res = await fetch(url, { method: 'POST', credentials: 'include', headers: secureHeaders(), body: formData });
+    const res = await fetch(resolveUrl(url), { method: 'POST', credentials: 'include', headers: secureHeaders(), body: formData });
     if (!res.ok) {
       const text = await res.text();
       try {
@@ -601,7 +601,7 @@ export const api = {
     return res.json() as Promise<import('../types/finance').ReportImportResult>;
   },
   downloadReportFile: async (url: string, fallbackName: string) => {
-    const res = await fetch(url, { credentials: 'include', headers: secureHeaders() });
+    const res = await fetch(resolveUrl(url), { credentials: 'include', headers: secureHeaders() });
     if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
     const blob = await res.blob();
     const cd = res.headers.get('content-disposition');

@@ -69,8 +69,23 @@ public class LocalMailboxSyncService {
     }
 
     public Map<String, Object> stopJob(Long jobId) {
-        cancelledJobs.computeIfAbsent(jobId, k -> new AtomicBoolean(false)).set(true);
-        int updated = jdbc.update(
+        return stopJob(null, jobId);
+    }
+
+    public Map<String, Object> stopJob(Long userId, Long jobId) {
+        int updated = userId != null
+                ? jdbc.update(
+                """
+                UPDATE sync_jobs
+                SET status = 'STOPPED',
+                    current_stage = 'Stopped by user',
+                    error_message = 'Stopped by user.',
+                    finished_at = NOW()
+                WHERE id = ? AND user_id = ? AND status = 'RUNNING'
+                """,
+                jobId, userId
+        )
+                : jdbc.update(
                 """
                 UPDATE sync_jobs
                 SET status = 'STOPPED',
@@ -81,19 +96,26 @@ public class LocalMailboxSyncService {
                 """,
                 jobId
         );
-        try {
-            workerClient.closeMailboxSession();
-        } catch (Exception ignored) {
-            // Worker may already be idle
+        if (updated > 0 || userId == null) {
+            cancelledJobs.computeIfAbsent(jobId, k -> new AtomicBoolean(false)).set(true);
+            try {
+                workerClient.closeMailboxSession();
+            } catch (Exception ignored) {
+                // Worker may already be idle
+            }
         }
         return Map.of("jobId", jobId, "stopped", updated > 0, "status", "STOPPED");
     }
 
     public Map<String, Object> startImportAsync(String sourcePath, String afterDate, int maxMessages) {
-        return startImportAsync(sourcePath, afterDate, maxMessages, "ALL");
+        return startImportAsync(null, sourcePath, afterDate, maxMessages, "ALL");
     }
 
     public Map<String, Object> startImportAsync(String sourcePath, String afterDate, int maxMessages, String focusScope) {
+        return startImportAsync(null, sourcePath, afterDate, maxMessages, focusScope);
+    }
+
+    public Map<String, Object> startImportAsync(Long userId, String sourcePath, String afterDate, int maxMessages, String focusScope) {
         if (sourcePath == null || sourcePath.isBlank()) {
             throw new IllegalArgumentException("sourcePath is required (provide a .mailcraft, .mbox, or .eml file/folder path).");
         }
@@ -101,17 +123,18 @@ public class LocalMailboxSyncService {
         String normalizedScope = (focusScope == null || focusScope.isBlank()) ? "ALL" : focusScope.trim().toUpperCase();
         Long jobId = jdbc.queryForObject(
                 """
-                INSERT INTO sync_jobs (account_id, sync_mode, status, current_stage, last_item)
-                VALUES (NULL, 'LOCAL_IMPORT', 'RUNNING', 'Opening MailCraft index...', ?)
+                INSERT INTO sync_jobs (user_id, account_id, sync_mode, status, current_stage, last_item)
+                VALUES (?, NULL, 'LOCAL_IMPORT', 'RUNNING', 'Opening MailCraft index...', ?)
                 RETURNING id
                 """,
                 Long.class,
+                userId,
                 truncate(sourcePath.trim() + " [" + normalizedScope + "]", 240)
         );
         cancelledJobs.put(jobId, new AtomicBoolean(false));
 
         CompletableFuture.runAsync(
-                () -> runImport(jobId, sourcePath.trim(), afterDate, boundedMax, normalizedScope),
+                () -> runImport(userId, jobId, sourcePath.trim(), afterDate, boundedMax, normalizedScope),
                 importExecutor
         );
 
@@ -124,7 +147,7 @@ public class LocalMailboxSyncService {
     }
 
     @SuppressWarnings("unchecked")
-    private void runImport(Long jobId, String sourcePath, String afterDate, int maxMessages, String focusScope) {
+    private void runImport(Long userId, Long jobId, String sourcePath, String afterDate, int maxMessages, String focusScope) {
         int scanned = 0;
         int pdfsSaved = 0;
         int emailsParsed = 0;
@@ -163,14 +186,26 @@ public class LocalMailboxSyncService {
 
         boolean sessionOpened = false;
         try {
-            List<String> knownPdfHashes = jdbc.queryForList(
-                    "SELECT sha256_hash FROM documents WHERE sha256_hash IS NOT NULL",
-                    String.class
-            );
-            List<String> knownMsgIds = jdbc.queryForList(
-                    "SELECT gmail_message_id FROM finance_emails WHERE gmail_message_id IS NOT NULL",
-                    String.class
-            );
+            List<String> knownPdfHashes = userId != null
+                    ? jdbc.queryForList(
+                            "SELECT sha256_hash FROM documents WHERE sha256_hash IS NOT NULL AND user_id = ?",
+                            String.class,
+                            userId
+                    )
+                    : jdbc.queryForList(
+                            "SELECT sha256_hash FROM documents WHERE sha256_hash IS NOT NULL AND user_id IS NULL",
+                            String.class
+                    );
+            List<String> knownMsgIds = userId != null
+                    ? jdbc.queryForList(
+                            "SELECT gmail_message_id FROM finance_emails WHERE gmail_message_id IS NOT NULL AND user_id = ?",
+                            String.class,
+                            userId
+                    )
+                    : jdbc.queryForList(
+                            "SELECT gmail_message_id FROM finance_emails WHERE gmail_message_id IS NOT NULL AND user_id IS NULL",
+                            String.class
+                    );
             Map<String, Object> opened = workerClient.openMailboxSession(sourcePath, afterDate, knownPdfHashes, knownMsgIds);
             pollerTask.cancel(false);
 
@@ -191,7 +226,7 @@ public class LocalMailboxSyncService {
                         return;
                     }
                     scanned = idx + 1;
-                    int[] counts = ingestMessageBatch(jobId, List.of(directMsgs.get(idx)), focusScope, scanned, directTotal, pdfsSaved, emailsParsed, txnsInserted, cancelled);
+                    int[] counts = ingestMessageBatch(userId, jobId, List.of(directMsgs.get(idx)), focusScope, scanned, directTotal, pdfsSaved, emailsParsed, txnsInserted, cancelled);
                     pdfsSaved = counts[0];
                     emailsParsed = counts[1];
                     txnsInserted = counts[2];
@@ -237,7 +272,7 @@ public class LocalMailboxSyncService {
 
                     scanned = nextOffset;
                     int pct = calcPct(scanned, effectiveTotal);
-                    int[] counts = ingestMessageBatch(jobId, batchMsgs, focusScope, scanned, effectiveTotal, pdfsSaved, emailsParsed, txnsInserted, cancelled);
+                    int[] counts = ingestMessageBatch(userId, jobId, batchMsgs, focusScope, scanned, effectiveTotal, pdfsSaved, emailsParsed, txnsInserted, cancelled);
                     pdfsSaved = counts[0];
                     emailsParsed = counts[1];
                     txnsInserted = counts[2];
@@ -300,6 +335,7 @@ public class LocalMailboxSyncService {
 
     @SuppressWarnings("unchecked")
     private int[] ingestMessageBatch(
+            Long userId,
             Long jobId,
             List<Map<String, Object>> messages,
             String focusScope,
@@ -335,11 +371,11 @@ public class LocalMailboxSyncService {
                     : List.of();
 
             String category = attachments.isEmpty() ? "TXN_ALERT" : "STATEMENT_EMAIL";
-            String retentionMode = authService.getRetentionMode(null);
+            String retentionMode = authService.getRetentionMode(userId);
             boolean minimalMode = "MINIMAL".equals(retentionMode);
             try {
                 if (!minimalMode) {
-                    emailSupport.archiveFinanceEmail(null, null, msgId, sender, subject, bodyText, receivedAt, bankName, category);
+                    emailSupport.archiveFinanceEmail(null, userId, msgId, sender, subject, bodyText, receivedAt, bankName, category);
                 }
                 emailsParsed++;
             } catch (Exception ignored) {
@@ -358,7 +394,7 @@ public class LocalMailboxSyncService {
                     try {
                         byte[] pdfBytes = Base64.getDecoder().decode(b64);
                         var res = statementIngestion.ingestPdfBytes(
-                                null, msgId, bankName, productName, periodYm, fileName, pdfBytes, subject, passwordHint
+                                userId, null, msgId, bankName, productName, periodYm, fileName, pdfBytes, subject, passwordHint, null
                         );
                         pdfsSaved++;
                         txnsInserted += res.transactionsInserted();
@@ -378,7 +414,7 @@ public class LocalMailboxSyncService {
                 }
             } else {
                 try {
-                    if (emailAlertParser.ingestAlertEmail(null, msgId, subject, bodyText, msgDate)) {
+                    if (emailAlertParser.ingestAlertEmail(userId, null, msgId, subject, bodyText, msgDate)) {
                         txnsInserted++;
                     }
                 } catch (Exception ignored) {

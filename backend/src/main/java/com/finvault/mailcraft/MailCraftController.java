@@ -1,7 +1,9 @@
 package com.finvault.mailcraft;
 
 import com.finvault.gmail.LocalMailboxSyncService;
+import com.finvault.security.AuthController;
 import com.finvault.worker.PythonWorkerClient;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -58,8 +60,9 @@ public class MailCraftController {
     }
 
     @PostMapping("/sync")
-    public ResponseEntity<?> sync(@RequestBody(required = false) SyncRequest req) {
+    public ResponseEntity<?> sync(@RequestBody(required = false) SyncRequest req, HttpServletRequest httpReq) {
         try {
+            Long userId = AuthController.extractUserId(httpReq).orElse(null);
             Map<String, Object> status = workerClient.getMailCraftStatus();
             String mailboxPath = status != null && status.get("mailboxPath") != null
                     ? String.valueOf(status.get("mailboxPath"))
@@ -74,7 +77,7 @@ public class MailCraftController {
             String focusScope = req == null || req.focusScope() == null || req.focusScope().isBlank()
                     ? "ALL" : req.focusScope();
             return ResponseEntity.accepted().body(
-                    localMailboxSyncService.startImportAsync(mailboxPath, afterDate, maxMessages, focusScope)
+                    localMailboxSyncService.startImportAsync(userId, mailboxPath, afterDate, maxMessages, focusScope)
             );
         } catch (Exception ex) {
             return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));

@@ -1,6 +1,8 @@
 package com.finvault.gmail;
 
+import com.finvault.security.AuthController;
 import com.finvault.worker.PythonWorkerClient;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -26,10 +28,11 @@ public class LocalMailboxController {
     }
 
     @PostMapping("/import")
-    public ResponseEntity<?> importMailbox(@RequestBody LocalMailboxImportRequest req) {
+    public ResponseEntity<?> importMailbox(@RequestBody LocalMailboxImportRequest req, HttpServletRequest httpReq) {
         try {
+            Long userId = AuthController.extractUserId(httpReq).orElse(null);
             return ResponseEntity.accepted().body(
-                    localMailboxSyncService.startImportAsync(req.sourcePath(), req.afterDate(), req.maxMessages(), req.focusScope())
+                    localMailboxSyncService.startImportAsync(userId, req.sourcePath(), req.afterDate(), req.maxMessages(), req.focusScope())
             );
         } catch (Exception ex) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", ex.getMessage()));
