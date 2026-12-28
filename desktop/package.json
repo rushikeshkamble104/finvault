@@ -1,7 +1,7 @@
 {
   "name": "finvault-desktop",
   "productName": "FinVault",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "100% local-first personal finance & encrypted vault desktop app for macOS and Windows",
   "main": "main.js",
   "author": "FinVault Contributors",

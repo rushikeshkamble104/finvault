@@ -271,7 +271,7 @@ def mailbox_session_open_endpoint(req: MailboxSessionOpenRequest) -> dict[str, A
 
 
 @app.get("/mailbox/session/batch")
-def mailbox_session_batch_endpoint(offset: int = 0, limit: int = 250) -> dict[str, Any]:
+def mailbox_session_batch_endpoint(offset: int = 0, limit: int = 1) -> dict[str, Any]:
     return read_mailbox_batch(offset, limit)
 
 

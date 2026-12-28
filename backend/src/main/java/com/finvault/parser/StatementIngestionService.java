@@ -270,8 +270,12 @@ public class StatementIngestionService {
                     """
             );
 
-            for (Map<String, Object> row : lockedDocs) {
-                processed++;
+            int lockedTotal = lockedDocs.size();
+            for (int lockIdx = 0; lockIdx < lockedTotal; lockIdx++) {
+                Map<String, Object> row = lockedDocs.get(lockIdx);
+                processed = lockIdx + 1;
+                int unlockPct = lockedTotal > 0 ? Math.min(100, (int) Math.floor((processed * 100.0) / lockedTotal)) : 100;
+                String unlockStep = "Unlocking PDF " + processed + "/" + lockedTotal + " (" + unlockPct + "%)";
                 Long docId = ((Number) row.get("id")).longValue();
                 String bankName = (String) row.get("bank_name");
                 String productName = (String) row.get("product_name");
@@ -281,20 +285,20 @@ public class StatementIngestionService {
                     lockedPath = storageService.assertInsideRoot(Path.of((String) row.get("file_path_locked")));
                 } catch (Exception pathEx) {
                     stillLocked++;
-                    appendLog(jobId, logs, "Skipped unsafe locked path for doc #" + docId, "Checking locked files", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "Skipped unsafe locked path for doc #" + docId, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                     continue;
                 }
                 String fileLabel = lockedPath.getFileName().toString();
 
                 if (!Files.exists(lockedPath)) {
                     stillLocked++;
-                    appendLog(jobId, logs, "Missing locked file on disk: " + fileLabel, "Checking locked files", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "Missing locked file on disk: " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                     continue;
                 }
                 List<String> candidates = passwordCandidates.buildCandidates(bankName, productName);
                 if (candidates.isEmpty()) {
                     stillLocked++;
-                    appendLog(jobId, logs, "Needs password (Vault locked or empty): " + fileLabel, "Checking locked files", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "Needs password (Vault locked or empty): " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                     continue;
                 }
                 try {
@@ -313,10 +317,10 @@ public class StatementIngestionService {
                             unlockedPath.toString(), rawJson, docId
                     );
                     newlyUnlocked++;
-                    appendLog(jobId, logs, "UNLOCKED: " + bankName + " · " + fileLabel, "Unlocking locked PDFs", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "UNLOCKED: " + bankName + " · " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                 } catch (Exception ex) {
                     stillLocked++;
-                    appendLog(jobId, logs, "LOCKED (hint needed): " + bankName + " · " + fileLabel, "Unlocking locked PDFs", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "LOCKED (hint needed): " + bankName + " · " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                 }
             }
 
@@ -351,8 +355,16 @@ public class StatementIngestionService {
                         """
                 );
 
-                for (int i = 0; i < docs.size(); i++) {
+                int docsTotal = docs.size();
+                for (int i = 0; i < docsTotal; i++) {
                     Map<String, Object> doc = docs.get(i);
+                    int done = i + 1;
+                    int docPct = docsTotal > 0 ? Math.min(100, (int) Math.floor((done * 100.0) / docsTotal)) : 100;
+                    jdbc.update(
+                            "UPDATE analysis_jobs SET current_step = ?, processed_files = ?, total_files = ?, progress_pct = ? WHERE id = ?",
+                            "Parsing statement " + done + "/" + docsTotal + " (" + docPct + "%)",
+                            done, docsTotal, docPct, jobId
+                    );
                     Long docId = ((Number) doc.get("id")).longValue();
                     Long docUserId = doc.get("user_id") != null ? ((Number) doc.get("user_id")).longValue() : null;
                     Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
@@ -400,7 +412,16 @@ public class StatementIngestionService {
                         """
                 );
                 int alertTxns = 0;
-                for (Map<String, Object> a : alerts) {
+                int alertsTotal = alerts.size();
+                for (int aIdx = 0; aIdx < alertsTotal; aIdx++) {
+                    Map<String, Object> a = alerts.get(aIdx);
+                    int aDone = aIdx + 1;
+                    int aPct = alertsTotal > 0 ? Math.min(100, (int) Math.floor((aDone * 100.0) / alertsTotal)) : 100;
+                    jdbc.update(
+                            "UPDATE analysis_jobs SET current_step = ?, processed_files = ?, total_files = ?, progress_pct = ? WHERE id = ?",
+                            "Checking alert " + aDone + "/" + alertsTotal + " (" + aPct + "%)",
+                            aDone, alertsTotal, aPct, jobId
+                    );
                     Long acctId = a.get("account_id") != null ? ((Number) a.get("account_id")).longValue() : null;
                     String msgId = (String) a.get("gmail_message_id");
                     String bank = (String) a.get("bank_name");
@@ -436,11 +457,11 @@ public class StatementIngestionService {
                     jobId,
                     logs,
                     "DONE: " + totalParsedDocs + " PDFs parsed, " + newlyUnlocked + " unlocked, " + stillLocked + " still locked, " + txnsAdded + " txns (" + alertTxns + " from alerts).",
-                    "Completed",
-                    totalParsedDocs, newlyUnlocked, stillLocked, txnsAdded
+                    "Completed (100%)",
+                    totalParsedDocs, totalParsedDocs, 100, newlyUnlocked, stillLocked, txnsAdded
             );
             jdbc.update(
-                    "UPDATE analysis_jobs SET status = 'COMPLETED', finished_at = NOW() WHERE id = ?",
+                    "UPDATE analysis_jobs SET status = 'COMPLETED', progress_pct = 100, finished_at = NOW() WHERE id = ?",
                     jobId
             );
         } catch (Exception ex) {
@@ -462,6 +483,21 @@ public class StatementIngestionService {
             int stillLocked,
             int txnsAdded
     ) {
+        appendLog(jobId, logs, line, step, processed, 0, 0, newlyUnlocked, stillLocked, txnsAdded);
+    }
+
+    private void appendLog(
+            Long jobId,
+            StringBuilder logs,
+            String line,
+            String step,
+            int processed,
+            int totalFiles,
+            int progressPct,
+            int newlyUnlocked,
+            int stillLocked,
+            int txnsAdded
+    ) {
         if (logs.length() > 0) logs.append('\n');
         logs.append('[').append(LocalTime.now().format(LOG_TIME_FMT)).append("] ").append(line);
         // Keep latest 120 lines to avoid oversized text payloads
@@ -470,14 +506,27 @@ public class StatementIngestionService {
         if (lines.length > 120) {
             full = String.join("\n", java.util.Arrays.copyOfRange(lines, lines.length - 120, lines.length));
         }
-        jdbc.update(
-                """
-                UPDATE analysis_jobs
-                SET current_step = ?, processed_files = ?, newly_unlocked = ?, still_locked = ?, txns_inserted = ?, logs_text = ?
-                WHERE id = ?
-                """,
-                step, processed, newlyUnlocked, stillLocked, txnsAdded, full, jobId
-        );
+        int boundedPct = Math.max(0, Math.min(100, progressPct));
+        if (totalFiles > 0) {
+            jdbc.update(
+                    """
+                    UPDATE analysis_jobs
+                    SET current_step = ?, processed_files = ?, total_files = ?, progress_pct = ?,
+                        newly_unlocked = ?, still_locked = ?, txns_inserted = ?, logs_text = ?
+                    WHERE id = ?
+                    """,
+                    step, processed, totalFiles, boundedPct, newlyUnlocked, stillLocked, txnsAdded, full, jobId
+            );
+        } else {
+            jdbc.update(
+                    """
+                    UPDATE analysis_jobs
+                    SET current_step = ?, processed_files = ?, newly_unlocked = ?, still_locked = ?, txns_inserted = ?, logs_text = ?
+                    WHERE id = ?
+                    """,
+                    step, processed, newlyUnlocked, stillLocked, txnsAdded, full, jobId
+            );
+        }
     }
 
     @SuppressWarnings("unchecked")

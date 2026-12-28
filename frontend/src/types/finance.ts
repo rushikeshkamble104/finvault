@@ -598,6 +598,7 @@ export interface AnalysisStatus {
   current_step?: string;
   total_files?: number;
   processed_files?: number;
+  progress_pct?: number;
   newly_unlocked?: number;
   still_locked?: number;
   txns_inserted?: number;
@@ -612,6 +613,8 @@ export interface SyncJobRow {
   current_stage?: string | null;
   last_item?: string | null;
   messages_scanned: number;
+  total_messages?: number;
+  progress_pct?: number;
   pdfs_saved: number;
   emails_parsed: number;
   txns_inserted: number;

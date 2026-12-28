@@ -145,16 +145,16 @@ public class GmailSyncService {
             for (int i = 0; i < pdfMsgIds.size(); i++) {
                 String msgId = pdfMsgIds.get(i);
                 scanned++;
+                int pdfTotal = pdfMsgIds.size();
+                int pdfPct = calcPct(i + 1, pdfTotal);
                 if (latestMessageId == null) latestMessageId = msgId;
                 if (alreadyProcessedDocs.contains(msgId)) {
-                    if ((i + 1) % 20 == 0 || i + 1 == pdfMsgIds.size()) {
-                        updateProgress(
-                                jobId,
-                                "Skipping already-synced PDFs (" + (i + 1) + "/" + pdfMsgIds.size() + ")",
-                                "",
-                                scanned, pdfsSaved, emailsParsed, txnsInserted
-                        );
-                    }
+                    updateProgress(
+                            jobId,
+                            "PDFs " + (i + 1) + "/" + pdfTotal + " (" + pdfPct + "%) · already synced",
+                            "",
+                            scanned, pdfTotal, pdfPct, pdfsSaved, emailsParsed, txnsInserted
+                    );
                     continue;
                 }
 
@@ -162,9 +162,9 @@ public class GmailSyncService {
                 String subject = extractSubject(msg);
                 updateProgress(
                         jobId,
-                        "Processing PDF emails (" + (i + 1) + "/" + pdfMsgIds.size() + ")",
+                        "Processing PDF " + (i + 1) + "/" + pdfTotal + " (" + pdfPct + "%)",
                         subject,
-                        scanned, pdfsSaved, emailsParsed, txnsInserted
+                        scanned, pdfTotal, pdfPct, pdfsSaved, emailsParsed, txnsInserted
                 );
                 int[] counts = processPdfAttachments(jobId, userId, accountId, accessToken, msgId, msg, scanned, pdfsSaved, emailsParsed, txnsInserted, focusScope, retentionMode);
                 pdfsSaved += counts[0];
@@ -172,9 +172,9 @@ public class GmailSyncService {
                 alreadyProcessedDocs.add(msgId);
                 updateProgress(
                         jobId,
-                        "Processing PDF emails (" + (i + 1) + "/" + pdfMsgIds.size() + ")",
+                        "Processed PDF " + (i + 1) + "/" + pdfTotal + " (" + pdfPct + "%)",
                         subject,
-                        scanned, pdfsSaved, emailsParsed, txnsInserted
+                        scanned, pdfTotal, pdfPct, pdfsSaved, emailsParsed, txnsInserted
                 );
                 sleepQuietly(MESSAGE_PACE_MS);
             }
@@ -185,20 +185,20 @@ public class GmailSyncService {
                         ? "after:" + afterDate + " ((cbssbi OR (SBI (debited OR credited OR \"A/c\" OR \"e-account\"))) OR (HSBC (\"credit card\" OR spent OR debited OR transaction OR statement)))"
                         : "after:" + afterDate + " (debited OR credited OR \"spent on\" OR \"transaction alert\" OR UPI)";
                 List<String> alertMsgIds = listMessageIds(jobId, accessToken, alertQuery, maxMessages, scanned, pdfsSaved, emailsParsed, txnsInserted);
+                int totalAll = pdfMsgIds.size() + alertMsgIds.size();
 
                 for (int i = 0; i < alertMsgIds.size(); i++) {
                     String msgId = alertMsgIds.get(i);
                     scanned++;
+                    int overallPct = calcPct(scanned, totalAll);
                     if (latestMessageId == null) latestMessageId = msgId;
                     if (alreadyProcessedTxns.contains(msgId)) {
-                        if ((i + 1) % 20 == 0 || i + 1 == alertMsgIds.size()) {
-                            updateProgress(
-                                    jobId,
-                                    "Skipping already-synced alerts (" + (i + 1) + "/" + alertMsgIds.size() + ")",
-                                    "",
-                                    scanned, pdfsSaved, emailsParsed, txnsInserted
-                            );
-                        }
+                        updateProgress(
+                                jobId,
+                                "Alerts " + (i + 1) + "/" + alertMsgIds.size() + " (" + overallPct + "%) · already synced",
+                                "",
+                                scanned, totalAll, overallPct, pdfsSaved, emailsParsed, txnsInserted
+                        );
                         continue;
                     }
 
@@ -208,14 +208,12 @@ public class GmailSyncService {
                         txnsInserted++;
                     }
                     alreadyProcessedTxns.add(msgId);
-                    if ((i + 1) % 5 == 0 || i + 1 == alertMsgIds.size()) {
-                        updateProgress(
-                                jobId,
-                                "Parsing alert emails (" + (i + 1) + "/" + alertMsgIds.size() + ")",
-                                extractSubject(msg),
-                                scanned, pdfsSaved, emailsParsed, txnsInserted
-                        );
-                    }
+                    updateProgress(
+                            jobId,
+                            "Parsing alert " + (i + 1) + "/" + alertMsgIds.size() + " (" + overallPct + "%)",
+                            extractSubject(msg),
+                            scanned, totalAll, overallPct, pdfsSaved, emailsParsed, txnsInserted
+                    );
                     sleepQuietly(MESSAGE_PACE_MS);
                 }
             }
@@ -233,12 +231,12 @@ public class GmailSyncService {
                 jdbc.update(
                         """
                         UPDATE sync_jobs
-                        SET status = 'COMPLETED', current_stage = 'Completed',
-                            messages_scanned = ?, pdfs_saved = ?, emails_parsed = ?,
-                            txns_inserted = ?, finished_at = NOW()
+                        SET status = 'COMPLETED', current_stage = 'Completed (100%)',
+                            messages_scanned = ?, total_messages = ?, progress_pct = 100,
+                            pdfs_saved = ?, emails_parsed = ?, txns_inserted = ?, finished_at = NOW()
                         WHERE id = ?
                         """,
-                        scanned, pdfsSaved, emailsParsed, txnsInserted, jobId
+                        scanned, scanned, pdfsSaved, emailsParsed, txnsInserted, jobId
                 );
             }
         } catch (Exception ex) {
@@ -322,17 +320,37 @@ public class GmailSyncService {
             int emailsParsed,
             int txnsInserted
     ) {
+        updateProgress(jobId, stage, lastItem, scanned, 0, 0, pdfsSaved, emailsParsed, txnsInserted);
+    }
+
+    private void updateProgress(
+            Long jobId,
+            String stage,
+            String lastItem,
+            int scanned,
+            int totalMessages,
+            int progressPct,
+            int pdfsSaved,
+            int emailsParsed,
+            int txnsInserted
+    ) {
         if (jobId == null) return;
         String safeItem = lastItem == null ? "" : (lastItem.length() > 240 ? lastItem.substring(0, 240) : lastItem);
+        int boundedPct = Math.max(0, Math.min(100, progressPct));
         jdbc.update(
                 """
                 UPDATE sync_jobs
-                SET current_stage = ?, last_item = ?, messages_scanned = ?,
-                    pdfs_saved = ?, emails_parsed = ?, txns_inserted = ?
+                SET current_stage = ?, last_item = ?, messages_scanned = ?, total_messages = ?,
+                    progress_pct = ?, pdfs_saved = ?, emails_parsed = ?, txns_inserted = ?
                 WHERE id = ?
                 """,
-                stage, safeItem, scanned, pdfsSaved, emailsParsed, txnsInserted, jobId
+                stage, safeItem, scanned, totalMessages, boundedPct, pdfsSaved, emailsParsed, txnsInserted, jobId
         );
+    }
+
+    private int calcPct(int done, int total) {
+        if (total <= 0) return 0;
+        return Math.max(0, Math.min(100, (int) Math.floor((done * 100.0) / total)));
     }
 
     @SuppressWarnings("unchecked")

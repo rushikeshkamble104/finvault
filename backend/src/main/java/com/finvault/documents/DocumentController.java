@@ -210,7 +210,7 @@ public class DocumentController {
     public Map<String, Object> analysisStatus() {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
-                SELECT id, status, current_step, total_files, processed_files,
+                SELECT id, status, current_step, total_files, processed_files, progress_pct,
                        newly_unlocked, still_locked, txns_inserted, logs_text, started_at, finished_at
                 FROM analysis_jobs
                 ORDER BY id DESC

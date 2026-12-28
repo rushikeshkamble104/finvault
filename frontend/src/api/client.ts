@@ -18,6 +18,8 @@ import {
 } from '../types/finance';
 
 export interface AuthStatus {
+  id?: number;
+  userId?: number;
   hasAccount: boolean;
   authenticated: boolean;
   username?: string;

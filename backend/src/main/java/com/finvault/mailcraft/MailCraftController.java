@@ -70,7 +70,7 @@ public class MailCraftController {
                 ));
             }
             String afterDate = req == null ? null : req.afterDate();
-            int maxMessages = req == null || req.maxMessages() <= 0 ? 5000 : req.maxMessages();
+            int maxMessages = req == null || req.maxMessages() <= 0 ? 0 : req.maxMessages();
             String focusScope = req == null || req.focusScope() == null || req.focusScope().isBlank()
                     ? "ALL" : req.focusScope();
             return ResponseEntity.accepted().body(

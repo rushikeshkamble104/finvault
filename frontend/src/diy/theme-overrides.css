@@ -1,0 +1,755 @@
+/* FinVault warm editorial theme bridge for ported diy-tools Gold Inventory & Budget Planner.
+ * Automatically tracks both Light (:root) and Dark (html.dark) FinVault themes. */
+
+:root {
+  --ds-primary: var(--fv-accent);
+  --ds-primary-hover: var(--fv-accent-hover);
+  --ds-text-primary: var(--fv-ink);
+  --tool-card-bg: var(--fv-surface);
+  --tool-card-elevated: var(--fv-elevated);
+  --tool-border: var(--fv-border);
+  --tool-border-strong: var(--fv-border-strong);
+  --tool-text: var(--fv-ink);
+  --tool-text-secondary: var(--fv-ink-secondary);
+  --tool-text-muted: var(--fv-ink-muted);
+  --tool-shadow: var(--fv-shadow-card);
+}
+
+/* Gold Inventory Page mapped cleanly onto FinVault --fv-* tokens with specificity
+ * matching html.dark .gold-inventory-page so legacy navy colors never leak through. */
+html .gold-inventory-page,
+html.dark .gold-inventory-page {
+  --gold-page-bg: transparent;
+  --gold-surface: var(--fv-surface);
+  --gold-surface-elev: var(--fv-elevated);
+  --gold-surface-muted: var(--fv-elevated);
+  --gold-border: var(--fv-border);
+  --gold-border-strong: var(--fv-border-strong);
+  --gold-ink: var(--fv-ink);
+  --gold-ink-secondary: var(--fv-ink-secondary);
+  --gold-muted: var(--fv-ink-muted);
+  --gold-accent: var(--fv-gold);
+  --gold-accent-hover: var(--fv-gold);
+  --gold-accent-soft: var(--fv-gold-soft);
+  --gold-positive: var(--fv-accent);
+  --gold-positive-bg: var(--fv-accent-soft);
+  --gold-negative: var(--fv-danger);
+  --gold-negative-bg: var(--fv-danger-soft);
+  --gold-warning: var(--fv-warn);
+  --gold-warning-bg: var(--fv-warn-soft);
+  --gold-info: var(--fv-accent);
+  --gold-info-bg: var(--fv-accent-soft);
+  --gold-shadow: var(--fv-shadow-card);
+  --gold-table-head: var(--fv-elevated);
+  --gold-table-foot: var(--fv-elevated);
+  --gold-row-hover: var(--fv-elevated);
+  --gold-input-bg: var(--fv-elevated);
+  --gold-input-border: var(--fv-border-strong);
+
+  min-height: auto;
+  max-width: 100%;
+  overflow-x: clip;
+  padding-bottom: 1.5rem;
+  color: var(--fv-ink);
+  background: transparent;
+}
+
+html .gold-inventory-page .container,
+html.dark .gold-inventory-page .container {
+  padding: 0;
+  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+html .gold-inventory-page .gold-inventory,
+html.dark .gold-inventory-page .gold-inventory {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+html .gold-inventory-page .gold-inventory-heading,
+html.dark .gold-inventory-page .gold-inventory-heading {
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+  padding: 1.5rem 1.75rem;
+  border-radius: 14px;
+  border: 1px solid var(--fv-border-strong);
+  background:
+    radial-gradient(circle at 88% 20%, rgba(198, 156, 78, 0.2), transparent 22rem),
+    linear-gradient(125deg, #1d2621 0%, #24332c 60%, #2f3a2e 100%);
+  box-shadow: var(--fv-shadow-card);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+html.dark .gold-inventory-page .gold-inventory-heading {
+  background:
+    radial-gradient(circle at 88% 20%, rgba(198, 156, 78, 0.16), transparent 22rem),
+    linear-gradient(125deg, #151412 0%, #1d1b18 60%, #26231d 100%);
+}
+
+html .gold-inventory-page .gold-header-actions,
+html.dark .gold-inventory-page .gold-header-actions {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  max-width: 100%;
+  min-width: 0;
+}
+
+@media (min-width: 1380px) {
+  html .gold-inventory-page .gold-header-actions,
+  html.dark .gold-inventory-page .gold-header-actions {
+    flex: 0 1 auto;
+    justify-content: flex-end;
+  }
+}
+
+html .gold-inventory-page .gold-rate-cards,
+html .gold-inventory-page .gold-summary-cards,
+html.dark .gold-inventory-page .gold-rate-cards,
+html.dark .gold-inventory-page .gold-summary-cards {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)) !important;
+  max-width: 100%;
+  min-width: 0;
+}
+
+html .gold-inventory-page .gold-btn,
+html.dark .gold-inventory-page .gold-btn {
+  white-space: normal;
+  text-align: center;
+}
+
+html .gold-inventory-page .gold-btn-gold,
+html.dark .gold-inventory-page .gold-btn-gold {
+  background: var(--fv-gold-soft);
+  border: 1px solid rgba(198, 156, 78, 0.45);
+  color: var(--fv-gold);
+}
+
+html .gold-inventory-page .gold-btn-gold:hover:not(:disabled),
+html.dark .gold-inventory-page .gold-btn-gold:hover:not(:disabled) {
+  background: rgba(198, 156, 78, 0.24);
+}
+
+html.dark .gold-inventory-page .gold-ai-alert.warning {
+  background: var(--fv-warn-soft);
+  color: var(--fv-warn);
+  border-color: rgba(211, 163, 84, 0.35);
+}
+
+html.dark .gold-inventory-page .gold-ai-alert.error {
+  background: var(--fv-danger-soft);
+  color: var(--fv-danger);
+  border-color: rgba(201, 100, 91, 0.35);
+}
+
+html.dark .gold-inventory-page .gold-txn-badge.buy {
+  background: var(--fv-accent-soft);
+  color: var(--fv-accent);
+}
+
+html.dark .gold-inventory-page .gold-txn-badge.sell {
+  background: var(--fv-danger-soft);
+  color: var(--fv-danger);
+}
+
+/* Budget Planner styled seamlessly with FinVault --fv-* tokens */
+.budget-planner-host {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.budget-planner {
+  color: var(--fv-ink);
+  background: transparent;
+  padding: 0 !important;
+  max-width: 100%;
+}
+
+.budget-planner .bp-product-header {
+  background: var(--fv-surface);
+  border: 1px solid var(--fv-border);
+  border-radius: 14px;
+  padding: 1.25rem 1.5rem;
+  box-shadow: var(--fv-shadow-card);
+}
+
+/* Hide redundant standalone back button inside FinVault shell */
+.budget-planner .bp-back-button {
+  display: none !important;
+}
+
+.budget-planner .bp-page-kicker {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fv-gold);
+  margin-bottom: 0.25rem;
+}
+
+.budget-planner .bp-page-title {
+  color: var(--fv-ink) !important;
+  font-size: 1.5rem !important;
+  line-height: 1.2 !important;
+}
+
+.budget-planner .bp-page-subtitle {
+  color: var(--fv-ink-muted) !important;
+}
+
+.budget-planner .bp-surface-card,
+.budget-planner .bp-card {
+  background: var(--fv-surface) !important;
+  border: 1px solid var(--fv-border) !important;
+  border-radius: 14px !important;
+  color: var(--fv-ink) !important;
+  box-shadow: var(--fv-shadow-card) !important;
+}
+
+.budget-planner .bp-sub-surface,
+.budget-planner .bp-expense-entry {
+  background: var(--fv-elevated) !important;
+  border: 1px solid var(--fv-border) !important;
+  color: var(--fv-ink) !important;
+}
+
+.budget-planner .bp-primary-button,
+.budget-planner .bp-ai-button,
+.budget-planner button.bg-blue-500,
+.budget-planner button.bg-blue-600,
+.budget-planner button.bg-gradient-to-r {
+  background: var(--fv-accent) !important;
+  background-image: none !important;
+  color: #FAF9F6 !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+}
+
+.budget-planner .bp-primary-button:hover,
+.budget-planner .bp-ai-button:hover,
+.budget-planner button.bg-blue-500:hover,
+.budget-planner button.bg-blue-600:hover,
+.budget-planner button.bg-gradient-to-r:hover {
+  background: var(--fv-accent-hover) !important;
+}
+
+.budget-planner .bp-secondary-button {
+  background: var(--fv-surface) !important;
+  color: var(--fv-ink) !important;
+  border: 1px solid var(--fv-border-strong) !important;
+}
+
+.budget-planner .bp-secondary-button:hover {
+  background: var(--fv-elevated) !important;
+}
+
+.budget-planner .bp-tab {
+  background: var(--fv-surface);
+  color: var(--fv-ink-secondary);
+  border: 1px solid var(--fv-border);
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.budget-planner .bp-tab.bg-blue-500,
+.budget-planner .bp-tab.bg-blue-600,
+.budget-planner .bp-tab[aria-selected="true"] {
+  background: var(--fv-accent) !important;
+  color: #FAF9F6 !important;
+  border-color: var(--fv-accent) !important;
+}
+
+/* Override diy-tools legacy Tailwind dark-gray cards inside BudgetPlanner to follow FinVault light/dark */
+.budget-planner .bg-gray-800,
+.budget-planner .bg-gray-800\/50,
+.budget-planner .bg-gray-800\/70,
+.budget-planner .bg-gray-900,
+.budget-planner .bg-gray-900\/50,
+.budget-planner .bg-slate-800,
+.budget-planner .bg-slate-900 {
+  background-color: var(--fv-elevated) !important;
+  border-color: var(--fv-border) !important;
+}
+
+.budget-planner .bg-gray-700,
+.budget-planner .bg-gray-600 {
+  background-color: var(--fv-surface) !important;
+  border: 1px solid var(--fv-border-strong) !important;
+  color: var(--fv-ink) !important;
+}
+
+.budget-planner .border-gray-700,
+.budget-planner .border-gray-600,
+.budget-planner .border-slate-700 {
+  border-color: var(--fv-border) !important;
+}
+
+.budget-planner .input-premium,
+.budget-planner input[type="text"],
+.budget-planner input[type="number"],
+.budget-planner input[type="date"],
+.budget-planner select,
+.budget-planner textarea {
+  background-color: var(--fv-elevated) !important;
+  border: 1px solid var(--fv-border-strong) !important;
+  color: var(--fv-ink) !important;
+  border-radius: 8px;
+}
+
+.budget-planner .input-premium:focus,
+.budget-planner input:focus,
+.budget-planner select:focus,
+.budget-planner textarea:focus {
+  outline: none;
+  border-color: var(--fv-accent) !important;
+  box-shadow: 0 0 0 3px var(--fv-accent-soft) !important;
+}
+
+.budget-planner .text-white {
+  color: var(--fv-ink) !important;
+}
+
+.budget-planner button.bg-emerald-500,
+.budget-planner button.bg-green-500,
+.budget-planner button.bg-green-600,
+.budget-planner button.bg-red-500,
+.budget-planner button.bg-indigo-500,
+.budget-planner button.bg-purple-500,
+.budget-planner .bp-paid-toggle,
+.budget-planner .bp-tab.bg-blue-500,
+.budget-planner .bp-primary-button,
+.budget-planner .bp-ai-button {
+  color: #FAF9F6 !important;
+}
+
+.budget-planner .bp-paid-toggle.bg-blue-500 {
+  background-color: var(--fv-accent) !important;
+}
+
+.budget-planner .bp-paid-toggle.bg-red-500 {
+  background-color: var(--fv-danger) !important;
+}
+
+.budget-planner .text-gray-300,
+.budget-planner .text-gray-400,
+.budget-planner .text-gray-500 {
+  color: var(--fv-ink-secondary) !important;
+}
+
+.budget-planner .recharts-text,
+.budget-planner .recharts-cartesian-axis-tick-value,
+.budget-planner .recharts-legend-item-text {
+  fill: var(--fv-axis) !important;
+  color: var(--fv-axis) !important;
+}
+
+.budget-planner .recharts-cartesian-grid line {
+  stroke: var(--fv-grid) !important;
+}
+
+.budget-planner .recharts-default-tooltip {
+  background-color: var(--fv-tooltip-bg) !important;
+  border: 1px solid var(--fv-tooltip-border) !important;
+  border-radius: 10px !important;
+  color: var(--fv-ink) !important;
+}
+
+/* Smart Budget Chat themed onto FinVault palette */
+.smart-budget-chat {
+  background: var(--fv-surface) !important;
+  border: 1px solid var(--fv-border-strong) !important;
+  color: var(--fv-ink) !important;
+  box-shadow: var(--fv-shadow-card), 0 18px 40px rgba(0, 0, 0, 0.28) !important;
+}
+
+.smart-budget-chat .chat-header {
+  background: var(--fv-accent) !important;
+}
+
+.smart-budget-chat .chat-tabs {
+  background: var(--fv-elevated) !important;
+  border-bottom: 1px solid var(--fv-border) !important;
+}
+
+.smart-budget-chat .chat-tabs .tab-btn {
+  background: var(--fv-surface) !important;
+  border: 1px solid var(--fv-border) !important;
+  color: var(--fv-ink-secondary) !important;
+}
+
+.smart-budget-chat .chat-tabs .tab-btn.active {
+  background: var(--fv-accent) !important;
+  color: #FAF9F6 !important;
+  border-color: var(--fv-accent) !important;
+}
+
+.smart-budget-chat .messages-container,
+.smart-budget-chat .chat-input-form {
+  background: var(--fv-surface) !important;
+  border-top-color: var(--fv-border) !important;
+}
+
+.smart-budget-chat .messages-container *,
+.smart-budget-chat .welcome-message,
+.smart-budget-chat .welcome-message p,
+.smart-budget-chat .welcome-message ul,
+.smart-budget-chat .welcome-message li,
+.smart-budget-chat .welcome-message strong,
+.smart-budget-chat .message-time {
+  color: var(--fv-ink) !important;
+}
+
+.smart-budget-chat .message.assistant .message-content,
+.smart-budget-chat .message.assistant .message-content * {
+  background: var(--fv-elevated) !important;
+  color: var(--fv-ink) !important;
+  border: 1px solid var(--fv-border);
+}
+
+.smart-budget-chat .message.user .message-content {
+  background: var(--fv-accent) !important;
+  color: #FAF9F6 !important;
+}
+
+.smart-budget-chat .chat-input-form input {
+  background: var(--fv-elevated) !important;
+  border: 1px solid var(--fv-border-strong) !important;
+  color: var(--fv-ink) !important;
+}
+
+.smart-budget-chat .chat-input-form input::placeholder {
+  color: var(--fv-ink-muted) !important;
+}
+
+.smart-budget-chat .chat-input-form button {
+  background: var(--fv-accent) !important;
+  color: #FAF9F6 !important;
+}
+
+/* Personal Budget & Asset Tracker (BudgetTool.jsx) embedded cleanly inside FinVault Portfolio */
+html .bt-workspace,
+html.dark .bt-workspace {
+  --tool-page-bg: transparent;
+  --tool-card-bg: var(--fv-surface);
+  --tool-card-elevated: var(--fv-elevated);
+  --tool-card-muted: var(--fv-elevated);
+  --tool-border: var(--fv-border);
+  --tool-border-strong: var(--fv-border-strong);
+  --tool-text: var(--fv-ink);
+  --tool-text-secondary: var(--fv-ink-secondary);
+  --tool-text-muted: var(--fv-ink-muted);
+  --tool-shadow: var(--fv-shadow-card);
+  --tool-positive: var(--fv-accent);
+  --tool-positive-bg: var(--fv-accent-soft);
+  --tool-negative: var(--fv-danger);
+  --tool-negative-bg: var(--fv-danger-soft);
+  --tool-warning: var(--fv-warn);
+  --tool-warning-bg: var(--fv-warn-soft);
+  --tool-info: var(--fv-accent);
+  --tool-info-bg: var(--fv-accent-soft);
+  --ds-primary: var(--fv-accent);
+  --ds-primary-hover: var(--fv-accent-hover);
+
+  min-height: auto !important;
+  padding: 0 !important;
+  background: transparent !important;
+  color: var(--fv-ink) !important;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+html .bt-workspace .bt-shell,
+html.dark .bt-workspace .bt-shell {
+  max-width: 100%;
+  gap: 1.15rem;
+}
+
+html .bt-workspace .bt-kicker,
+html.dark .bt-workspace .bt-kicker {
+  color: var(--fv-gold) !important;
+}
+
+html .bt-workspace .bt-header,
+html.dark .bt-workspace .bt-header,
+html .bt-workspace .bt-card,
+html.dark .bt-workspace .bt-card,
+html .bt-workspace .mc-card,
+html.dark .bt-workspace .mc-card {
+  background: var(--fv-surface) !important;
+  border: 1px solid var(--fv-border) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--fv-shadow-card) !important;
+}
+
+html .bt-workspace .bt-btn-primary,
+html.dark .bt-workspace .bt-btn-primary,
+html .bt-workspace .bt-btn-ai,
+html.dark .bt-workspace .bt-btn-ai {
+  background: var(--fv-accent) !important;
+  border-color: transparent !important;
+  color: #FAF9F6 !important;
+}
+
+html .bt-workspace .bt-btn-primary:hover:not(:disabled),
+html.dark .bt-workspace .bt-btn-primary:hover:not(:disabled),
+html .bt-workspace .bt-btn-ai:hover:not(:disabled),
+html.dark .bt-workspace .bt-btn-ai:hover:not(:disabled) {
+  background: var(--fv-accent-hover) !important;
+}
+
+html .bt-workspace .bt-btn-success,
+html.dark .bt-workspace .bt-btn-success {
+  background: var(--fv-gold-soft) !important;
+  border: 1px solid rgba(198, 156, 78, 0.45) !important;
+  color: var(--fv-gold) !important;
+}
+
+html .bt-workspace .bt-btn-secondary,
+html.dark .bt-workspace .bt-btn-secondary,
+html .bt-workspace .bt-btn,
+html.dark .bt-workspace .bt-btn {
+  background: var(--fv-elevated);
+  border-color: var(--fv-border-strong);
+  color: var(--fv-ink);
+}
+
+html .bt-workspace .recharts-text,
+html .bt-workspace .recharts-cartesian-axis-tick-value,
+html .bt-workspace .recharts-legend-item-text,
+html.dark .bt-workspace .recharts-text,
+html.dark .bt-workspace .recharts-cartesian-axis-tick-value,
+html.dark .bt-workspace .recharts-legend-item-text {
+  fill: var(--fv-axis) !important;
+  color: var(--fv-axis) !important;
+}
+
+html .bt-workspace .recharts-cartesian-grid line,
+html.dark .bt-workspace .recharts-cartesian-grid line {
+  stroke: var(--fv-grid) !important;
+}
+
+html .bt-workspace .recharts-default-tooltip,
+html.dark .bt-workspace .recharts-default-tooltip {
+  background-color: var(--fv-tooltip-bg) !important;
+  border: 1px solid var(--fv-tooltip-border) !important;
+  border-radius: 10px !important;
+  color: var(--fv-ink) !important;
+}
+
+html .bt-workspace input,
+html .bt-workspace select,
+html .bt-workspace textarea,
+html.dark .bt-workspace input,
+html.dark .bt-workspace select,
+html.dark .bt-workspace textarea {
+  background-color: var(--fv-elevated);
+  border-color: var(--fv-border-strong);
+  color: var(--fv-ink);
+}
+
+html .bt-workspace table th,
+html.dark .bt-workspace table th {
+  background: var(--fv-elevated);
+  color: var(--fv-ink-secondary);
+}
+
+html .bt-workspace table td,
+html.dark .bt-workspace table td {
+  border-color: var(--fv-border);
+  color: var(--fv-ink);
+}
+
+/* Explicit MaturityCalendar 7-column grid & native FinVault card layout */
+html .bt-workspace .maturity-calendar .mc-card,
+html.dark .bt-workspace .maturity-calendar .mc-card {
+  padding: 1.1rem !important;
+  align-self: start;
+  width: 100%;
+}
+
+html .bt-workspace .maturity-calendar .mc-nav-btn,
+html.dark .bt-workspace .maturity-calendar .mc-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--fv-border-strong);
+  background: var(--fv-elevated);
+  color: var(--fv-ink);
+  cursor: pointer;
+}
+
+html .bt-workspace .maturity-calendar .mc-export-btn,
+html.dark .bt-workspace .maturity-calendar .mc-export-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.3rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 7px;
+  border: 1px solid var(--fv-border-strong);
+  background: var(--fv-elevated);
+  color: var(--fv-ink);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+html .bt-workspace .maturity-calendar .mc-title,
+html.dark .bt-workspace .maturity-calendar .mc-title {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--fv-ink);
+  white-space: nowrap;
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__day--today,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__day--today {
+  background: var(--fv-accent-soft);
+  color: var(--fv-accent);
+  font-weight: 700;
+  border: 1px solid var(--fv-accent);
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__day--event,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__day--event {
+  background: var(--fv-gold-soft);
+  color: var(--fv-gold);
+  font-weight: 700;
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__event-dot,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__event-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--fv-gold);
+  margin-top: 2px;
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__legend-swatch,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__legend-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__legend-swatch--event,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__legend-swatch--event {
+  background: var(--fv-gold-soft);
+  border: 1px solid var(--fv-gold);
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__legend-swatch--today,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__legend-swatch--today {
+  background: var(--fv-accent-soft);
+  border: 1px solid var(--fv-accent);
+}
+
+html .bt-workspace .maturity-calendar .mc-selected-panel,
+html .bt-workspace .maturity-calendar .mc-upcoming-item,
+html.dark .bt-workspace .maturity-calendar .mc-selected-panel,
+html.dark .bt-workspace .maturity-calendar .mc-upcoming-item {
+  margin-top: 0.65rem;
+  padding: 0.65rem;
+  border-radius: 9px;
+  background: var(--fv-elevated);
+  border: 1px solid var(--fv-border);
+}
+
+html .bt-workspace .maturity-calendar .grid.grid-cols-7,
+html.dark .bt-workspace .maturity-calendar .grid.grid-cols-7 {
+  display: grid !important;
+  grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  gap: 0.25rem !important;
+  align-items: center;
+}
+
+html .bt-workspace .maturity-calendar .mc-card > div:first-child,
+html .bt-workspace .maturity-calendar .mc-card > div:nth-child(2),
+html.dark .bt-workspace .maturity-calendar .mc-card > div:first-child,
+html.dark .bt-workspace .maturity-calendar .mc-card > div:nth-child(2) {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.5rem;
+}
+
+html .bt-workspace .maturity-calendar .mc-title,
+html.dark .bt-workspace .maturity-calendar .mc-title {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.4rem;
+  margin: 0;
+  white-space: nowrap;
+}
+
+html .bt-workspace .maturity-calendar .mc-weekday,
+html.dark .bt-workspace .maturity-calendar .mc-weekday {
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--fv-ink-muted);
+  padding: 0.25rem 0;
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__day,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__day {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: auto !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 38px !important;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  color: var(--fv-ink);
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__legend,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__legend {
+  display: flex !important;
+  align-items: center;
+  gap: 0.9rem;
+  margin-top: 0.65rem;
+  font-size: 0.72rem;
+  color: var(--fv-ink-secondary);
+}
+
+html .bt-workspace .maturity-calendar .maturity-calendar__legend-item,
+html.dark .bt-workspace .maturity-calendar .maturity-calendar__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+/* Force explicit flex layout on bt-header toolbar & bt-kpi/insights grids in case Tailwind utility specificity loses */
+html .bt-workspace .bt-header,
+html.dark .bt-workspace .bt-header {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+html .bt-workspace .bt-toolbar,
+html.dark .bt-workspace .bt-toolbar {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}

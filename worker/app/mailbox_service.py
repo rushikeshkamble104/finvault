@@ -389,7 +389,7 @@ def _extract_from_mailcraft_index(
 
     off = 24
     total_len = len(raw)
-    step_count = 0
+    last_pct = -1
     try:
         while off + 21 <= total_len:
             rec_len = struct.unpack_from("<I", raw, off)[0]
@@ -398,9 +398,9 @@ def _extract_from_mailcraft_index(
                 break
             payload = raw[off + 5 : off + 5 + rec_len]
             off += 5 + rec_len + 16
-            step_count += 1
-            if step_count % 500 == 0:
-                pct = round((off / total_len) * 100, 1)
+            pct = min(100, int((off * 100) / total_len)) if total_len > 0 else 100
+            if pct != last_pct:
+                last_pct = pct
                 _set_progress(
                     f"Reading MailCraft index ({pct}% · {size_mb} MB)",
                     len(committed_msgs),
@@ -653,7 +653,7 @@ def _parse_mailcraft_index_records(path: Path) -> tuple[int, list[tuple[dict[str
 
     off = 24
     total_len = len(raw)
-    step_count = 0
+    last_pct = -1
     while off + 21 <= total_len:
         rec_len = struct.unpack_from("<I", raw, off)[0]
         kind = raw[off + 4]
@@ -661,9 +661,9 @@ def _parse_mailcraft_index_records(path: Path) -> tuple[int, list[tuple[dict[str
             break
         payload = raw[off + 5 : off + 5 + rec_len]
         off += 5 + rec_len + 16
-        step_count += 1
-        if step_count % 1000 == 0:
-            pct = round((off / total_len) * 100, 1)
+        pct = min(100, int((off * 100) / total_len)) if total_len > 0 else 100
+        if pct != last_pct:
+            last_pct = pct
             _set_progress(
                 f"Reading MailCraft index ({pct}% · {size_mb} MB)",
                 len(committed_msgs),
@@ -747,7 +747,7 @@ def open_mailbox_session(
     }
 
 
-def read_mailbox_batch(offset: int = 0, limit: int = 500) -> dict[str, Any]:
+def read_mailbox_batch(offset: int = 0, limit: int = 1) -> dict[str, Any]:
     items = _SESSION["items"]
     total = len(items)
     start = max(0, int(offset))
@@ -768,15 +768,20 @@ def read_mailbox_batch(offset: int = 0, limit: int = 500) -> dict[str, Any]:
             seen_msg_ids=seen_msg_ids,
         )
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(_work, range(start, end)))
+    if end - start == 1:
+        results = [_work(start)] if start < total else []
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_work, range(start, end)))
 
     matched = [r for r in results if r is not None]
+    progress_pct = min(100, int((end * 100) / total)) if total > 0 else 100
     return {
         "format": _SESSION["format"],
         "offset": start,
         "nextOffset": end,
         "totalMessages": total,
+        "progressPct": progress_pct,
         "scannedInBatch": end - start,
         "done": end >= total,
         "messages": matched,

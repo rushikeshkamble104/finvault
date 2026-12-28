@@ -21,7 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service
 public class LocalMailboxSyncService {
 
-    private static final int BATCH_SIZE = 500;
+    private static final int BATCH_SIZE = 1;
+    private static final java.util.regex.Pattern PCT_PATTERN = java.util.regex.Pattern.compile("(\\d{1,3})%");
 
     private final PythonWorkerClient workerClient;
     private final StatementIngestionService statementIngestion;
@@ -130,7 +131,7 @@ public class LocalMailboxSyncService {
         int txnsInserted = 0;
         AtomicBoolean cancelled = cancelledJobs.computeIfAbsent(jobId, k -> new AtomicBoolean(false));
 
-        // Poll worker progress only while the binary index is initially opening
+        // Poll worker progress frequently while the binary index is opening so 1%-step % updates live
         ScheduledFuture<?> pollerTask = progressPoller.scheduleAtFixedRate(() -> {
             if (cancelled.get()) {
                 return;
@@ -141,22 +142,24 @@ public class LocalMailboxSyncService {
                     String stage = asStr(p.get("stage"));
                     int pScanned = p.get("messagesScanned") instanceof Number n ? n.intValue() : 0;
                     String lastItem = asStr(p.get("lastItem"));
+                    int idxPct = extractPercent(stage);
                     jdbc.update(
                             """
                             UPDATE sync_jobs
-                            SET current_stage = ?, last_item = ?, messages_scanned = ?
+                            SET current_stage = ?, last_item = ?, messages_scanned = ?, progress_pct = ?
                             WHERE id = ? AND status = 'RUNNING'
                             """,
                             truncate(stage, 120),
                             truncate(lastItem, 240),
                             pScanned,
+                            idxPct,
                             jobId
                     );
                 }
             } catch (Exception ignored) {
                 // Worker temporarily busy
             }
-        }, 400, 1200, TimeUnit.MILLISECONDS);
+        }, 150, 300, TimeUnit.MILLISECONDS);
 
         boolean sessionOpened = false;
         try {
@@ -182,11 +185,28 @@ public class LocalMailboxSyncService {
                 List<Map<String, Object>> directMsgs = opened != null && opened.get("messages") instanceof List<?> l
                         ? (List<Map<String, Object>>) l
                         : List.of();
-                scanned = totalMessages;
-                int[] counts = ingestMessageBatch(jobId, directMsgs, focusScope, scanned, totalMessages, pdfsSaved, emailsParsed, txnsInserted, cancelled);
-                pdfsSaved = counts[0];
-                emailsParsed = counts[1];
-                txnsInserted = counts[2];
+                int directTotal = Math.max(totalMessages, directMsgs.size());
+                for (int idx = 0; idx < directMsgs.size(); idx++) {
+                    if (isCancelled(jobId, cancelled)) {
+                        return;
+                    }
+                    scanned = idx + 1;
+                    int[] counts = ingestMessageBatch(jobId, List.of(directMsgs.get(idx)), focusScope, scanned, directTotal, pdfsSaved, emailsParsed, txnsInserted, cancelled);
+                    pdfsSaved = counts[0];
+                    emailsParsed = counts[1];
+                    txnsInserted = counts[2];
+                    int pct = calcPct(scanned, directTotal);
+                    updateProgress(
+                            jobId,
+                            "Syncing " + scanned + "/" + directTotal + " (" + pct + "%)",
+                            asStr(directMsgs.get(idx).get("subject")),
+                            scanned, directTotal, pct,
+                            pdfsSaved, emailsParsed, txnsInserted
+                    );
+                }
+                if (scanned < directTotal) {
+                    scanned = directTotal;
+                }
             } else {
                 sessionOpened = true;
                 int effectiveTotal = Math.min(totalMessages, maxMessages);
@@ -194,12 +214,10 @@ public class LocalMailboxSyncService {
 
                 updateProgress(
                         jobId,
-                        "Streaming " + effectiveTotal + " MailCraft emails in batches of " + BATCH_SIZE + "...",
+                        "Syncing 0/" + effectiveTotal + " (0%)",
                         sourcePath,
-                        0,
-                        pdfsSaved,
-                        emailsParsed,
-                        txnsInserted
+                        0, effectiveTotal, 0,
+                        pdfsSaved, emailsParsed, txnsInserted
                 );
 
                 while (offset < effectiveTotal) {
@@ -218,6 +236,7 @@ public class LocalMailboxSyncService {
                             : List.of();
 
                     scanned = nextOffset;
+                    int pct = calcPct(scanned, effectiveTotal);
                     int[] counts = ingestMessageBatch(jobId, batchMsgs, focusScope, scanned, effectiveTotal, pdfsSaved, emailsParsed, txnsInserted, cancelled);
                     pdfsSaved = counts[0];
                     emailsParsed = counts[1];
@@ -225,12 +244,10 @@ public class LocalMailboxSyncService {
 
                     updateProgress(
                             jobId,
-                            "Scanning & importing (" + scanned + "/" + effectiveTotal + ")",
-                            batchMsgs.isEmpty() ? ("Checked batch up to " + scanned) : asStr(batchMsgs.get(batchMsgs.size() - 1).get("subject")),
-                            scanned,
-                            pdfsSaved,
-                            emailsParsed,
-                            txnsInserted
+                            "Syncing " + scanned + "/" + effectiveTotal + " (" + pct + "%)",
+                            batchMsgs.isEmpty() ? ("Scanned #" + scanned) : asStr(batchMsgs.get(batchMsgs.size() - 1).get("subject")),
+                            scanned, effectiveTotal, pct,
+                            pdfsSaved, emailsParsed, txnsInserted
                     );
 
                     if (done || nextOffset <= offset) {
@@ -241,15 +258,17 @@ public class LocalMailboxSyncService {
             }
 
             if (!isCancelled(jobId, cancelled)) {
+                int finalTotal = Math.max(scanned, 1);
                 jdbc.update(
                         """
                         UPDATE sync_jobs
-                        SET status = 'COMPLETED', current_stage = 'Completed',
-                            messages_scanned = ?, pdfs_saved = ?, emails_parsed = ?,
-                            txns_inserted = ?, finished_at = NOW()
+                        SET status = 'COMPLETED', current_stage = 'Completed (100%)',
+                            messages_scanned = ?, total_messages = ?, progress_pct = 100,
+                            pdfs_saved = ?, emails_parsed = ?, txns_inserted = ?, finished_at = NOW()
                         WHERE id = ? AND status = 'RUNNING'
                         """,
-                        scanned, pdfsSaved, emailsParsed, txnsInserted, jobId
+                        scanned, Math.max(scanned, finalTotal == 1 && scanned == 0 ? 0 : finalTotal),
+                        pdfsSaved, emailsParsed, txnsInserted, jobId
                 );
             }
         } catch (Exception ex) {
@@ -343,17 +362,18 @@ public class LocalMailboxSyncService {
                         );
                         pdfsSaved++;
                         txnsInserted += res.transactionsInserted();
+                        int pct = calcPct(scanned, totalTarget);
                         updateProgress(
                                 jobId,
-                                "Scanning & importing (" + scanned + "/" + totalTarget + ") · item " + itemNum + "/" + batchCount + " · " + fileName,
+                                "Syncing " + scanned + "/" + totalTarget + " (" + pct + "%) · " + fileName,
                                 subject,
-                                scanned,
+                                scanned, totalTarget, pct,
                                 pdfsSaved,
                                 emailsParsed,
                                 txnsInserted
                         );
                     } catch (Exception ignored) {
-                        // Skip corrupted single PDF without aborting 39k-email import
+                        // Skip corrupted single PDF without aborting sync
                     }
                 }
             } else {
@@ -364,11 +384,12 @@ public class LocalMailboxSyncService {
                 } catch (Exception ignored) {
                     // Skip malformed single alert
                 }
+                int pct = calcPct(scanned, totalTarget);
                 updateProgress(
                         jobId,
-                        "Scanning & importing (" + scanned + "/" + totalTarget + ")",
+                        "Syncing " + scanned + "/" + totalTarget + " (" + pct + "%)",
                         subject,
-                        scanned,
+                        scanned, totalTarget, pct,
                         pdfsSaved,
                         emailsParsed,
                         txnsInserted
@@ -395,20 +416,42 @@ public class LocalMailboxSyncService {
             String stage,
             String lastItem,
             int scanned,
+            int totalMessages,
+            int progressPct,
             int pdfsSaved,
             int emailsParsed,
             int txnsInserted
     ) {
         if (jobId == null) return;
+        int boundedPct = Math.max(0, Math.min(100, progressPct));
         jdbc.update(
                 """
                 UPDATE sync_jobs
-                SET current_stage = ?, last_item = ?, messages_scanned = ?,
-                    pdfs_saved = ?, emails_parsed = ?, txns_inserted = ?
+                SET current_stage = ?, last_item = ?, messages_scanned = ?, total_messages = ?,
+                    progress_pct = ?, pdfs_saved = ?, emails_parsed = ?, txns_inserted = ?
                 WHERE id = ? AND status = 'RUNNING'
                 """,
-                truncate(stage, 120), truncate(lastItem, 240), scanned, pdfsSaved, emailsParsed, txnsInserted, jobId
+                truncate(stage, 120), truncate(lastItem, 240), scanned, totalMessages, boundedPct,
+                pdfsSaved, emailsParsed, txnsInserted, jobId
         );
+    }
+
+    private int calcPct(int done, int total) {
+        if (total <= 0) return 0;
+        return Math.max(0, Math.min(100, (int) Math.floor((done * 100.0) / total)));
+    }
+
+    private int extractPercent(String stage) {
+        if (stage == null || stage.isBlank()) return 0;
+        java.util.regex.Matcher m = PCT_PATTERN.matcher(stage);
+        if (m.find()) {
+            try {
+                return Math.max(0, Math.min(100, Integer.parseInt(m.group(1))));
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+        return 0;
     }
 
     private String truncate(String s, int max) {

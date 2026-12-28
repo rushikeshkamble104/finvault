@@ -97,7 +97,7 @@ export function SyncPage({
     void refresh();
   }, []);
 
-  // Poll live sync jobs or MailCraft installer progress while active
+  // Poll live sync jobs (400ms) or MailCraft installer progress (1200ms) while active
   useEffect(() => {
     const jobRunning = jobs.some((j) => j.status === 'RUNNING');
     const installRunning = mcStatus?.installState.status === 'RUNNING' || installing;
@@ -105,26 +105,30 @@ export function SyncPage({
 
     const id = window.setInterval(async () => {
       try {
-        const [jobList, status, stats] = await Promise.all([
-          api.getGmailJobs(),
-          api.getMailCraftStatus(),
-          api.getStorageStats().catch(() => null),
-        ]);
-        setJobs(jobList);
-        setMcStatus(status);
-        if (stats) setStorageStats(stats);
-        if (installing && status.installState.status !== 'RUNNING') {
-          setInstalling(false);
-          if (status.installState.status === 'COMPLETED') {
-            notify('ok', status.installState.stage || 'MailCraft setup completed.');
-          } else if (status.installState.status === 'FAILED') {
-            notify('err', status.installState.error || 'MailCraft install failed.');
+        if (jobRunning) {
+          const jobList = await api.getGmailJobs();
+          setJobs(jobList);
+          if (!jobList.some((j) => j.status === 'RUNNING')) {
+            void refresh();
+          }
+        }
+        if (installRunning) {
+          const state = await api.getMailCraftInstallStatus();
+          setMcStatus((prev) => (prev ? { ...prev, installState: state } : prev));
+          if (installing && state.status !== 'RUNNING') {
+            setInstalling(false);
+            if (state.status === 'COMPLETED') {
+              notify('ok', state.stage || 'MailCraft setup completed.');
+              void refresh();
+            } else if (state.status === 'FAILED') {
+              notify('err', state.error || 'MailCraft install failed.');
+            }
           }
         }
       } catch {
         // Ignore transient poll errors
       }
-    }, 2000);
+    }, jobRunning ? 400 : 1200);
     return () => window.clearInterval(id);
   }, [jobs, mcStatus?.installState.status, installing]);
 
@@ -163,7 +167,7 @@ export function SyncPage({
     try {
       await api.syncMailCraft({
         afterDate: afterDate || undefined,
-        maxMessages: 5000,
+        maxMessages: 0,
         focusScope,
       });
       notify(
@@ -202,7 +206,7 @@ export function SyncPage({
 
   const handleImportMailbox = async (sourcePath: string) => {
     try {
-      await api.importLocalMailbox(sourcePath, afterDate || undefined, 5000, focusScope);
+      await api.importLocalMailbox(sourcePath, afterDate || undefined, 0, focusScope);
       notify('ok', `Started mailbox import from ${sourcePath}.`);
       void refresh();
     } catch (err) {
@@ -683,8 +687,45 @@ export function SyncPage({
       </details>
 
       {/* Recent Sync Jobs */}
-      <section className="fv-card p-5">
-        <h2 className="mb-3 text-[15px] font-semibold text-[var(--fv-ink)]">Recent Sync Jobs</h2>
+      <section className="fv-card space-y-4 p-5">
+        <h2 className="text-[15px] font-semibold text-[var(--fv-ink)]">Recent Sync Jobs</h2>
+        {(() => {
+          const activeJob = jobs.find((j) => j.status === 'RUNNING');
+          if (!activeJob) return null;
+          const total = activeJob.total_messages ?? 0;
+          const pct = activeJob.progress_pct ?? (total > 0 ? Math.min(100, Math.floor((activeJob.messages_scanned * 100) / total)) : 0);
+          return (
+            <div className="fv-subcard space-y-2 p-4" style={{ borderColor: 'var(--fv-accent)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                <span className="font-semibold text-[var(--fv-ink)]">
+                  {activeJob.current_stage ?? 'Syncing...'}
+                </span>
+                <div className="flex items-center gap-3 tabular-nums">
+                  <span className="text-[var(--fv-ink-secondary)]">
+                    {total > 0 ? `${activeJob.messages_scanned} / ${total}` : `${activeJob.messages_scanned} processed`}
+                  </span>
+                  <span className="font-semibold text-[var(--fv-accent)]">{pct}%</span>
+                  <button
+                    type="button"
+                    onClick={() => void api.stopSyncJob(activeJob.id).then(refresh)}
+                    className="fv-btn-secondary inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--fv-danger)]"
+                  >
+                    <Square className="h-3 w-3" /> Stop
+                  </button>
+                </div>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--fv-surface)' }}>
+                <div
+                  className="h-full rounded-full transition-[width] duration-150"
+                  style={{ width: `${Math.max(0, Math.min(100, pct))}%`, backgroundColor: 'var(--fv-accent)' }}
+                />
+              </div>
+              {activeJob.last_item && (
+                <p className="truncate text-[11px] text-[var(--fv-ink-muted)]">{activeJob.last_item}</p>
+              )}
+            </div>
+          );
+        })()}
         {jobs.length === 0 ? (
           <p className="text-[12px] text-[var(--fv-ink-muted)]">No sync runs yet. Click Sign in with MailCraft or Sync Mails to DB Now above.</p>
         ) : (
@@ -694,17 +735,36 @@ export function SyncPage({
                 <tr>
                   <th className="py-2 pr-3">Account / Source</th>
                   <th className="py-2 pr-3">Stage</th>
+                  <th className="py-2 pr-3">Progress</th>
                   <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">Scanned</th>
                   <th className="py-2 pr-3">Txns Saved</th>
                   <th className="py-2">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--fv-border)]">
-                {jobs.slice(0, 15).map((job) => (
+                {jobs.slice(0, 15).map((job) => {
+                  const total = job.total_messages ?? 0;
+                  const pct = job.status === 'COMPLETED'
+                    ? 100
+                    : (job.progress_pct ?? (total > 0 ? Math.min(100, Math.floor((job.messages_scanned * 100) / total)) : 0));
+                  return (
                   <tr key={job.id}>
                     <td className="py-2.5 pr-3 text-[var(--fv-ink)]">{job.email ?? job.sync_mode}</td>
                     <td className="py-2.5 pr-3 text-[var(--fv-ink-secondary)]">{job.current_stage ?? '—'}</td>
+                    <td className="py-2.5 pr-3">
+                      <div className="flex min-w-[130px] items-center gap-2 tabular-nums">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full" style={{ backgroundColor: 'var(--fv-elevated)' }}>
+                          <div
+                            className="h-full rounded-full transition-[width] duration-150"
+                            style={{ width: `${Math.max(0, Math.min(100, pct))}%`, backgroundColor: 'var(--fv-accent)' }}
+                          />
+                        </div>
+                        <span className="w-9 text-right text-[11px] font-medium text-[var(--fv-accent)]">{pct}%</span>
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] tabular-nums text-[var(--fv-ink-muted)]">
+                        {total > 0 ? `${job.messages_scanned}/${total}` : `${job.messages_scanned ?? 0}`}
+                      </div>
+                    </td>
                     <td className="py-2.5 pr-3">
                       <span
                         className="rounded px-2 py-0.5 text-[11px] font-medium"
@@ -722,7 +782,6 @@ export function SyncPage({
                         <div className="mt-1 max-w-xs text-[11px] text-[var(--fv-danger)]">{job.error_message}</div>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3 tabular-nums text-[var(--fv-ink-secondary)]">{job.messages_scanned ?? 0}</td>
                     <td className="py-2.5 pr-3 tabular-nums font-medium text-[var(--fv-accent)]">{job.txns_inserted ?? 0}</td>
                     <td className="py-2.5">
                       {job.status === 'RUNNING' && (
@@ -736,7 +795,8 @@ export function SyncPage({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

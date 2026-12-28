@@ -178,7 +178,7 @@ export function SyncVaultModal({
           }
         })
         .catch(() => {});
-    }, 1500);
+    }, 450);
     return () => {
       window.clearInterval(tickTimer);
       window.clearInterval(timer);

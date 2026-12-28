@@ -192,7 +192,7 @@ export function App() {
 
   useEffect(() => {
     if (!runningSync) return;
-    const timer = window.setInterval(refreshAll, 2000);
+    const timer = window.setInterval(refreshAll, 500);
     return () => window.clearInterval(timer);
   }, [runningSync?.id, refreshAll]);
 
@@ -208,7 +208,7 @@ export function App() {
           }
         })
         .catch(() => {});
-    }, 850);
+    }, 400);
     return () => window.clearInterval(timer);
   }, [isAnalyzing, refreshAll]);
 
@@ -272,57 +272,80 @@ export function App() {
             <span className="text-[12.5px] font-medium text-[var(--fv-ink-muted)]">FinVault</span>
             <span className="text-[var(--fv-border-strong)]">/</span>
             <span className="text-[13px] font-semibold text-[var(--fv-ink)]">{SECTION_TITLES[section]}</span>
-            {runningSync && (
-              <button
-                onClick={() => setSection('sync')}
-                style={{ backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' }}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-              >
-                <Loader2 className="h-3 w-3 animate-spin" />
-                Syncing · {runningSync.messages_scanned.toLocaleString('en-IN')}
-              </button>
-            )}
-            {isAnalyzing && (
-              <span
-                style={{ backgroundColor: 'var(--fv-accent-soft)', color: 'var(--fv-accent)' }}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-              >
-                <Loader2 className="h-3 w-3 animate-spin" />
-                Analyzing…
-              </span>
-            )}
+            {runningSync && (() => {
+              const total = runningSync.total_messages ?? 0;
+              const pct = runningSync.progress_pct ?? (total > 0 ? Math.min(100, Math.floor((runningSync.messages_scanned * 100) / total)) : 0);
+              return (
+                <button
+                  onClick={() => setSection('sync')}
+                  style={{ backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' }}
+                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Syncing · {total > 0 ? `${runningSync.messages_scanned}/${total} (${pct}%)` : `${runningSync.messages_scanned} (${pct}%)`}
+                </button>
+              );
+            })()}
+            {isAnalyzing && (() => {
+              const done = analysisStatus?.processed_files ?? 0;
+              const total = analysisStatus?.total_files ?? 0;
+              const pct = analysisStatus?.progress_pct ?? (total > 0 ? Math.min(100, Math.floor((done * 100) / total)) : 0);
+              return (
+                <span
+                  style={{ backgroundColor: 'var(--fv-accent-soft)', color: 'var(--fv-accent)' }}
+                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Unlocking · {total > 0 ? `${done}/${total} (${pct}%)` : `${pct}%`}
+                </span>
+              );
+            })()}
           </div>
 
           {/* Live Analysis Status & Logs Panel (only visible when running or triggered) */}
-          {(showLogs || isAnalyzing) && analysisStatus && analysisStatus.status !== 'IDLE' && (
-            <div className="fv-card p-4 text-xs">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-semibold text-[var(--fv-accent)]">
-                  {isAnalyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Terminal className="h-4 w-4" />}
-                  <span>
-                    Analysis ({analysisStatus.status}): {analysisStatus.current_step}
-                  </span>
+          {(showLogs || isAnalyzing) && analysisStatus && analysisStatus.status !== 'IDLE' && (() => {
+            const done = analysisStatus.processed_files ?? 0;
+            const total = analysisStatus.total_files ?? 0;
+            const pct = analysisStatus.status === 'COMPLETED'
+              ? 100
+              : (analysisStatus.progress_pct ?? (total > 0 ? Math.min(100, Math.floor((done * 100) / total)) : 0));
+            return (
+              <div className="fv-card space-y-2.5 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-[var(--fv-accent)]">
+                    {isAnalyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Terminal className="h-4 w-4" />}
+                    <span>
+                      Analysis ({analysisStatus.status}): {analysisStatus.current_step}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-[var(--fv-ink-muted)] tabular-nums">
+                    <span>Progress: <strong className="text-[var(--fv-accent)]">{pct}%</strong></span>
+                    <span>Processed: <strong className="text-[var(--fv-ink)]">{done}/{total}</strong></span>
+                    <span>Unlocked: <strong style={{ color: 'var(--fv-accent)' }}>{analysisStatus.newly_unlocked ?? 0}</strong></span>
+                    <span>Locked: <strong style={{ color: 'var(--fv-warn)' }}>{analysisStatus.still_locked ?? 0}</strong></span>
+                    <span>Txns: <strong style={{ color: 'var(--fv-gold)' }}>{analysisStatus.txns_inserted ?? 0}</strong></span>
+                    {!isAnalyzing && (
+                      <button onClick={() => setShowLogs(false)} className="hover:text-[var(--fv-ink)]">
+                        Hide
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-3 text-[11px] text-[var(--fv-ink-muted)]">
-                  <span>Processed: <strong className="text-[var(--fv-ink)]">{analysisStatus.processed_files ?? 0}/{analysisStatus.total_files ?? 0}</strong></span>
-                  <span>Unlocked: <strong style={{ color: 'var(--fv-accent)' }}>{analysisStatus.newly_unlocked ?? 0}</strong></span>
-                  <span>Locked: <strong style={{ color: 'var(--fv-warn)' }}>{analysisStatus.still_locked ?? 0}</strong></span>
-                  <span>Txns: <strong style={{ color: 'var(--fv-gold)' }}>{analysisStatus.txns_inserted ?? 0}</strong></span>
-                  {!isAnalyzing && (
-                    <button onClick={() => setShowLogs(false)} className="hover:text-[var(--fv-ink)]">
-                      Hide
-                    </button>
-                  )}
+                <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--fv-elevated)' }}>
+                  <div
+                    className="h-full rounded-full transition-[width] duration-150"
+                    style={{ width: `${Math.max(0, Math.min(100, pct))}%`, backgroundColor: 'var(--fv-accent)' }}
+                  />
                 </div>
+                <pre
+                  style={{ backgroundColor: 'var(--fv-elevated)', color: 'var(--fv-ink-secondary)' }}
+                  className="max-h-36 overflow-y-auto rounded-lg p-3 font-mono text-[11px] leading-relaxed"
+                >
+                  {analysisStatus.logs_text || 'Waiting for logs…'}
+                </pre>
               </div>
-              <pre
-                style={{ backgroundColor: 'var(--fv-elevated)', color: 'var(--fv-ink-secondary)' }}
-                className="max-h-36 overflow-y-auto rounded-lg p-3 font-mono text-[11px] leading-relaxed"
-              >
-                {analysisStatus.logs_text || 'Waiting for logs…'}
-              </pre>
-            </div>
-          )}
+            );
+          })()}
 
           {backendError && (
             <div
@@ -340,17 +363,21 @@ export function App() {
           {section === 'portfolio' && (
             <PortfolioPage
               summary={summary}
+              holdings={holdings}
               cards={cards}
               budgetSummary={budgetSummary}
               goldSummary={goldSummary}
               onNavigate={setSection}
+              onChanged={refreshAll}
             />
           )}
           {section === 'holdings' && <HoldingsPage holdings={holdings} onChanged={refreshAll} />}
           {section === 'budget' && <BudgetPage />}
           {section === 'gold' && (
             <GoldPage
-              defaultOwner={readiness?.unlocked ? readiness.fullName || readiness.firstName : undefined}
+              user={auth}
+              defaultOwner={readiness?.unlocked ? readiness.fullName || readiness.firstName : auth?.displayName}
+              onNavigate={setSection}
             />
           )}
           {section === 'trends' && <TrendsPage trends={trends} />}

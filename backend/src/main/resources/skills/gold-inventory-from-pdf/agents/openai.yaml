@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gold Inventory from PDF"
+  short_description: "Turn gold receipt PDFs into import-ready Excel"
+  default_prompt: "Use $gold-inventory-from-pdf to extract this gold receipt PDF into the tracker workbook."
