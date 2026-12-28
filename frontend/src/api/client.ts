@@ -192,6 +192,29 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ question }),
     }),
+  getPortfolioInsights: () =>
+    request<{
+      status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+      progressPct: number;
+      currentStep: string;
+      provider?: string | null;
+      ollamaAvailable: boolean;
+      detectedModel?: string | null;
+      isStale: boolean;
+      summaryText?: string | null;
+      suggestions: Array<{ title: string; detail: string; priority: 'high' | 'medium' | 'low'; source?: string }>;
+      anomalies: Array<{ code: string; severity: 'high' | 'medium' | 'low'; title: string; detail: string; targetSection?: string }>;
+      proposedFixes: Array<{ id: string; kind: string; title: string; detail: string; merchant?: string; category?: string }>;
+      errorMessage?: string | null;
+      analyzedAt?: string | null;
+    }>('/api/agent/portfolio-insights'),
+  runPortfolioInsights: () =>
+    request<Record<string, unknown>>('/api/agent/portfolio-insights/run', { method: 'POST' }),
+  applyPortfolioFix: (fix: { id: string; kind: string; merchant?: string; category?: string }) =>
+    request<{ applied: boolean; transactionsUpdated?: number; category?: string }>('/api/agent/portfolio-insights/apply-fix', {
+      method: 'POST',
+      body: JSON.stringify(fix),
+    }),
   getTransactions: (params?: {
     search?: string;
     txnType?: string;

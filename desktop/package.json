@@ -9,9 +9,9 @@
   "scripts": {
     "prepare:frontend": "node scripts/sync-renderer.js",
     "start": "electron .",
-    "dist:mac": "npm run prepare:frontend && electron-builder --mac --config electron-builder.yml",
-    "dist:mac:dir": "npm run prepare:frontend && electron-builder --mac dir --config electron-builder.yml",
-    "dist:win": "npm run prepare:frontend && electron-builder --win --config electron-builder.yml"
+    "dist:mac": "npm run prepare:frontend && electron-builder --mac --config electron-builder.yml --publish never",
+    "dist:mac:dir": "npm run prepare:frontend && electron-builder --mac dir --config electron-builder.yml --publish never",
+    "dist:win": "npm run prepare:frontend && electron-builder --win --config electron-builder.yml --publish never"
   },
   "devDependencies": {
     "electron": "^35.0.0",

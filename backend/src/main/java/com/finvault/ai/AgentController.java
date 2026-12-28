@@ -4,6 +4,7 @@ import com.finvault.security.AuthController;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -13,15 +14,42 @@ import java.util.Map;
 public class AgentController {
 
     private final FinanceAgentService agentService;
+    private final PortfolioBackgroundAiService backgroundAi;
 
-    public AgentController(FinanceAgentService agentService) {
+    public AgentController(FinanceAgentService agentService, PortfolioBackgroundAiService backgroundAi) {
         this.agentService = agentService;
+        this.backgroundAi = backgroundAi;
     }
 
     @PostMapping("/ask")
     public Map<String, Object> ask(@Valid @RequestBody AskRequest req, HttpServletRequest httpReq) {
         Long userId = AuthController.extractUserId(httpReq).orElse(null);
         return agentService.ask(userId, req.question());
+    }
+
+    @GetMapping("/portfolio-insights")
+    public Map<String, Object> portfolioInsights(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq)
+                .orElseThrow(() -> new SecurityException("Authentication required."));
+        return backgroundAi.getInsights(userId);
+    }
+
+    @PostMapping("/portfolio-insights/run")
+    public ResponseEntity<Map<String, Object>> runPortfolioInsights(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq)
+                .orElseThrow(() -> new SecurityException("Authentication required."));
+        return ResponseEntity.accepted().body(backgroundAi.triggerAsync(userId));
+    }
+
+    @PostMapping("/portfolio-insights/apply-fix")
+    public ResponseEntity<?> applyPortfolioFix(@RequestBody Map<String, Object> body, HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq)
+                .orElseThrow(() -> new SecurityException("Authentication required."));
+        try {
+            return ResponseEntity.ok(backgroundAi.applyFix(userId, body));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
     }
 
     public record AskRequest(@NotBlank String question) {
