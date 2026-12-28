@@ -1,0 +1,20 @@
+{
+  "name": "finvault-desktop",
+  "productName": "FinVault",
+  "version": "0.2.0",
+  "description": "100% local-first personal finance & encrypted vault desktop app for macOS and Windows",
+  "main": "main.js",
+  "author": "FinVault Contributors",
+  "license": "MIT",
+  "scripts": {
+    "prepare:frontend": "node scripts/sync-renderer.js",
+    "start": "electron .",
+    "dist:mac": "npm run prepare:frontend && electron-builder --mac --config electron-builder.yml",
+    "dist:mac:dir": "npm run prepare:frontend && electron-builder --mac dir --config electron-builder.yml",
+    "dist:win": "npm run prepare:frontend && electron-builder --win --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  }
+}

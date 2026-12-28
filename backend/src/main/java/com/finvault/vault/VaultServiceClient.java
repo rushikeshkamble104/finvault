@@ -19,8 +19,17 @@ public class VaultServiceClient {
     @Autowired
     public VaultServiceClient(RestClient.Builder builder, AppProperties properties) {
         String url = properties != null ? properties.vaultServiceUrl() : null;
+        String token = properties != null && properties.vaultToken() != null ? properties.vaultToken().trim() : "";
         this.enabled = url != null && !url.isBlank();
-        this.restClient = this.enabled ? builder.baseUrl(url).build() : null;
+        if (this.enabled) {
+            RestClient.Builder configured = builder.baseUrl(url);
+            if (!token.isEmpty()) {
+                configured.defaultHeader("X-FinVault-Token", token);
+            }
+            this.restClient = configured.build();
+        } else {
+            this.restClient = null;
+        }
     }
 
     public boolean isAvailable() {
@@ -178,6 +187,13 @@ public class VaultServiceClient {
                 .body(body)
                 .retrieve()
                 .toBodilessEntity();
+    }
+
+    public Map<String, Object> exportEncryptedBundle() {
+        return restClient.get()
+                .uri("/api/vault/export")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
     }
 
     public Map<String, Object> migrateFromLegacy(Map<String, Object> payload) {

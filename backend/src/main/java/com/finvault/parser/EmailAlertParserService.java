@@ -117,6 +117,17 @@ public class EmailAlertParserService {
             String bodyText,
             LocalDate emailDate
     ) {
+        return ingestAlertEmail(null, accountId, gmailMsgId, subject, bodyText, emailDate);
+    }
+
+    public boolean ingestAlertEmail(
+            Long userId,
+            Long accountId,
+            String gmailMsgId,
+            String subject,
+            String bodyText,
+            LocalDate emailDate
+    ) {
         Optional<ParsedAlert> parsedOpt = parseAlertText(subject, bodyText, emailDate);
         if (parsedOpt.isEmpty()) {
             return false;
@@ -132,6 +143,7 @@ public class EmailAlertParserService {
             rawJson = "{}";
         }
         return txnIngestion.insertIfAbsent(
+                userId,
                 null,
                 accountId,
                 gmailMsgId,

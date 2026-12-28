@@ -2,6 +2,7 @@ package com.finvault.gmail;
 
 import com.finvault.parser.EmailAlertParserService;
 import com.finvault.parser.StatementIngestionService;
+import com.finvault.security.AuthService;
 import com.finvault.worker.PythonWorkerClient;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -26,6 +27,7 @@ public class LocalMailboxSyncService {
     private final StatementIngestionService statementIngestion;
     private final EmailAlertParserService emailAlertParser;
     private final FinanceEmailSupport emailSupport;
+    private final AuthService authService;
     private final JdbcTemplate jdbc;
     private final ExecutorService importExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService progressPoller = Executors.newSingleThreadScheduledExecutor();
@@ -36,12 +38,14 @@ public class LocalMailboxSyncService {
             StatementIngestionService statementIngestion,
             EmailAlertParserService emailAlertParser,
             FinanceEmailSupport emailSupport,
+            AuthService authService,
             JdbcTemplate jdbc
     ) {
         this.workerClient = workerClient;
         this.statementIngestion = statementIngestion;
         this.emailAlertParser = emailAlertParser;
         this.emailSupport = emailSupport;
+        this.authService = authService;
         this.jdbc = jdbc;
     }
 
@@ -312,8 +316,12 @@ public class LocalMailboxSyncService {
                     : List.of();
 
             String category = attachments.isEmpty() ? "TXN_ALERT" : "STATEMENT_EMAIL";
+            String retentionMode = authService.getRetentionMode(null);
+            boolean minimalMode = "MINIMAL".equals(retentionMode);
             try {
-                emailSupport.archiveFinanceEmail(null, msgId, sender, subject, bodyText, receivedAt, bankName, category);
+                if (!minimalMode) {
+                    emailSupport.archiveFinanceEmail(null, null, msgId, sender, subject, bodyText, receivedAt, bankName, category);
+                }
                 emailsParsed++;
             } catch (Exception ignored) {
                 continue;
@@ -374,8 +382,12 @@ public class LocalMailboxSyncService {
         if (flag.get()) {
             return true;
         }
-        String status = jdbc.queryForObject("SELECT status FROM sync_jobs WHERE id = ?", String.class, jobId);
-        return status != null && !"RUNNING".equals(status);
+        try {
+            String status = jdbc.queryForObject("SELECT status FROM sync_jobs WHERE id = ?", String.class, jobId);
+            return status != null && !"RUNNING".equals(status);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void updateProgress(

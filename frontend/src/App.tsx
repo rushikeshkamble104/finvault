@@ -121,7 +121,16 @@ export function App() {
   useEffect(() => {
     checkAuth();
     setUnauthorizedHandler(() => {
-      setAuth((prev) => ({ hasAccount: prev?.hasAccount ?? true, authenticated: false, hasPin: prev?.hasPin }));
+      setAuth((prev) => ({
+        hasAccount: prev?.hasAccount ?? true,
+        authenticated: false,
+        username: prev?.username,
+        email: prev?.email,
+        displayName: prev?.displayName,
+        hasPin: prev?.hasPin,
+        clientMode: prev?.clientMode,
+        preferredMailSource: prev?.preferredMailSource,
+      }));
     });
     return () => setUnauthorizedHandler(null);
   }, [checkAuth]);
@@ -132,7 +141,16 @@ export function App() {
     } catch {
       // Ignore if session already expired
     }
-    setAuth((prev) => ({ hasAccount: true, authenticated: false, hasPin: prev?.hasPin }));
+    setAuth((prev) => ({
+      hasAccount: true,
+      authenticated: false,
+      username: prev?.username,
+      email: prev?.email,
+      displayName: prev?.displayName,
+      hasPin: prev?.hasPin,
+      clientMode: prev?.clientMode,
+      preferredMailSource: prev?.preferredMailSource,
+    }));
     setHealth(null);
     setReadiness(null);
     setSummary(null);
@@ -361,7 +379,7 @@ export function App() {
               dark={dark}
               hasPin={Boolean(auth?.hasPin)}
               onToggleTheme={() => setDark((d) => !d)}
-              onPinUpdated={(hasPin) => setAuth((prev) => (prev ? { ...prev, hasPin } : prev))}
+              onPinUpdated={(hasPin: boolean) => setAuth((prev) => (prev ? { ...prev, hasPin } : prev))}
               onLockdown={handleLockSession}
             />
           )}

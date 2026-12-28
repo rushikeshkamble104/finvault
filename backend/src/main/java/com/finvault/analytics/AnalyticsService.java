@@ -27,7 +27,23 @@ public class AnalyticsService {
     }
 
     public Map<String, Object> getPortfolioSummary() {
-        List<Map<String, Object>> allocation = jdbc.queryForList(
+        return getPortfolioSummary(null);
+    }
+
+    public Map<String, Object> getPortfolioSummary(Long userId) {
+        List<Map<String, Object>> allocation = userId != null
+                ? jdbc.queryForList(
+                """
+                SELECT asset_type,
+                       COUNT(*) AS count,
+                       COALESCE(SUM(current_value), 0) AS current_value,
+                       COALESCE(SUM(invested_value), 0) AS invested_value
+                FROM holdings
+                WHERE user_id = ?
+                GROUP BY asset_type
+                ORDER BY current_value DESC
+                """, userId)
+                : jdbc.queryForList(
                 """
                 SELECT asset_type,
                        COUNT(*) AS count,
@@ -46,7 +62,30 @@ public class AnalyticsService {
             totalInvested = totalInvested.add((BigDecimal) row.get("invested_value"));
         }
 
-        Map<String, Object> cashflow = jdbc.queryForMap(
+        Map<String, Object> cashflow = userId != null
+                ? jdbc.queryForMap(
+                """
+                WITH target AS (
+                    SELECT COALESCE(
+                        CASE WHEN EXISTS (SELECT 1 FROM transactions WHERE user_id = ? AND txn_date >= date_trunc('month', CURRENT_DATE))
+                             THEN date_trunc('month', CURRENT_DATE)
+                             ELSE date_trunc('month', MAX(txn_date))
+                        END,
+                        date_trunc('month', CURRENT_DATE)
+                    ) AS month_start
+                    FROM transactions WHERE user_id = ?
+                )
+                SELECT
+                    TO_CHAR(t.month_start, 'YYYY-MM') AS cashflow_month,
+                    (t.month_start = date_trunc('month', CURRENT_DATE)) AS is_current_month,
+                    COALESCE(SUM(CASE WHEN tx.txn_type = 'CREDIT' AND date_trunc('month', tx.txn_date) = t.month_start THEN tx.amount ELSE 0 END), 0) AS monthly_income,
+                    COALESCE(SUM(CASE WHEN tx.txn_type = 'DEBIT' AND date_trunc('month', tx.txn_date) = t.month_start THEN tx.amount ELSE 0 END), 0) AS monthly_spend,
+                    COUNT(tx.id) AS total_transactions
+                FROM target t
+                LEFT JOIN transactions tx ON tx.user_id = ?
+                GROUP BY t.month_start
+                """, userId, userId, userId)
+                : jdbc.queryForMap(
                 """
                 WITH target AS (
                     SELECT COALESCE(
@@ -76,7 +115,19 @@ public class AnalyticsService {
         String fyStartYm = fyStartYear + "_04";
         String fyEndYm = (fyStartYear + 1) + "_03";
 
-        Map<String, Object> fyUtil = jdbc.queryForMap(
+        Map<String, Object> fyUtil = userId != null
+                ? jdbc.queryForMap(
+                """
+                SELECT
+                    COUNT(*) AS fy_cycles,
+                    COALESCE(SUM(statement_due), 0) AS fy_total_due,
+                    COALESCE(SUM(credit_limit), 0) AS fy_total_limit,
+                    COALESCE(MAX(utilization_pct), 0) AS fy_peak_pct
+                FROM credit_card_cycles
+                WHERE user_id = ? AND period_ym >= ? AND period_ym <= ?
+                """,
+                userId, fyStartYm, fyEndYm)
+                : jdbc.queryForMap(
                 """
                 SELECT
                     COUNT(*) AS fy_cycles,
@@ -96,7 +147,21 @@ public class AnalyticsService {
                 ? fyTotalDue.multiply(BigDecimal.valueOf(100)).divide(fyTotalLimit, 2, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
-        Map<String, Object> ccUtilizationRaw = jdbc.queryForMap(
+        Map<String, Object> ccUtilizationRaw = userId != null
+                ? jdbc.queryForMap(
+                """
+                SELECT
+                    COALESCE(SUM(credit_limit), 0) AS total_limit,
+                    COALESCE(SUM(statement_due), 0) AS total_due,
+                    MAX(period_ym) AS latest_period
+                FROM (
+                    SELECT DISTINCT ON (bank_name, card_name) credit_limit, statement_due, period_ym
+                    FROM credit_card_cycles
+                    WHERE user_id = ?
+                    ORDER BY bank_name, card_name, period_ym DESC
+                ) latest_cycles
+                """, userId)
+                : jdbc.queryForMap(
                 """
                 SELECT
                     COALESCE(SUM(credit_limit), 0) AS total_limit,
@@ -164,8 +229,23 @@ public class AnalyticsService {
             String year,
             String month
     ) {
+        return getTrendsOverview(null, bank, accountType, card, year, month);
+    }
+
+    public Map<String, Object> getTrendsOverview(
+            Long userId,
+            String bank,
+            String accountType,
+            String card,
+            String year,
+            String month
+    ) {
         StringBuilder baseFilterSql = new StringBuilder(" WHERE 1=1 ");
         List<Object> baseParams = new ArrayList<>();
+        if (userId != null) {
+            baseFilterSql.append(" AND t.user_id = ? ");
+            baseParams.add(userId);
+        }
         appendAccountFilters(baseFilterSql, baseParams, bank, accountType, card);
 
         StringBuilder yearFilterSql = new StringBuilder(baseFilterSql);
@@ -203,6 +283,10 @@ public class AnalyticsService {
         // Per-bank / per-card monthly breakdown (for side-by-side comparison on MoM graph)
         StringBuilder sourceSeriesSql = new StringBuilder(" WHERE 1=1 ");
         List<Object> sourceSeriesParams = new ArrayList<>();
+        if (userId != null) {
+            sourceSeriesSql.append(" AND t.user_id = ? ");
+            sourceSeriesParams.add(userId);
+        }
         appendAccountFilters(sourceSeriesSql, sourceSeriesParams, bank, accountType, card);
         appendDateFilters(sourceSeriesSql, sourceSeriesParams, year, null);
 
@@ -234,9 +318,9 @@ public class AnalyticsService {
                 fullParams.toArray()
         );
 
-        List<Map<String, Object>> ccHistory = queryCcHistory(bank, accountType, card, year, month);
-        List<Map<String, Object>> cardsAndAccounts = buildCardsAndAccountsSummary(year);
-        Map<String, Object> filterOptions = buildFilterOptions();
+        List<Map<String, Object>> ccHistory = queryCcHistory(userId, bank, accountType, card, year, month);
+        List<Map<String, Object>> cardsAndAccounts = buildCardsAndAccountsSummary(userId, year);
+        Map<String, Object> filterOptions = buildFilterOptions(userId);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("monthly", monthlySeries);
@@ -304,6 +388,7 @@ public class AnalyticsService {
     }
 
     private List<Map<String, Object>> queryCcHistory(
+            Long userId,
             String bank,
             String accountType,
             String card,
@@ -318,6 +403,10 @@ public class AnalyticsService {
                         + "FROM credit_card_cycles WHERE 1=1 "
         );
         List<Object> params = new ArrayList<>();
+        if (userId != null) {
+            sql.append(" AND user_id = ?");
+            params.add(userId);
+        }
         if (bank != null && !bank.isBlank()) {
             sql.append(" AND LOWER(bank_name) = ?");
             params.add(bank.trim().toLowerCase());
@@ -351,9 +440,13 @@ public class AnalyticsService {
         return jdbc.queryForList(sql.toString(), params.toArray());
     }
 
-    private List<Map<String, Object>> buildCardsAndAccountsSummary(String year) {
+    private List<Map<String, Object>> buildCardsAndAccountsSummary(Long userId, String year) {
         StringBuilder txnWhere = new StringBuilder(" WHERE 1=1 ");
         List<Object> txnParams = new ArrayList<>();
+        if (userId != null) {
+            txnWhere.append(" AND t.user_id = ? ");
+            txnParams.add(userId);
+        }
         appendDateFilters(txnWhere, txnParams, year, null);
 
         List<Map<String, Object>> txnAgg = jdbc.queryForList(
@@ -382,7 +475,16 @@ public class AnalyticsService {
             merged.put(key, entry);
         }
 
-        List<Map<String, Object>> ccLatest = jdbc.queryForList(
+        List<Map<String, Object>> ccLatest = userId != null
+                ? jdbc.queryForList(
+                """
+                SELECT DISTINCT ON (bank_name, card_name)
+                       bank_name, card_name, period_ym, credit_limit, statement_due, utilization_pct
+                FROM credit_card_cycles
+                WHERE user_id = ?
+                ORDER BY bank_name, card_name, period_ym DESC
+                """, userId)
+                : jdbc.queryForList(
                 """
                 SELECT DISTINCT ON (bank_name, card_name)
                        bank_name, card_name, period_ym, credit_limit, statement_due, utilization_pct
@@ -422,8 +524,19 @@ public class AnalyticsService {
         return result;
     }
 
-    private Map<String, Object> buildFilterOptions() {
-        List<String> banks = jdbc.queryForList(
+    private Map<String, Object> buildFilterOptions(Long userId) {
+        List<String> banks = userId != null
+                ? jdbc.queryForList(
+                """
+                SELECT DISTINCT bank_name FROM (
+                    SELECT bank_name FROM documents WHERE user_id = ? AND bank_name IS NOT NULL AND bank_name <> ''
+                    UNION
+                    SELECT bank_name FROM credit_card_cycles WHERE user_id = ? AND bank_name IS NOT NULL AND bank_name <> ''
+                ) b
+                ORDER BY bank_name ASC
+                """,
+                String.class, userId, userId)
+                : jdbc.queryForList(
                 """
                 SELECT DISTINCT bank_name FROM (
                     SELECT bank_name FROM documents WHERE bank_name IS NOT NULL AND bank_name <> ''
@@ -435,7 +548,7 @@ public class AnalyticsService {
                 String.class
         );
 
-        List<Map<String, Object>> cards = buildCardsAndAccountsSummary(null).stream()
+        List<Map<String, Object>> cards = buildCardsAndAccountsSummary(userId, null).stream()
                 .map(m -> {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("bank_name", m.get("bank_name"));
@@ -446,7 +559,18 @@ public class AnalyticsService {
                 })
                 .toList();
 
-        List<String> ymList = jdbc.queryForList(
+        List<String> ymList = userId != null
+                ? jdbc.queryForList(
+                """
+                SELECT DISTINCT ym FROM (
+                    SELECT TO_CHAR(txn_date, 'YYYY_MM') AS ym FROM transactions WHERE user_id = ?
+                    UNION
+                    SELECT period_ym AS ym FROM credit_card_cycles WHERE user_id = ?
+                ) y
+                ORDER BY ym DESC
+                """,
+                String.class, userId, userId)
+                : jdbc.queryForList(
                 """
                 SELECT DISTINCT ym FROM (
                     SELECT TO_CHAR(txn_date, 'YYYY_MM') AS ym FROM transactions

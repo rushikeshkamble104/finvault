@@ -7,12 +7,13 @@ from pathlib import Path
 import struct
 import tempfile
 
-from app.mailbox_service import MAILCRAFT_INDEX_PREFIX, extract_local_mailbox
+from app.mailbox_service import MAILCRAFT_INDEX_PREFIX, _read_blob, extract_local_mailbox
 
 
 def test_extracts_mailcraft_json_and_ignores_promo() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        mc_file = Path(tmp) / "export.mailcraft"
+        root = Path(tmp)
+        mc_file = root / "export.mailcraft"
         pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
         payload = {
             "messages": {
@@ -47,7 +48,7 @@ def test_extracts_mailcraft_json_and_ignores_promo() -> None:
         }
         mc_file.write_text(json.dumps(payload), encoding="utf-8")
 
-        res = extract_local_mailbox(mc_file)
+        res = extract_local_mailbox(mc_file, allowed_roots=[root])
         assert res["format"] == "mailcraft_json"
         assert res["totalScanned"] == 2
         assert res["matchedFinance"] == 1
@@ -96,7 +97,7 @@ def test_extracts_mailcraft_binary_index_with_external_blobs() -> None:
         blob = MAILCRAFT_INDEX_PREFIX + struct.pack("<II", 5, 0) + frame(2, put_payload) + frame(4, commit_payload)
         idx_file.write_bytes(blob)
 
-        res = extract_local_mailbox(idx_file)
+        res = extract_local_mailbox(idx_file, allowed_roots=[root])
         assert res["format"] == "mailcraft_index_v5"
         assert res["matchedFinance"] == 1
         msg = res["messages"][0]
@@ -119,7 +120,7 @@ def test_extracts_mbox_and_eml_archives() -> None:
         mb.flush()
         mb.close()
 
-        res = extract_local_mailbox(mbox_path)
+        res = extract_local_mailbox(mbox_path, allowed_roots=[tmp_dir])
         assert res["format"] == "mbox"
         assert res["matchedFinance"] == 1
         assert "559.30" in res["messages"][0]["bodyText"]
@@ -127,13 +128,33 @@ def test_extracts_mbox_and_eml_archives() -> None:
         eml_dir = tmp_dir / "emls"
         eml_dir.mkdir()
         (eml_dir / "alert.eml").write_bytes(msg.as_bytes())
-        eml_res = extract_local_mailbox(eml_dir)
+        eml_res = extract_local_mailbox(eml_dir, allowed_roots=[tmp_dir])
         assert eml_res["format"] == "eml"
         assert eml_res["matchedFinance"] == 1
+
+
+def test_rejects_path_traversal_and_bad_blobs() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        allowed = Path(tmp) / "allowed"
+        allowed.mkdir()
+        secret = Path(tmp) / "secret.mbox"
+        secret.write_text("sensitive", encoding="utf-8")
+
+        try:
+            extract_local_mailbox(secret, allowed_roots=[allowed])
+            assert False, "Expected PermissionError for path outside allowed roots"
+        except PermissionError:
+            pass
+
+        blobs_dir = allowed / "blobs"
+        blobs_dir.mkdir()
+        assert _read_blob(blobs_dir, "../../etc/passwd") is None
+        assert _read_blob(blobs_dir, "short") is None
 
 
 if __name__ == "__main__":
     test_extracts_mailcraft_json_and_ignores_promo()
     test_extracts_mailcraft_binary_index_with_external_blobs()
     test_extracts_mbox_and_eml_archives()
+    test_rejects_path_traversal_and_bad_blobs()
     print("Worker mailbox extraction tests PASSED")

@@ -619,3 +619,73 @@ export interface SyncJobRow {
   started_at: string;
   finished_at?: string | null;
 }
+
+export type RetentionMode = 'MINIMAL' | 'BALANCED' | 'FULL_ARCHIVE';
+
+export interface ImapProvider {
+  provider: string;
+  host: string;
+  port: number;
+  note: string;
+}
+
+export interface ImapAccountRow {
+  id: number;
+  email: string;
+  imap_host: string;
+  imap_port: number;
+  folder: string;
+  auth_method?: 'APP_PASSWORD' | 'XOAUTH2_GOOGLE' | 'XOAUTH2_MICROSOFT';
+  has_saved_password: boolean;
+  last_uid: number;
+  last_synced_at?: string | null;
+  sync_status: string;
+  retention_mode: RetentionMode;
+}
+
+export interface MailCraftInstallState {
+  status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  stage: string;
+  assetName: string;
+  version: string;
+  installedPath: string;
+  error?: string | null;
+}
+
+export interface MailCraftStatus {
+  osKey: 'macos' | 'windows' | 'linux';
+  osLabel: string;
+  arch: string;
+  canLaunchGui: boolean;
+  isHeadless: boolean;
+  installed: boolean;
+  appPath?: string | null;
+  cliInstalled: boolean;
+  cliPath?: string | null;
+  version?: string | null;
+  latestVersion: string;
+  releaseTag: string;
+  recommendedAsset: string;
+  downloadUrl: string;
+  cliAsset?: string | null;
+  cliDownloadUrl?: string | null;
+  missingPackages: string[];
+  systemInstallCommand?: string | null;
+  mailboxFound: boolean;
+  mailboxPath?: string | null;
+  mailboxName?: string | null;
+  mailboxNote?: string | null;
+  installState: MailCraftInstallState;
+}
+
+export interface StorageStats {
+  retentionMode: RetentionMode;
+  total_docs: number;
+  parsed_docs: number;
+  locked_docs: number;
+  raw_json_bytes: number;
+  archived_emails: number;
+  email_body_bytes: number;
+  total_transactions: number;
+  total_holdings: number;
+}

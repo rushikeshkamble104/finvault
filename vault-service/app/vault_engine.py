@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 KDF_ALGO = "PBKDF2WithHmacSHA256"
-KDF_ITERATIONS = 310_000
+KDF_ITERATIONS = 600_000
+MIN_KDF_ITERATIONS = 100_000
+MAX_KDF_ITERATIONS = 2_000_000
 KEY_BYTES = 32
 GCM_IV_BYTES = 12
 VERIFIER_PLAINTEXT = "FINVAULT_VERIFIED_V1"
@@ -37,8 +40,11 @@ class VaultConflictError(RuntimeError):
     pass
 
 
-class VaultRateLimitError(RuntimeError):
+class VaultAuthError(RuntimeError):
     pass
+
+
+VaultRateLimitError = VaultAuthError
 
 
 MAX_UNLOCK_ATTEMPTS = 5
@@ -48,14 +54,31 @@ UNLOCK_COOLDOWN_SECONDS = 300
 class VaultEngine:
     """Thread-safe standalone AES-256-GCM + PBKDF2-HMAC-SHA256 local vault."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(self, db_path: Path | None = None, idle_timeout_seconds: int | None = None) -> None:
         self.db_path = (db_path or default_db_path()).expanduser()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.db_path.parent, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+        except OSError:
+            pass
         self._lock = threading.RLock()
-        self._active_key: bytes | None = None
+        self._active_key: bytearray | None = None
+        self._last_activity_monotonic: float = 0.0
+        env_timeout = os.environ.get("FINVAULT_VAULT_IDLE_TIMEOUT_SECONDS", "").strip()
+        if idle_timeout_seconds is not None:
+            self._idle_timeout_seconds = max(0, int(idle_timeout_seconds))
+        elif env_timeout.isdigit():
+            self._idle_timeout_seconds = max(0, int(env_timeout))
+        else:
+            self._idle_timeout_seconds = 900
         self._failed_unlocks: int = 0
         self._unlock_locked_until: float = 0.0
         self._init_schema()
+        try:
+            if self.db_path.exists():
+                os.chmod(self.db_path, stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
 
     @contextmanager
     def _connect(self):
@@ -138,10 +161,21 @@ class VaultEngine:
         return pt.decode("utf-8")
 
     def _require_key(self) -> bytes:
+        if self._active_key is not None and self._idle_timeout_seconds > 0:
+            if time.monotonic() - self._last_activity_monotonic >= self._idle_timeout_seconds:
+                self._zero_active_key()
         key = self._active_key
         if key is None:
             raise VaultLockedError("Vault is locked. Unlock with your master passphrase first.")
-        return key
+        self._last_activity_monotonic = time.monotonic()
+        return bytes(key)
+
+    def _zero_active_key(self) -> None:
+        if self._active_key is not None:
+            for i in range(len(self._active_key)):
+                self._active_key[i] = 0
+            self._active_key = None
+        self._last_activity_monotonic = 0.0
 
     def is_initialized(self) -> bool:
         with self._lock, self._connect() as conn:
@@ -149,7 +183,11 @@ class VaultEngine:
             return bool(row and row["c"] > 0)
 
     def is_unlocked(self) -> bool:
-        return self._active_key is not None
+        with self._lock:
+            if self._active_key is not None and self._idle_timeout_seconds > 0:
+                if time.monotonic() - self._last_activity_monotonic >= self._idle_timeout_seconds:
+                    self._zero_active_key()
+            return self._active_key is not None
 
     def status(self) -> dict[str, Any]:
         return {
@@ -181,7 +219,8 @@ class VaultEngine:
                         verifier_iv,
                     ),
                 )
-            self._active_key = key
+            self._active_key = bytearray(key)
+            self._last_activity_monotonic = time.monotonic()
             return {"initialized": True, "unlocked": True}
 
     def unlock(self, passphrase: str) -> bool:
@@ -196,6 +235,8 @@ class VaultEngine:
             if cfg is None:
                 raise ValueError("Vault is not initialized yet.")
             iterations = int(cfg["kdf_iterations"])
+            if iterations < MIN_KDF_ITERATIONS or iterations > MAX_KDF_ITERATIONS:
+                raise ValueError("Stored KDF iteration count is outside allowed bounds.")
             salt = base64.b64decode(cfg["salt_b64"])
             candidate = self._derive_key(passphrase, salt, iterations)
             try:
@@ -205,7 +246,8 @@ class VaultEngine:
                     return False
                 self._failed_unlocks = 0
                 self._unlock_locked_until = 0.0
-                self._active_key = candidate
+                self._active_key = bytearray(candidate)
+                self._last_activity_monotonic = time.monotonic()
                 return True
             except Exception:
                 self._record_unlock_failure()
@@ -214,13 +256,35 @@ class VaultEngine:
     def _record_unlock_failure(self) -> None:
         self._failed_unlocks += 1
         if self._failed_unlocks >= MAX_UNLOCK_ATTEMPTS:
-            self._failed_unlocks = 0
-            self._unlock_locked_until = time.monotonic() + UNLOCK_COOLDOWN_SECONDS
-            raise VaultRateLimitError(f"Too many failed Vault attempts. Locked for {UNLOCK_COOLDOWN_SECONDS // 60} minutes.")
+            exp = min(6, self._failed_unlocks - MAX_UNLOCK_ATTEMPTS)
+            delay = min(UNLOCK_COOLDOWN_SECONDS, 5 * (2 ** exp))
+            self._unlock_locked_until = time.monotonic() + delay
+
+    def export_encrypted_bundle(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            cfg = conn.execute(
+                "SELECT kdf_algorithm, kdf_iterations, salt_b64, verifier_cipher_b64, verifier_iv_b64 "
+                "FROM vault_config WHERE id = 1"
+            ).fetchone()
+            if cfg is None:
+                raise ValueError("Vault is not initialized yet.")
+            rows = conn.execute(
+                "SELECT label, bank_name, product_name, encrypted_payload, iv_b64 "
+                "FROM vault_secrets ORDER BY label"
+            ).fetchall()
+            return {
+                "format": "fvault-v1",
+                "kdf_algorithm": cfg["kdf_algorithm"],
+                "kdf_iterations": cfg["kdf_iterations"],
+                "salt_b64": cfg["salt_b64"],
+                "verifier_cipher_b64": cfg["verifier_cipher_b64"],
+                "verifier_iv_b64": cfg["verifier_iv_b64"],
+                "secrets": [dict(r) for r in rows],
+            }
 
     def lock(self) -> dict[str, Any]:
         with self._lock:
-            self._active_key = None
+            self._zero_active_key()
         return {"unlocked": False}
 
     def encrypt(self, plaintext: str) -> dict[str, str]:
@@ -246,6 +310,12 @@ class VaultEngine:
         with self._lock:
             if self.is_initialized():
                 return {"migrated": False, "reason": "Already initialized"}
+            if kdf_algorithm and kdf_algorithm != KDF_ALGO:
+                raise ValueError(f"Unsupported KDF algorithm: {kdf_algorithm}")
+            if not (MIN_KDF_ITERATIONS <= int(kdf_iterations) <= MAX_KDF_ITERATIONS):
+                raise ValueError("Legacy KDF iterations outside allowed security bounds.")
+            if len(base64.b64decode(salt_b64)) < 16 or len(base64.b64decode(verifier_iv_b64)) != GCM_IV_BYTES:
+                raise ValueError("Invalid legacy vault salt or IV length.")
             with self._connect() as conn:
                 conn.execute(
                     """

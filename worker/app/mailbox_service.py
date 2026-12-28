@@ -10,6 +10,7 @@ import hashlib
 import html
 import json
 import mailbox
+import os
 from datetime import date, datetime, timezone
 from pathlib import Path
 import re
@@ -71,6 +72,8 @@ FINANCE_RE = re.compile(
 )
 
 MAILCRAFT_INDEX_PREFIX = b"MailCraft index\n"
+_BLOB_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 STYLE_SCRIPT_RE = re.compile(r"(?is)<(head|style|script)\b[^>]*>.*?</\1>")
 WS_RE = re.compile(r"\s+")
@@ -287,12 +290,57 @@ def _normalize_mailcraft_message(
     }
 
 
+def allowed_mailbox_roots() -> list[Path]:
+    home = Path.home()
+    roots = [
+        home / "Downloads",
+        home / "Documents",
+        home / "Desktop",
+        home / "AppData" / "Roaming" / "MailCraft",
+        home / "AppData" / "Local" / "MailCraft",
+        home / "Library" / "Application Support" / "MailCraft",
+        home / ".local" / "share" / "mailcraft",
+        home / ".local" / "share" / "MailCraft",
+        home / ".config" / "mailcraft",
+        home / "finance-vault",
+    ]
+    extra = os.environ.get("FINVAULT_MAILBOX_ROOTS", "").strip()
+    if extra:
+        for item in extra.split(os.pathsep):
+            if item.strip():
+                roots.append(Path(item.strip()).expanduser())
+    return roots
+
+
+def assert_allowed_mailbox_path(target: Path, allowed_roots: list[Path] | None = None) -> Path:
+    resolved = target.expanduser().resolve()
+    if os.environ.get("FINVAULT_ALLOW_CUSTOM_MAILBOX_PATHS", "").strip() == "1":
+        return resolved
+    roots = allowed_mailbox_roots() if allowed_roots is None else allowed_roots
+    for root in roots:
+        try:
+            root_resolved = root.expanduser().resolve()
+            if resolved == root_resolved or resolved.is_relative_to(root_resolved):
+                return resolved
+        except OSError:
+            continue
+    raise PermissionError(
+        "Mailbox path is outside allowlisted folders (Downloads, Documents, Desktop, finance-vault, or MailCraft)."
+    )
+
+
 def _read_blob(blobs_dir: Path, sha_hex: Any) -> bytes | None:
-    if not isinstance(sha_hex, str) or len(sha_hex) < 4:
+    if not isinstance(sha_hex, str) or not _BLOB_SHA_RE.match(sha_hex.strip()):
         return None
-    candidate = blobs_dir / sha_hex[:2] / sha_hex
+    clean_sha = sha_hex.strip()
+    root_resolved = blobs_dir.resolve()
+    candidate = (root_resolved / clean_sha[:2] / clean_sha).resolve()
+    if not candidate.is_relative_to(root_resolved):
+        return None
     if candidate.is_file():
         try:
+            if candidate.stat().st_size > MAX_ATTACHMENT_BYTES:
+                return None
             return candidate.read_bytes()
         except OSError:
             return None
@@ -654,6 +702,7 @@ def open_mailbox_session(
     known_pdf_hashes: list[str] | None = None,
     known_msg_ids: list[str] | None = None,
 ) -> dict[str, Any]:
+    source_path = assert_allowed_mailbox_path(source_path)
     if not source_path.exists():
         raise FileNotFoundError(f"Mailbox path not found: {source_path}")
     close_mailbox_session()
@@ -738,7 +787,9 @@ def extract_local_mailbox(
     source_path: Path,
     after_date: str | None = None,
     max_messages: int = 2000,
+    allowed_roots: list[Path] | None = None,
 ) -> dict[str, Any]:
+    source_path = assert_allowed_mailbox_path(source_path, allowed_roots=allowed_roots)
     if not source_path.exists():
         raise FileNotFoundError(f"Mailbox path not found: {source_path}")
 
@@ -772,6 +823,8 @@ def discover_local_mailboxes() -> list[dict[str, Any]]:
         home / "AppData" / "Local" / "MailCraft",
         home / "Library" / "Application Support" / "MailCraft",
         home / ".local" / "share" / "mailcraft",
+        home / ".local" / "share" / "MailCraft",
+        home / ".config" / "mailcraft",
         home / "finance-vault",
     ]
     mb_dir = home / "finance-vault" / "mailboxes"

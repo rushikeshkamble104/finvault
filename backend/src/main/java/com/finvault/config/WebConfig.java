@@ -27,7 +27,7 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addMapping("/api/**")
                 .allowedOrigins(origins)
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
-                .allowedHeaders("*")
+                .allowedHeaders("Content-Type", "Authorization", "X-FinVault-Token", "X-Session-Token", "X-Client-Type", "X-Requested-With", "X-Gemini-Api-Key")
                 .allowCredentials(true);
     }
 

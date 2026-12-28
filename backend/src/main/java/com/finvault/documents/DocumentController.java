@@ -1,9 +1,11 @@
 package com.finvault.documents;
 
+import com.finvault.security.AuthController;
 import com.finvault.gmail.GmailSyncService;
 import com.finvault.parser.StatementIngestionService;
 import com.finvault.vault.LockedRequirementService;
 import com.finvault.vault.VaultCryptoService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -39,11 +41,25 @@ public class DocumentController {
     }
 
     @GetMapping
-    public List<Map<String, Object>> listDocuments() {
+    public List<Map<String, Object>> listDocuments(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId != null) {
+            return jdbc.queryForList(
+                    """
+                    SELECT id, bank_name, product_name, period_ym, file_path_locked, file_path_unlocked,
+                           sha256_hash, status, retention_state, source_subject, password_hint, created_at
+                    FROM documents
+                    WHERE user_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT 300
+                    """,
+                    userId
+            );
+        }
         return jdbc.queryForList(
                 """
                 SELECT id, bank_name, product_name, period_ym, file_path_locked, file_path_unlocked,
-                       sha256_hash, status, source_subject, password_hint, created_at
+                       sha256_hash, status, retention_state, source_subject, password_hint, created_at
                 FROM documents
                 ORDER BY created_at DESC
                 LIMIT 300
@@ -52,8 +68,22 @@ public class DocumentController {
     }
 
     @GetMapping("/locked")
-    public List<Map<String, Object>> listLockedDocuments() {
-        List<Map<String, Object>> rows = jdbc.queryForList(
+    public List<Map<String, Object>> listLockedDocuments(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        List<Map<String, Object>> rows = userId != null
+                ? jdbc.queryForList(
+                """
+                SELECT d.id, d.bank_name, d.product_name, d.period_ym, d.file_path_locked,
+                       COALESCE(d.source_subject, fe.subject) AS source_subject,
+                       COALESCE(d.password_hint, fe.body_text) AS stored_hint,
+                       fe.sender AS email_sender,
+                       d.created_at
+                FROM documents d
+                LEFT JOIN finance_emails fe ON fe.gmail_message_id = d.gmail_message_id
+                WHERE d.status = 'NEEDS_PASSWORD' AND d.user_id = ?
+                ORDER BY d.bank_name ASC, d.period_ym DESC, d.id DESC
+                """, userId)
+                : jdbc.queryForList(
                 """
                 SELECT d.id, d.bank_name, d.product_name, d.period_ym, d.file_path_locked,
                        COALESCE(d.source_subject, fe.subject) AS source_subject,
@@ -93,20 +123,27 @@ public class DocumentController {
 
             Object matchesObj = req.get("vaultMatches");
             if (matchesObj instanceof Map<?, ?> m) {
-                if (m.get("cardNumber") != null && !m.get("cardNumber").toString().isBlank()) {
-                    copy.put("vaultCardNumber", m.get("cardNumber").toString());
-                }
                 if (m.get("cardLast4") != null && copy.get("last4") == null) {
                     copy.put("last4", m.get("cardLast4").toString());
                 }
                 if (m.get("cardName") != null && !m.get("cardName").toString().isBlank()) {
                     copy.put("cardOrAccountName", m.get("cardName").toString());
                 }
+                if (m.get("cardNumber") != null && !m.get("cardNumber").toString().isBlank()) {
+                    String digits = m.get("cardNumber").toString().replaceAll("[^0-9]", "");
+                    if (digits.length() >= 4) {
+                        copy.put("vaultCardMasked", "•••• •••• •••• " + digits.substring(digits.length() - 4));
+                    }
+                    copy.put("hasVaultCardNumber", true);
+                }
                 if (m.get("customerId") != null && !m.get("customerId").toString().isBlank()) {
-                    copy.put("vaultCustomerId", m.get("customerId").toString());
+                    copy.put("hasVaultCustomerId", true);
                 }
                 if (m.get("customPassword") != null && !m.get("customPassword").toString().isBlank()) {
-                    copy.put("vaultCustomPassword", m.get("customPassword").toString());
+                    copy.put("hasVaultCustomPassword", true);
+                }
+                if (m.get("_id") != null) {
+                    copy.put("vaultSecretId", m.get("_id"));
                 }
             }
             return copy;
@@ -117,14 +154,25 @@ public class DocumentController {
     public ResponseEntity<?> refreshLockedHints() {
         try {
             return ResponseEntity.ok(gmailSyncService.backfillLockedDocumentHints());
-        } catch (Exception ex) {
+        } catch (IllegalStateException ex) {
             return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+        } catch (Exception ex) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", "Unable to fetch email hints from Gmail"));
         }
     }
 
     @GetMapping("/summary")
-    public Map<String, Object> summary() {
-        List<Map<String, Object>> breakdown = jdbc.queryForList(
+    public Map<String, Object> summary(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        List<Map<String, Object>> breakdown = userId != null
+                ? jdbc.queryForList(
+                """
+                SELECT bank_name, product_name, status, COUNT(*) AS count
+                FROM documents WHERE user_id = ?
+                GROUP BY bank_name, product_name, status
+                ORDER BY count DESC
+                """, userId)
+                : jdbc.queryForList(
                 """
                 SELECT bank_name, product_name, status, COUNT(*) AS count
                 FROM documents
@@ -132,7 +180,16 @@ public class DocumentController {
                 ORDER BY count DESC
                 """
         );
-        Map<String, Object> totals = jdbc.queryForMap(
+        Map<String, Object> totals = userId != null
+                ? jdbc.queryForMap(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    COUNT(*) FILTER (WHERE status = 'PARSED') AS parsed,
+                    COUNT(*) FILTER (WHERE status = 'NEEDS_PASSWORD') AS needs_password
+                FROM documents WHERE user_id = ?
+                """, userId)
+                : jdbc.queryForMap(
                 """
                 SELECT
                     COUNT(*) AS total,
@@ -188,19 +245,35 @@ public class DocumentController {
             @RequestParam("file") MultipartFile file,
             @RequestParam(defaultValue = "GenericBank") String bankName,
             @RequestParam(defaultValue = "CreditCard") String productName,
-            @RequestParam(defaultValue = "2026_12") String periodYm
+            @RequestParam(defaultValue = "2026_12") String periodYm,
+            HttpServletRequest httpReq
     ) throws IOException {
         if (file.isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "PDF file is empty"));
         }
+        byte[] bytes = file.getBytes();
+        boolean isPdfMagic = bytes.length >= 5
+                && bytes[0] == '%' && bytes[1] == 'P' && bytes[2] == 'D' && bytes[3] == 'F' && bytes[4] == '-';
+        if (!isPdfMagic) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Uploaded file is not a valid PDF document"));
+        }
+        String originalName = file.getOriginalFilename();
+        if (originalName != null && !originalName.isBlank() && !originalName.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Only .pdf files are supported"));
+        }
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
         StatementIngestionService.IngestionResult result = ingestionService.ingestPdfBytes(
+                userId,
                 null,
                 null,
                 bankName,
                 productName,
                 periodYm,
-                file.getOriginalFilename(),
-                file.getBytes()
+                originalName,
+                bytes,
+                null,
+                null,
+                null
         );
         return ResponseEntity.ok(result);
     }

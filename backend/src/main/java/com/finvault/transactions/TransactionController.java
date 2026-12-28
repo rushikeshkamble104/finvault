@@ -1,5 +1,7 @@
 package com.finvault.transactions;
 
+import com.finvault.security.AuthController;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -46,8 +48,10 @@ public class TransactionController {
             @RequestParam(required = false) String dateFrom,
             @RequestParam(required = false) String dateTo,
             @RequestParam(required = false) String search,
-            @RequestParam(defaultValue = "0") int limit
+            @RequestParam(defaultValue = "0") int limit,
+            HttpServletRequest req
     ) {
+        Long userId = AuthController.extractUserId(req).orElse(null);
         String sourceLabelExpr =
                 """
                 COALESCE(
@@ -78,6 +82,10 @@ public class TransactionController {
                 """
         );
         List<Object> params = new ArrayList<>();
+        if (userId != null) {
+            sql.append(" AND (t.user_id = ? OR t.user_id IS NULL)");
+            params.add(userId);
+        }
         if (category != null && !category.isBlank()) {
             sql.append(" AND t.category = ?");
             params.add(category);
@@ -152,8 +160,10 @@ public class TransactionController {
     }
 
     @PostMapping
-    public ResponseEntity<Map<String, Object>> createManual(@Valid @RequestBody ManualTransactionRequest req) {
+    public ResponseEntity<Map<String, Object>> createManual(@Valid @RequestBody ManualTransactionRequest req, HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
         boolean inserted = ingestionService.insertIfAbsent(
+                userId,
                 null,
                 null,
                 null,

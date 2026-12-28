@@ -254,7 +254,40 @@ public class VaultController {
         if (vaultCrypto.usingRemoteService()) {
             return ResponseEntity.ok(remoteClient.mergeSecret(req.label(), req.bankName(), req.productName(), req.patch()));
         }
-        return ResponseEntity.badRequest().body(Map.of("error", "Vault service is unavailable."));
+        try {
+            Map<String, Object> existing = new LinkedHashMap<>();
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT encrypted_payload, iv_b64 FROM vault_secrets WHERE label = ?",
+                    req.label()
+            );
+            if (!rows.isEmpty()) {
+                String json = vaultCrypto.decrypt((String) rows.get(0).get("encrypted_payload"), (String) rows.get(0).get("iv_b64"));
+                existing.putAll(objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {}));
+            }
+            if (req.patch() != null) {
+                req.patch().forEach((k, v) -> {
+                    if (v != null && !v.toString().isBlank()) existing.put(k, v);
+                });
+            }
+            String mergedJson = objectMapper.writeValueAsString(existing);
+            VaultCryptoService.EncryptedPayload enc = vaultCrypto.encrypt(mergedJson);
+            jdbc.update(
+                    """
+                    INSERT INTO vault_secrets (label, bank_name, product_name, encrypted_payload, iv_b64)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (label) DO UPDATE SET
+                        bank_name = EXCLUDED.bank_name,
+                        product_name = EXCLUDED.product_name,
+                        encrypted_payload = EXCLUDED.encrypted_payload,
+                        iv_b64 = EXCLUDED.iv_b64,
+                        updated_at = NOW()
+                    """,
+                    req.label(), req.bankName(), req.productName(), enc.cipherB64(), enc.ivB64()
+            );
+            return ResponseEntity.ok(Map.of("saved", true, "label", req.label()));
+        } catch (Exception e) {
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("error", "Unable to merge vault secret"));
+        }
     }
 
     @PostMapping("/scan-from-mail")

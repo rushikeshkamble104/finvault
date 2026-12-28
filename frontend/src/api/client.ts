@@ -45,17 +45,51 @@ export interface EncryptedBackupRow {
   sha256Prefix: string;
 }
 
+interface DesktopBridge {
+  apiBaseUrl?: string;
+  apiToken?: string;
+  platform?: string;
+  pickMailboxPath?: () => Promise<string | null>;
+  saveVaultBundle?: (jsonContent: string) => Promise<{ saved: boolean; path?: string }>;
+  onLockRequested?: (callback: () => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    finvaultDesktop?: DesktopBridge;
+  }
+}
+
+function resolveUrl(url: string): string {
+  const base = window.finvaultDesktop?.apiBaseUrl?.replace(/\/$/, '') ?? '';
+  if (base && url.startsWith('/')) {
+    return `${base}${url}`;
+  }
+  return url;
+}
+
 let unauthorizedHandler: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: (() => void) | null) {
   unauthorizedHandler = fn;
 }
 
 function secureHeaders(extra?: HeadersInit): HeadersInit {
-  return { 'X-Requested-With': 'FinVault', ...(extra ?? {}) };
+  const base: Record<string, string> = {
+    'X-Requested-With': 'FinVault',
+    'X-Client-Type': window.finvaultDesktop ? 'DESKTOP' : 'WEB',
+  };
+  const desktopToken = window.finvaultDesktop?.apiToken?.trim();
+  if (desktopToken) {
+    base['X-FinVault-Token'] = desktopToken;
+  }
+  if (extra && !Array.isArray(extra) && !(extra instanceof Headers)) {
+    Object.assign(base, extra);
+  }
+  return base;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(resolveUrl(url), {
     credentials: 'include',
     headers: secureHeaders({ 'Content-Type': 'application/json', ...(init?.headers ?? {}) }),
     ...init,
@@ -65,7 +99,15 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
+    let message = text || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string; detail?: string };
+      if (parsed?.error) message = parsed.error;
+      else if (parsed?.detail) message = parsed.detail;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(message);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -83,6 +125,8 @@ export const api = {
     pin?: string;
     preferredMailSource: 'MAILCRAFT' | 'GMAIL_OAUTH';
     clientMode: 'PORTAL' | 'APP';
+    wrappedKey?: string;
+    kdfParams?: string;
   }) =>
     request<AuthStatus>('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   loginPassword: (email: string, password: string, clientMode: 'PORTAL' | 'APP') =>
@@ -188,7 +232,23 @@ export const api = {
     request<{ jobId: number; stopped: boolean; status: string }>(`/api/gmail/jobs/${jobId}/stop`, {
       method: 'POST',
     }),
-  getGmailOAuthStatus: () => request<{ configured: boolean }>('/api/gmail/oauth/status'),
+  getGmailOAuthStatus: () =>
+    request<{
+      configured: boolean;
+      redirectUri?: string;
+      source?: string;
+      canSaveCredentials?: boolean;
+    }>('/api/gmail/oauth/status'),
+  configureGmailOAuth: (payload: { clientId: string; clientSecret: string; redirectUri?: string }) =>
+    request<{
+      configured: boolean;
+      redirectUri?: string;
+      source?: string;
+      canSaveCredentials?: boolean;
+    }>('/api/gmail/oauth/configure', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getGmailOAuthUrl: (emailHint?: string) =>
     request<{ url: string }>(`/api/gmail/oauth/url${emailHint ? `?emailHint=${encodeURIComponent(emailHint)}` : ''}`),
   triggerGmailSync: (accountId: number, yearsBack: number, includeEmailBodies: boolean, focusScope = 'ALL') =>
@@ -258,7 +318,7 @@ export const api = {
     formData.append('bankName', bankName);
     formData.append('productName', productName);
     formData.append('periodYm', periodYm);
-    const res = await fetch('/api/documents/import', { method: 'POST', credentials: 'include', headers: secureHeaders(), body: formData });
+    const res = await fetch(resolveUrl('/api/documents/import'), { method: 'POST', credentials: 'include', headers: secureHeaders(), body: formData });
     if (!res.ok) throw new Error(await res.text());
     return res.json() as Promise<{ documentId: number; status: string; transactionsInserted: number; holdingsInserted: number }>;
   },
@@ -321,6 +381,37 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteVaultSecret: (id: number) => request<void>(`/api/vault/secrets/${id}`, { method: 'DELETE' }),
+  exportEncryptedVault: () => request<Record<string, unknown>>('/api/companion/export-vault'),
+
+  // OS-aware MailCraft backend bridge & DB-Only Storage Retention
+  getMailCraftStatus: () => request<import('../types/finance').MailCraftStatus>('/api/mailcraft/status'),
+  installMailCraft: (target: 'app' | 'cli' = 'app') =>
+    request<import('../types/finance').MailCraftInstallState>('/api/mailcraft/install', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    }),
+  getMailCraftInstallStatus: () =>
+    request<import('../types/finance').MailCraftInstallState>('/api/mailcraft/install/status'),
+  openMailCraft: () =>
+    request<{ launched: boolean; osLabel: string; appPath: string; version?: string | null }>('/api/mailcraft/open', {
+      method: 'POST',
+    }),
+  syncMailCraft: (payload?: { afterDate?: string; maxMessages?: number; focusScope?: string }) =>
+    request<Record<string, unknown>>('/api/mailcraft/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  getStorageStats: () => request<import('../types/finance').StorageStats>('/api/storage/stats'),
+  updateRetentionMode: (retentionMode: import('../types/finance').RetentionMode) =>
+    request<{ retentionMode: import('../types/finance').RetentionMode }>('/api/storage/retention', {
+      method: 'PUT',
+      body: JSON.stringify({ retentionMode }),
+    }),
+  runStorageCleanup: (retentionMode?: import('../types/finance').RetentionMode) =>
+    request<{ retentionMode: string; deletedPdfFiles: number; prunedRawJsonRows: number; prunedArchivedEmails: number }>(
+      '/api/storage/cleanup',
+      { method: 'POST', body: JSON.stringify(retentionMode ? { retentionMode } : {}) }
+    ),
 
   // Personal Budget Tracker
   getBudgetSummary: (month?: string) =>

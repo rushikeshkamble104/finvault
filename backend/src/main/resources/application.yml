@@ -1,6 +1,10 @@
 server:
   address: ${FINVAULT_SERVER_ADDRESS:127.0.0.1}
   port: ${FINVAULT_SERVER_PORT:8085}
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-binding-errors: never
 
 spring:
   application:
@@ -28,7 +32,16 @@ spring:
 finvault:
   storage-root: ${FINVAULT_STORAGE_ROOT:${user.home}/finance-vault}
   worker-url: ${FINVAULT_WORKER_URL:http://127.0.0.1:8001}
+  worker-token: ${FINVAULT_WORKER_TOKEN:}
   vault-service-url: ${FINVAULT_VAULT_SERVICE_URL:http://127.0.0.1:8002}
+  vault-token: ${FINVAULT_VAULT_TOKEN:}
+  api-token: ${FINVAULT_API_TOKEN:}
+  allowed-origins: ${FINVAULT_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:8085,http://127.0.0.1:8085}
+  vault-idle-timeout-seconds: ${FINVAULT_VAULT_IDLE_TIMEOUT_SECONDS:900}
+  auth-required: ${FINVAULT_AUTH_REQUIRED:true}
+  allow-signup: ${FINVAULT_ALLOW_SIGNUP:true}
+  retention-mode: ${FINVAULT_RETENTION_MODE:MINIMAL}
+  server-key: ${FINVAULT_SERVER_KEY:}
   ollama-url: ${FINVAULT_OLLAMA_URL:http://127.0.0.1:11434}
   ollama-model: ${FINVAULT_OLLAMA_MODEL:qwen2.5-coder:3b}
   ollama-keep-alive: ${FINVAULT_OLLAMA_KEEP_ALIVE:2m}

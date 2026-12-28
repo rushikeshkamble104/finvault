@@ -1,0 +1,16 @@
+# Automatic HTTPS reverse proxy via Caddy (Let's Encrypt / ZeroSSL)
+# Set FINVAULT_DOMAIN in .env (e.g. finvault.yourdomain.com)
+
+{$FINVAULT_DOMAIN:localhost} {
+    encode gzip zstd
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+
+    reverse_proxy web:80
+}
