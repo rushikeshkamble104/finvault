@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { api, AuthStatus, setUnauthorizedHandler } from './api/client';
 import { AuthGate } from './components/AuthGate';
+import { AppUpdateBanner } from './components/AppUpdateCard';
 import { Sidebar } from './components/Sidebar';
 import { AgentPage } from './pages/AgentPage';
 import { BudgetPage } from './pages/BudgetPage';
@@ -42,10 +43,33 @@ const SECTION_TITLES: Record<NavSection, string> = {
   settings: 'Settings',
 };
 
+const VALID_SECTIONS = new Set<NavSection>([
+  'portfolio',
+  'holdings',
+  'budget',
+  'gold',
+  'trends',
+  'vault',
+  'sync',
+  'agent',
+  'reports',
+  'settings',
+]);
+
+function readInitialSection(): NavSection {
+  try {
+    const saved = window.localStorage.getItem('finvault_last_section') as NavSection | null;
+    if (saved && VALID_SECTIONS.has(saved)) return saved;
+  } catch {
+    // ignore
+  }
+  return 'portfolio';
+}
+
 export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [section, setSection] = useState<NavSection>('portfolio');
+  const [section, setSection] = useState<NavSection>(readInitialSection);
   const [dark, setDark] = useState(() => {
     const saved = window.localStorage.getItem('finvault_theme');
     return saved ? saved === 'dark' : true;
@@ -76,7 +100,30 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     window.localStorage.setItem('finvault_theme', dark ? 'dark' : 'light');
+    window.finvaultDesktop?.saveAppState?.({ theme: dark ? 'dark' : 'light' });
   }, [dark]);
+
+  // Resume last section from Desktop app-state.json when available
+  useEffect(() => {
+    window.finvaultDesktop?.getAppState?.().then((st) => {
+      if (st?.lastSection && VALID_SECTIONS.has(st.lastSection as NavSection)) {
+        setSection(st.lastSection as NavSection);
+      }
+      if (st?.theme === 'light' || st?.theme === 'dark') {
+        setDark(st.theme === 'dark');
+      }
+    }).catch(() => {});
+  }, []);
+
+  // Persist active section so killing & restarting picks up where the user left off
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('finvault_last_section', section);
+    } catch {
+      // ignore
+    }
+    window.finvaultDesktop?.saveAppState?.({ lastSection: section });
+  }, [section]);
 
   useEffect(() => {
     if (skipNextScrollTopRef.current) {
@@ -119,6 +166,10 @@ export function App() {
   const checkAuth = useCallback(async () => {
     try {
       const st = await api.getAuthStatus();
+      const hint = st.email || st.username || '';
+      if (hint) {
+        window.localStorage.setItem('finvault_last_identifier', hint);
+      }
       setAuth(st);
       setBackendError(null);
     } catch {
@@ -167,7 +218,6 @@ export function App() {
     setHoldings([]);
     setCards([]);
     setTrends(null);
-    setSection('portfolio');
   }, []);
 
   const handleAccountDeleted = useCallback(async () => {
@@ -348,6 +398,7 @@ export function App() {
           </div>
 
           {/* Live Analysis Status & Logs Panel (only visible when running or triggered) */}
+          <AppUpdateBanner />
           {(showLogs || isAnalyzing) && analysisStatus && analysisStatus.status !== 'IDLE' && (() => {
             const done = analysisStatus.processed_files ?? 0;
             const total = analysisStatus.total_files ?? 0;

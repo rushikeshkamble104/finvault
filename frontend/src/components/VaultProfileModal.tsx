@@ -542,7 +542,7 @@ export function VaultProfileModal({
                 Vault
               </h2>
               <p className="text-xs text-slate-500">
-                AES-256-GCM local vault · Unlocks your bank &amp; credit card PDFs
+                Protected local vault · Unlocks your bank &amp; credit card PDFs
               </p>
             </div>
           </div>
@@ -618,7 +618,7 @@ export function VaultProfileModal({
             </div>
             <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {vaultInitialized
-                ? 'Your encrypted identity, card numbers, and Gmail tokens are stored safely with AES-256-GCM. Enter your passphrase to unlock them in memory for this session.'
+                ? 'Your identity, cards, and account details are safely encrypted. Enter your passphrase to unlock for this session.'
                 : 'Choose a master passphrase to encrypt your personal details locally. Nothing ever leaves your device.'}
             </p>
             <form onSubmit={handlePassphraseSubmit} className="space-y-3">

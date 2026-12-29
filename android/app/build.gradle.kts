@@ -11,8 +11,8 @@ android {
         applicationId = "com.finvault.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = 2
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -65,4 +65,33 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+// Rename assembled APK artifacts to finvault.apk (instead of app-debug.apk)
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    doLast {
+        val apkDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
+        val src = apkDir.resolve("app-debug.apk")
+        val dst = apkDir.resolve("finvault.apk")
+        if (src.exists()) {
+            src.copyTo(dst, overwrite = true)
+            src.delete()
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        val apkDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+        val candidates = listOf("app-release.apk", "app-release-unsigned.apk")
+        for (name in candidates) {
+            val src = apkDir.resolve(name)
+            if (src.exists()) {
+                val dst = apkDir.resolve("finvault.apk")
+                src.copyTo(dst, overwrite = true)
+                src.delete()
+                break
+            }
+        }
+    }
 }

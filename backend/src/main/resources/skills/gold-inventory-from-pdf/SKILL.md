@@ -1,11 +1,11 @@
 ---
 name: gold-inventory-from-pdf
-description: Extract complete BUY and SELL gold receipt, bullion, digital gold, and tax invoice details from PDFs into a zero-tolerance, reconciled import workbook for RK DIY Tools Gold Inventory.
+description: Extract complete BUY and SELL gold receipt, bullion, digital gold, and tax invoice details from PDFs or receipt images (JPG, PNG, WEBP, HEIC) into a zero-tolerance, reconciled import workbook for FinVault and RK DIY Tools Gold Inventory.
 ---
 
-# Gold Inventory from PDF (BUY + SELL Zero-Tolerance Extraction)
+# Gold Inventory from PDF & Images (BUY + SELL Zero-Tolerance Extraction)
 
-Use this skill when the user provides gold purchase receipts, tax invoices, digital gold statements (CRED, SafeGold, MMTC-PAMP, Augmont, Paytm), or sell/redemption/buyback statements in PDF format and wants a tightly coupled, error-free `.xlsx` workbook (or verified JSON payload) for RK DIY Tools Gold Inventory.
+Use this skill when the user provides gold purchase receipts, tax invoices, digital gold statements (CRED, SafeGold, MMTC-PAMP, Augmont, Paytm), or sell/redemption/buyback statements in **PDF or image format (JPG, PNG, WEBP, HEIC)** and wants a tightly coupled, error-free `.xlsx` workbook (or verified JSON payload) for **FinVault** or **RK DIY Tools** Gold Inventory.
 
 ## Core Zero-Tolerance Rules
 

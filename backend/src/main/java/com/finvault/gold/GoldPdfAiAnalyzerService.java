@@ -35,6 +35,9 @@ import java.util.regex.Pattern;
 public class GoldPdfAiAnalyzerService {
     private static final Logger log = LoggerFactory.getLogger(GoldPdfAiAnalyzerService.class);
     private static final long MAX_PDF_BYTES = 25L * 1024 * 1024;
+    private static final long MAX_TOTAL_BYTES = 30L * 1024 * 1024;
+    private static final int MAX_FILES = 20;
+    private static final Set<String> IMAGE_EXTS = Set.of(".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif");
     private static final Set<String> VALID_PURITIES = Set.of("24K", "24K995", "22K", "21K", "20K", "18K", "16K", "14K", "10K", "9K");
     private static final Set<String> SUPPORTED_BASIS_SOURCES = Set.of(
             "printedGoldValueInr", "printedGoldPriceInr", "printedSaleValueInr", "printedAmountB", "verifiedRateTimesNetWeight");
@@ -67,26 +70,92 @@ public class GoldPdfAiAnalyzerService {
 
     public Map<String, Object> analyzePdf(MultipartFile pdfFile, String password, String defaultOwnerName, String requestGeminiKey) {
         if (pdfFile == null || pdfFile.isEmpty()) {
-            throw new IllegalArgumentException("Upload a non-empty gold receipt or statement PDF.");
+            throw new IllegalArgumentException("Upload a non-empty gold receipt PDF or image.");
         }
-        if (pdfFile.getSize() > MAX_PDF_BYTES) {
-            throw new IllegalArgumentException("PDF file must be 25 MB or smaller.");
+        return analyzeUploads(List.of(pdfFile), password, defaultOwnerName, requestGeminiKey);
+    }
+
+    public Map<String, Object> analyzeUploads(List<MultipartFile> files, String password, String defaultOwnerName, String requestGeminiKey) {
+        List<MultipartFile> validFiles = files == null ? List.of() : files.stream()
+                .filter(f -> f != null && !f.isEmpty())
+                .toList();
+        if (validFiles.isEmpty()) {
+            throw new IllegalArgumentException("Upload at least one non-empty gold receipt PDF or image (.pdf, .png, .jpg, .jpeg, .webp, .heic).");
         }
-        String filename = pdfFile.getOriginalFilename() == null ? "receipt.pdf" : pdfFile.getOriginalFilename();
-        if (!filename.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
-            throw new IllegalArgumentException("Upload a .pdf file.");
-        }
-        byte[] pdfBytes;
-        try {
-            pdfBytes = pdfFile.getBytes();
-        } catch (IOException e) {
-            throw new IllegalArgumentException("Could not read uploaded PDF.", e);
+        if (validFiles.size() > MAX_FILES) {
+            throw new IllegalArgumentException("Upload at most " + MAX_FILES + " files per analysis.");
         }
 
-        List<Map<String, Object>> pages = extractPdfPages(pdfBytes, password);
+        List<MediaPart> mediaParts = new ArrayList<>();
+        List<Map<String, Object>> pages = new ArrayList<>();
+        List<String> filenames = new ArrayList<>();
+        long totalBytes = 0L;
+        int pageCursor = 0;
+
+        for (MultipartFile file : validFiles) {
+            if (file.getSize() > MAX_PDF_BYTES) {
+                throw new IllegalArgumentException("Each file must be 25 MB or smaller.");
+            }
+            totalBytes += file.getSize();
+            if (totalBytes > MAX_TOTAL_BYTES) {
+                throw new IllegalArgumentException("Combined upload size must be 30 MB or smaller.");
+            }
+            String filename = file.getOriginalFilename() == null ? "receipt" : file.getOriginalFilename();
+            String lower = filename.toLowerCase(Locale.ROOT);
+            boolean isPdf = lower.endsWith(".pdf");
+            String matchedImgExt = IMAGE_EXTS.stream().filter(lower::endsWith).findFirst().orElse(null);
+            if (!isPdf && matchedImgExt == null) {
+                throw new IllegalArgumentException("Unsupported file '" + filename + "'. Upload PDF or image (.png, .jpg, .jpeg, .webp, .heic).");
+            }
+            filenames.add(filename);
+            byte[] bytes;
+            try {
+                bytes = file.getBytes();
+            } catch (IOException e) {
+                throw new IllegalArgumentException("Could not read uploaded file '" + filename + "'.", e);
+            }
+
+            if (isPdf) {
+                List<Map<String, Object>> pdfPages = extractPdfPages(bytes, password);
+                for (Map<String, Object> p : pdfPages) {
+                    pageCursor++;
+                    p.put("pageNumber", pageCursor);
+                    p.put("sourceFile", filename);
+                    p.put("mediaType", "pdf");
+                    pages.add(p);
+                }
+                mediaParts.add(new MediaPart("application/pdf", bytes, filename));
+            } else {
+                pageCursor++;
+                String mime;
+                byte[] normalizedBytes = bytes;
+                if (".heic".equals(matchedImgExt) || ".heif".equals(matchedImgExt)) {
+                    normalizedBytes = convertHeicToJpeg(bytes, filename);
+                    mime = "image/jpeg";
+                } else if (".png".equals(matchedImgExt)) {
+                    mime = "image/png";
+                } else if (".webp".equals(matchedImgExt)) {
+                    mime = "image/webp";
+                } else {
+                    mime = "image/jpeg";
+                }
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("pageNumber", pageCursor);
+                entry.put("sourceFile", filename);
+                entry.put("mediaType", "image");
+                entry.put("charCount", 0);
+                entry.put("lineCount", 0);
+                entry.put("likelyScanned", true);
+                entry.put("text", "");
+                pages.add(entry);
+                mediaParts.add(new MediaPart(mime, normalizedBytes, filename));
+            }
+        }
+
+        String displayName = filenames.size() == 1 ? filenames.get(0) : filenames.get(0) + " + " + (filenames.size() - 1) + " more";
         long scannedPageCount = pages.stream().filter(p -> Boolean.TRUE.equals(p.get("likelyScanned"))).count();
         String combinedText = buildCombinedText(pages);
-        String promptPackage = buildExtractionPrompt(filename, defaultOwnerName, combinedText);
+        String promptPackage = buildExtractionPrompt(displayName, defaultOwnerName, combinedText);
 
         String effectiveGeminiKey = firstNonBlank(requestGeminiKey, configuredGeminiApiKey);
         boolean geminiConfigured = !effectiveGeminiKey.isBlank();
@@ -97,16 +166,17 @@ public class GoldPdfAiAnalyzerService {
 
         if (geminiConfigured) {
             try {
-                rawAiJson = invokeGeminiMultimodal(effectiveGeminiKey, pdfBytes, defaultOwnerName, filename);
+                rawAiJson = invokeGeminiMultimodal(effectiveGeminiKey, mediaParts, defaultOwnerName, displayName);
                 aiProviderUsed = "gemini";
             } catch (Exception ex) {
-                log.warn("Gemini PDF analysis failed: {}", ex.getMessage());
+                log.warn("Gemini gold receipt analysis failed: {}", ex.getMessage());
                 aiError = "Gemini API call failed: " + ex.getMessage();
             }
         }
 
         Map<String, Object> response = new LinkedHashMap<>();
-        response.put("filename", filename);
+        response.put("filename", displayName);
+        response.put("files", filenames);
         response.put("pageCount", pages.size());
         response.put("scannedPageCount", scannedPageCount);
         response.put("pages", pages);
@@ -142,6 +212,39 @@ public class GoldPdfAiAnalyzerService {
             response.put("excelReady", false);
         }
         return response;
+    }
+
+    private record MediaPart(String mimeType, byte[] data, String filename) {}
+
+    private byte[] convertHeicToJpeg(byte[] heicBytes, String filename) {
+        java.nio.file.Path tmpDir = null;
+        try {
+            tmpDir = java.nio.file.Files.createTempDirectory("finvault-heic-");
+            java.nio.file.Path inFile = tmpDir.resolve("input.heic");
+            java.nio.file.Path outFile = tmpDir.resolve("output.jpg");
+            java.nio.file.Files.write(inFile, heicBytes);
+            ProcessBuilder pb = new ProcessBuilder("/usr/bin/sips", "-s", "format", "jpeg", inFile.toString(), "--out", outFile.toString());
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+            proc.getInputStream().readAllBytes();
+            int code = proc.waitFor();
+            if (code != 0 || !java.nio.file.Files.exists(outFile)) {
+                throw new IllegalArgumentException("Could not convert HEIC image '" + filename + "' to JPEG. Export as JPG/PNG or upload directly to Gemini/ChatGPT.");
+            }
+            return java.nio.file.Files.readAllBytes(outFile);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("HEIC conversion requires macOS 'sips'. Convert '" + filename + "' to JPG/PNG and retry.", e);
+        } finally {
+            if (tmpDir != null) {
+                try (var stream = java.nio.file.Files.walk(tmpDir)) {
+                    stream.sorted(Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (IOException ignored) {}
+                    });
+                } catch (IOException ignored) {}
+            }
+        }
     }
 
     public AuditResult auditJsonPayload(String jsonPayload, String defaultOwnerName) {
@@ -213,6 +316,11 @@ public class GoldPdfAiAnalyzerService {
                 amount = rate.multiply(weight).setScale(2, RoundingMode.HALF_UP);
             }
 
+            String arithmeticStatus = stringVal(raw, "receiptArithmeticStatus", "reconciled");
+            if (!Set.of("reconciled", "variance-recorded").contains(arithmeticStatus)) arithmeticStatus = "reconciled";
+            String arithmeticNote = stringVal(raw, "receiptArithmeticNote", "");
+            boolean documentedRounding = "variance-recorded".equals(arithmeticStatus) && !arithmeticNote.isBlank();
+
             String basisSource = stringVal(raw, "purchaseAmountSource", "");
             Boolean basisCalculated = boolVal(raw.get("purchaseAmountCalculated"));
             if (amount != null) {
@@ -226,9 +334,13 @@ public class GoldPdfAiAnalyzerService {
                 if (basisCalculated == null) basisCalculated = "verifiedRateTimesNetWeight".equals(basisSource);
                 if (rate != null && weight != null) {
                     BigDecimal product = rate.multiply(weight).setScale(2, RoundingMode.HALF_UP);
-                    if (product.subtract(amount).abs().compareTo(new BigDecimal("0.01")) > 0) {
+                    BigDecimal diff = product.subtract(amount).abs();
+                    BigDecimal tolerance = documentedRounding ? new BigDecimal("1.00") : new BigDecimal("0.01");
+                    if (diff.compareTo(tolerance) > 0) {
                         rowErrors.add("Row " + rowNum + ": Weight (" + weight + "g) × Rate (₹" + rate
-                                + ") = ₹" + product + " does not match Gold Basis ₹" + amount + " within ₹0.01.");
+                                + ") = ₹" + product + " does not match Gold Basis ₹" + amount + " within ₹" + tolerance + ".");
+                    } else if (diff.compareTo(new BigDecimal("0.01")) > 0) {
+                        warnings.add("Row " + rowNum + ": Documented whole-rupee rounding variance of ₹" + diff + " (" + arithmeticNote + ").");
                     }
                 } else if ("verifiedRateTimesNetWeight".equals(basisSource)) {
                     rowErrors.add("Row " + rowNum + ": Rate per gram is required when purchaseAmountSource=verifiedRateTimesNetWeight.");
@@ -286,9 +398,6 @@ public class GoldPdfAiAnalyzerService {
                 }
             }
 
-            String arithmeticStatus = stringVal(raw, "receiptArithmeticStatus", "reconciled");
-            if (!Set.of("reconciled", "variance-recorded").contains(arithmeticStatus)) arithmeticStatus = "reconciled";
-            String arithmeticNote = stringVal(raw, "receiptArithmeticNote", "");
             if ("variance-recorded".equals(arithmeticStatus) && arithmeticNote.isBlank()) {
                 rowErrors.add("Row " + rowNum + ": receiptArithmeticNote is required when receiptArithmeticStatus=variance-recorded.");
             }
@@ -458,8 +567,19 @@ public class GoldPdfAiAnalyzerService {
         }
         if (item.get("valueAdditionInr") != null) details.put("valueAdditionInr", item.get("valueAdditionInr"));
         if (item.get("makingChargesInr") != null) details.put("makingChargesInr", item.get("makingChargesInr"));
+        if (item.get("discountAmountInr") != null) details.put("discountAmountInr", item.get("discountAmountInr"));
+        if (item.get("otherChargesInr") != null) details.put("otherChargesInr", item.get("otherChargesInr"));
+        if (item.get("taxableAmountInr") != null) details.put("taxableAmountInr", item.get("taxableAmountInr"));
+        if (item.get("cgstAmountInr") != null) details.put("cgstAmountInr", item.get("cgstAmountInr"));
+        if (item.get("sgstAmountInr") != null) details.put("sgstAmountInr", item.get("sgstAmountInr"));
+        if (item.get("igstAmountInr") != null) details.put("igstAmountInr", item.get("igstAmountInr"));
         if (item.get("gstAmountInr") != null) details.put("gstAmountInr", item.get("gstAmountInr"));
         if (item.get("invoiceTotalInr") != null) details.put("invoiceTotalInr", item.get("invoiceTotalInr"));
+        if (item.get("exchangeCreditInr") != null) details.put("exchangeCreditInr", item.get("exchangeCreditInr"));
+        if (item.get("amountPaidInr") != null) details.put("amountPaidInr", item.get("amountPaidInr"));
+        if (item.get("sellerGstin") != null && !String.valueOf(item.get("sellerGstin")).isBlank()) details.put("sellerGstin", item.get("sellerGstin"));
+        if (item.get("paymentMethod") != null && !String.valueOf(item.get("paymentMethod")).isBlank()) details.put("paymentMethod", item.get("paymentMethod"));
+        if (item.get("quantity") != null) details.put("quantity", item.get("quantity"));
         details.put("sourcePageNumber", item.get("sourcePageNumber"));
         details.put("sourceLineNumber", item.get("sourceLineNumber"));
         details.values().removeIf(Objects::isNull);
@@ -509,20 +629,20 @@ public class GoldPdfAiAnalyzerService {
     private String buildExtractionPrompt(String filename, String defaultOwnerName, String extractedText) {
         String geminiGuide = goldSkillService.readSkillText("GEMINI_GEM_INSTRUCTIONS.md");
         StringBuilder sb = new StringBuilder();
-        sb.append("Analyze the attached/provided gold receipt or statement PDF (`").append(filename).append("`).\n");
+        sb.append("Analyze the attached/provided gold receipt PDF or image(s) (`").append(filename).append("`).\n");
         if (defaultOwnerName != null && !defaultOwnerName.isBlank()) {
             sb.append("Default Person Name when buyer/owner name is present on account: ").append(defaultOwnerName.trim()).append(".\n");
         }
         sb.append("Follow these exact zero-tolerance extraction rules and return ONLY valid JSON with keys `rows` and `excludedOrReview`:\n\n");
         sb.append(geminiGuide);
         if (!extractedText.isBlank()) {
-            sb.append("\n\n=== EXTRACTED PDF PAGE TEXT (CROSS-CHECK VISUALLY AGAINST PDF IMAGES) ===\n");
+            sb.append("\n\n=== EXTRACTED PDF PAGE TEXT (CROSS-CHECK VISUALLY AGAINST PDF/IMAGE) ===\n");
             sb.append(extractedText.length() > 24000 ? extractedText.substring(0, 24000) + "\n...[truncated]..." : extractedText);
         }
         return sb.toString();
     }
 
-    private String invokeGeminiMultimodal(String apiKey, byte[] pdfBytes, String defaultOwnerName, String filename) throws Exception {
+    private String invokeGeminiMultimodal(String apiKey, List<MediaPart> mediaParts, String defaultOwnerName, String displayName) throws Exception {
         String model = geminiModel == null || geminiModel.isBlank() ? "gemini-2.5-flash" : geminiModel.trim();
         String endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey.trim();
 
@@ -530,10 +650,12 @@ public class GoldPdfAiAnalyzerService {
         ArrayNode contents = payload.putArray("contents");
         ObjectNode userMsg = contents.addObject();
         ArrayNode parts = userMsg.putArray("parts");
-        parts.addObject().put("text", buildExtractionPrompt(filename, defaultOwnerName, ""));
-        ObjectNode inlineData = parts.addObject().putObject("inlineData");
-        inlineData.put("mimeType", "application/pdf");
-        inlineData.put("data", Base64.getEncoder().encodeToString(pdfBytes));
+        parts.addObject().put("text", buildExtractionPrompt(displayName, defaultOwnerName, ""));
+        for (MediaPart media : mediaParts) {
+            ObjectNode inlineData = parts.addObject().putObject("inlineData");
+            inlineData.put("mimeType", media.mimeType());
+            inlineData.put("data", Base64.getEncoder().encodeToString(media.data()));
+        }
         ObjectNode genConfig = payload.putObject("generationConfig");
         genConfig.put("temperature", 0.0);
         genConfig.put("responseMimeType", "application/json");
@@ -541,7 +663,7 @@ public class GoldPdfAiAnalyzerService {
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint))
-                .timeout(Duration.ofSeconds(60))
+                .timeout(Duration.ofSeconds(180))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
                 .build();
@@ -584,10 +706,10 @@ public class GoldPdfAiAnalyzerService {
     private List<String> buildNoAiWarnings(boolean geminiConfigured, long scannedPageCount) {
         List<String> w = new ArrayList<>();
         if (!geminiConfigured) {
-            w.add("No Gemini API key is configured. PDF page text was extracted so you can copy the ready prompt into Gemini or ChatGPT, or paste your Gemini/ChatGPT JSON below to generate & import the validated Excel file.");
+            w.add("No Gemini API key is configured. Add a Gemini API key above for automatic 1-click PDF/Image extraction, OR copy the ready prompt into Gemini/ChatGPT and paste the returned JSON in the next tab to build & import the validated Excel file.");
         }
         if (scannedPageCount > 0) {
-            w.add(scannedPageCount + " page(s) appear scanned or image-only. Upload the PDF directly into Gemini (with Gemini Gem instructions) or ChatGPT (with Custom GPT instructions) so vision inspects every digit accurately.");
+            w.add(scannedPageCount + " page(s)/image(s) are scanned or photo-only (no embedded text layer). Use a Gemini API key above or upload the PDF/images directly to Gemini Gem / ChatGPT Custom GPT with our downloaded skill so vision verifies every digit accurately.");
         }
         return w;
     }

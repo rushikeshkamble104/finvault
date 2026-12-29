@@ -241,16 +241,24 @@ public class GoldController {
                 .body(bundle);
     }
 
-    @PostMapping("/ai-analyze-pdf")
+    @PostMapping({"/ai-analyze-pdf", "/ai-analyze"})
     public ResponseEntity<Map<String, Object>> analyzePdfWithAi(
-            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "file", required = false) MultipartFile file,
+            @RequestParam(value = "files", required = false) List<MultipartFile> files,
             @RequestParam(value = "password", required = false) String password,
             @RequestParam(value = "ownerName", required = false) String ownerName,
             @RequestHeader(value = "X-Gemini-Api-Key", required = false) String geminiApiKey,
             HttpServletRequest req) {
         requireUserId(req);
         try {
-            return ResponseEntity.ok(goldPdfAiAnalyzerService.analyzePdf(file, password, ownerName, geminiApiKey));
+            List<MultipartFile> uploads = new ArrayList<>();
+            if (file != null && !file.isEmpty()) uploads.add(file);
+            if (files != null) {
+                for (MultipartFile f : files) {
+                    if (f != null && !f.isEmpty()) uploads.add(f);
+                }
+            }
+            return ResponseEntity.ok(goldPdfAiAnalyzerService.analyzeUploads(uploads, password, ownerName, geminiApiKey));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("success", false, "error", safeError(e)));
         }

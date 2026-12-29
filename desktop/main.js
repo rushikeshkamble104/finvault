@@ -5,6 +5,7 @@ const {
   ipcMain,
   Menu,
   powerMonitor,
+  screen,
   shell,
 } = require('electron');
 const crypto = require('crypto');
@@ -13,6 +14,15 @@ const http = require('http');
 const https = require('https');
 const path = require('path');
 const { spawn } = require('child_process');
+const { createUpdater } = require('./updater');
+const { createStateStore, isBoundsVisibleOnDisplays } = require('./state');
+const {
+  buildInstallPlan,
+  detectRequirements,
+  findBackendJar,
+  isAllowedExternalUrl,
+  runAllowlistedInstall,
+} = require('./setup');
 
 const BACKEND_PORT = Number(process.env.FINVAULT_SERVER_PORT || 8085);
 const WORKER_PORT = Number(process.env.FINVAULT_WORKER_PORT || 8001);
@@ -35,6 +45,9 @@ let mainWindow = null;
 let localServer = null;
 let localOrigin = '';
 let localHostHeader = '';
+let updater = null;
+let stateStore = null;
+let boundsSaveTimer = null;
 let serviceStatus = {
   vaultService: 'stopped',
   worker: 'stopped',
@@ -60,16 +73,29 @@ const MIME_TYPES = {
 
 function resolveRepoRoot() {
   const candidates = [
-    path.resolve(__dirname, '..'),
     path.resolve(process.resourcesPath || '', 'finvault-services'),
+    path.resolve(__dirname, '..'),
     process.cwd(),
   ];
   for (const dir of candidates) {
-    if (dir && fs.existsSync(path.join(dir, 'backend', 'pom.xml'))) {
+    if (
+      dir &&
+      (fs.existsSync(path.join(dir, 'backend', 'finvault-backend.jar')) ||
+        fs.existsSync(path.join(dir, 'backend', 'pom.xml')))
+    ) {
       return dir;
     }
   }
   return null;
+}
+
+async function waitForBackendReady(timeoutMs = 12000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await checkHttpUp(`${API_BASE_URL}/api/health`, 1200)) return true;
+    await new Promise((r) => setTimeout(r, 450));
+  }
+  return false;
 }
 
 function checkHttpUp(urlString, timeoutMs = 1500) {
@@ -227,16 +253,7 @@ async function startLocalServicesIfNeeded() {
       ...(javaHome ? { JAVA_HOME: javaHome } : {}),
     };
 
-    const targetDir = path.join(backendDir, 'target');
-    let jarPath = null;
-    if (fs.existsSync(targetDir)) {
-      const jars = fs
-        .readdirSync(targetDir)
-        .filter((f) => f.endsWith('.jar') && !f.endsWith('-plain.jar') && !f.includes('sources'));
-      if (jars.length > 0) {
-        jarPath = path.join(targetDir, jars[0]);
-      }
-    }
+    const jarPath = findBackendJar(repoRoot);
 
     if (jarPath) {
       const javaBin = javaHome
@@ -448,6 +465,30 @@ function buildAppMenu() {
             label: app.name,
             submenu: [
               { role: 'about' },
+              {
+                label: 'Check for Updates…',
+                click: () => {
+                  updater?.checkForUpdates().then((st) => {
+                    if (st.status === 'up-to-date' && mainWindow) {
+                      dialog.showMessageBox(mainWindow, {
+                        type: 'info',
+                        title: 'FinVault Updates',
+                        message: 'You are up to date',
+                        detail: st.message,
+                        buttons: ['OK'],
+                      });
+                    } else if (st.status === 'error' && mainWindow) {
+                      dialog.showMessageBox(mainWindow, {
+                        type: 'warning',
+                        title: 'FinVault Updates',
+                        message: 'Could not check for updates',
+                        detail: st.message,
+                        buttons: ['OK'],
+                      });
+                    }
+                  });
+                },
+              },
               { type: 'separator' },
               { role: 'hide' },
               { role: 'hideOthers' },
@@ -470,21 +511,18 @@ function buildAppMenu() {
           },
         },
         {
-          label: 'Android Companion Pairing Info...',
+          label: 'Pair Mobile Device…',
           click: () => {
             dialog.showMessageBox(mainWindow, {
               type: 'info',
-              title: 'FinVault Companion Pairing',
-              message: 'Pair your Android FinVault App',
+              title: 'Pair Android / Mobile Device',
+              message: 'Connect via Encrypted Wi-Fi (finvault-sync-v1)',
               detail:
-                `Desktop API URL (ADB / Emulator): http://10.0.2.2:${BACKEND_PORT}\n` +
-                `Desktop API URL (Localhost): ${API_BASE_URL}\n` +
-                `Managed Service Status:\n` +
-                `  • Backend: ${serviceStatus.backend}\n` +
-                `  • PDF Worker: ${serviceStatus.worker}\n` +
-                `  • Vault Service: ${serviceStatus.vaultService}\n\n` +
-                `Note: For security, LAN pairing requires setting FINVAULT_API_TOKEN ` +
-                `and enabling HTTPS/TLS on your local network. Use encrypted .fvault export for offline transfer.`,
+                '1. Open Settings → General & Security → Mobile Device Sync.\n' +
+                '2. Turn on the Mobile Device Sync switch.\n' +
+                '3. Click "Pair New Device" to generate a single-use 6-digit code.\n' +
+                '4. On Android FinVault, go to Vault → Pair With Mac and enter the shown IP, port, and code.\n\n' +
+                `Local Services: Backend=${serviceStatus.backend}, Worker=${serviceStatus.worker}, Vault=${serviceStatus.vaultService}`,
               buttons: ['OK'],
             });
           },
@@ -520,6 +558,23 @@ function buildAppMenu() {
       label: 'Help',
       submenu: [
         {
+          label: 'Check for Updates…',
+          click: () => {
+            updater?.checkForUpdates().then((st) => {
+              if (st.status === 'up-to-date' && mainWindow) {
+                dialog.showMessageBox(mainWindow, {
+                  type: 'info',
+                  title: 'FinVault Updates',
+                  message: 'You are up to date',
+                  detail: st.message,
+                  buttons: ['OK'],
+                });
+              }
+            });
+          },
+        },
+        { type: 'separator' },
+        {
           label: 'Privacy & Security Info',
           click: () => {
             dialog.showMessageBox(mainWindow, {
@@ -540,15 +595,20 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function createMainWindow() {
+function createMainWindow({ showSetupFirst = false } = {}) {
   const iconPath = path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+  const saved = stateStore ? stateStore.getState() : null;
+  const bounds = saved?.windowBounds || { width: 1280, height: 820, x: null, y: null, maximized: false };
+  const visible = isBoundsVisibleOnDisplays(bounds, screen.getAllDisplays());
+
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
+    width: bounds.width,
+    height: bounds.height,
+    ...(visible ? { x: bounds.x, y: bounds.y } : {}),
     minWidth: 380,
     minHeight: 600,
     title: 'FinVault — Local Personal Finance',
-    backgroundColor: '#020617',
+    backgroundColor: '#13080d',
     show: false,
     ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
@@ -562,11 +622,44 @@ function createMainWindow() {
     },
   });
 
+  if (bounds.maximized) {
+    mainWindow.maximize();
+  }
+
+  const persistWindowBounds = () => {
+    if (!mainWindow || !stateStore || mainWindow.isDestroyed()) return;
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const maximized = mainWindow.isMaximized();
+      const b = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+      stateStore.update({
+        windowBounds: { width: b.width, height: b.height, x: b.x, y: b.y, maximized },
+      });
+    }, 250);
+  };
+  mainWindow.on('resize', persistWindowBounds);
+  mainWindow.on('move', persistWindowBounds);
+  mainWindow.on('maximize', persistWindowBounds);
+  mainWindow.on('unmaximize', persistWindowBounds);
+  mainWindow.on('close', () => {
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+    if (!mainWindow || !stateStore || mainWindow.isDestroyed()) return;
+    const maximized = mainWindow.isMaximized();
+    const b = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    stateStore.update({
+      windowBounds: { width: b.width, height: b.height, x: b.x, y: b.y, maximized },
+    });
+  });
+
   // Strict security: prevent arbitrary navigation or popups
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
-      if (parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com') {
+      if (
+        (parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com') ||
+        isAllowedExternalUrl(url)
+      ) {
         shell.openExternal(url);
       }
     } catch {
@@ -576,9 +669,11 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const setupFileUrl = `file://${path.join(__dirname, 'setup-ui.html')}`;
     const allowed =
       (localOrigin && targetUrl.startsWith(`${localOrigin}/`)) ||
-      (IS_DEV && targetUrl.startsWith(DEV_URL));
+      (IS_DEV && targetUrl.startsWith(DEV_URL)) ||
+      targetUrl.startsWith(setupFileUrl);
     if (!allowed) {
       event.preventDefault();
     }
@@ -588,19 +683,14 @@ function createMainWindow() {
     mainWindow?.show();
   });
 
-  if (IS_DEV) {
+  if (showSetupFirst) {
+    mainWindow.loadFile(path.join(__dirname, 'setup-ui.html'));
+  } else if (IS_DEV) {
     mainWindow.loadURL(DEV_URL);
   } else if (localOrigin) {
     mainWindow.loadURL(`${localOrigin}/`);
   } else {
-    mainWindow.loadURL(
-      'data:text/html,' +
-        encodeURIComponent(
-          '<html><body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:40px">' +
-            '<h2>FinVault Renderer Not Found</h2>' +
-            '<p>Run <code>npm run prepare:frontend</code> inside <code>desktop/</code>.</p></body></html>'
-        )
-    );
+    mainWindow.loadFile(path.join(__dirname, 'setup-ui.html'));
   }
 }
 
@@ -645,6 +735,82 @@ function registerIpcHandlers() {
     fs.writeFileSync(result.filePath, jsonContent, { encoding: 'utf8', mode: 0o600 });
     return { saved: true, path: path.basename(result.filePath) };
   });
+
+  ipcMain.handle('finvault:get-update-state', () => updater?.getState() || null);
+  ipcMain.handle('finvault:check-for-updates', () => updater?.checkForUpdates() || null);
+  ipcMain.handle('finvault:install-update', () => updater?.downloadAndInstall() || null);
+  ipcMain.handle('finvault:set-auto-update', (_event, enabled) => updater?.setAutoCheck(Boolean(enabled)) || null);
+  ipcMain.handle('finvault:open-release-page', () => updater?.openReleasePage() || { opened: false });
+
+  // Persistent app state (resume last section, theme, window bounds, launch at login)
+  ipcMain.handle('finvault:get-app-state', () => stateStore?.getState() || null);
+  ipcMain.handle('finvault:save-app-state', (_event, patch) => {
+    if (!stateStore || !patch || typeof patch !== 'object') return null;
+    return stateStore.update({
+      ...(patch.lastSection !== undefined ? { lastSection: patch.lastSection } : {}),
+      ...(patch.theme !== undefined ? { theme: patch.theme } : {}),
+      ...(patch.setupDismissed !== undefined ? { setupDismissed: patch.setupDismissed } : {}),
+    });
+  });
+  ipcMain.handle('finvault:set-launch-at-login', (_event, enabled) => {
+    const flag = Boolean(enabled);
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      try {
+        app.setLoginItemSettings({ openAtLogin: flag, openAsHidden: false });
+      } catch {
+        // Ignore OS-level restrictions in unsigned dev shells
+      }
+    }
+    return stateStore ? stateStore.update({ launchAtLogin: flag }) : { launchAtLogin: flag };
+  });
+
+  // First-run requirements check & guided allowlisted installer
+  ipcMain.handle('finvault:check-requirements', () =>
+    detectRequirements({ repoRoot: resolveRepoRoot(), javaHome: findJavaHome() })
+  );
+  ipcMain.handle('finvault:install-requirement', async (_event, reqId) => {
+    const plan = buildInstallPlan(String(reqId || ''));
+    if (!plan || !plan.cmd) {
+      return {
+        ok: false,
+        code: 1,
+        error: 'Automatic install is unavailable for this item. Open the GitHub setup guide for manual steps.',
+      };
+    }
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Confirm Installation',
+      message: `Install "${reqId}" using your system package manager?`,
+      detail: `FinVault will run:\n\n  ${plan.display}\n\nClick Install to continue or Cancel to review the manual guide.`,
+      buttons: ['Cancel', 'Install'],
+      defaultId: 1,
+      cancelId: 0,
+    });
+    if (confirm.response !== 1) {
+      return { ok: false, code: 0, cancelled: true, error: 'Installation cancelled.' };
+    }
+    return runAllowlistedInstall(String(reqId), (chunk) => {
+      mainWindow?.webContents.send('finvault:setup-log', chunk);
+    });
+  });
+  ipcMain.handle('finvault:open-external-docs', (_event, rawUrl) => {
+    if (!isAllowedExternalUrl(rawUrl)) return { opened: false };
+    shell.openExternal(String(rawUrl));
+    return { opened: true };
+  });
+  ipcMain.handle('finvault:retry-startup', async () => {
+    await startLocalServicesIfNeeded();
+    const ready = REMOTE_SERVER_URL ? true : await waitForBackendReady(10000);
+    if (ready && mainWindow) {
+      if (IS_DEV) {
+        await mainWindow.loadURL(DEV_URL);
+      } else {
+        await startLocalUiServer();
+        if (localOrigin) await mainWindow.loadURL(`${localOrigin}/`);
+      }
+    }
+    return { ready };
+  });
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -659,11 +825,27 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    stateStore = createStateStore(path.join(app.getPath('userData'), 'app-state.json'));
+    stateStore.load();
+    updater = createUpdater({
+      onStateChange: (nextState) => {
+        mainWindow?.webContents.send('finvault:update-status', nextState);
+      },
+    });
     registerIpcHandlers();
     buildAppMenu();
     await startLocalServicesIfNeeded();
     await startLocalUiServer();
-    createMainWindow();
+    let showSetupFirst = false;
+    if (AUTO_START_SERVICES && !REMOTE_SERVER_URL) {
+      const up = await waitForBackendReady(5500);
+      if (!up) {
+        const reqs = await detectRequirements({ repoRoot: resolveRepoRoot(), javaHome: findJavaHome() });
+        showSetupFirst = !reqs.allRequiredReady;
+      }
+    }
+    createMainWindow({ showSetupFirst });
+    updater.startAutoChecks();
 
     powerMonitor.on('lock-screen', async () => {
       await postVaultLock();

@@ -21,6 +21,11 @@ jobs:
           cache: maven
       - run: chmod +x backend/mvnw
       - run: ./backend/mvnw -f backend/pom.xml test package -DskipTests=false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finvault-backend-jar
+          path: backend/target/*.jar
+          if-no-files-found: error
 
   python-services:
     name: Worker & Vault Service (${{ matrix.os }})
@@ -50,6 +55,7 @@ jobs:
 
   desktop:
     name: Desktop App (${{ matrix.platform }})
+    needs: [backend]
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +71,10 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: finvault-backend-jar
+          path: backend/target
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -77,9 +87,11 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
-      - name: Install desktop dependencies
+      - name: Install desktop dependencies & run unit tests
         working-directory: desktop
-        run: npm install --no-audit --no-fund
+        run: |
+          npm install --no-audit --no-fund
+          npm test
       - name: Package desktop app
         working-directory: desktop
         run: ${{ matrix.cmd }}
@@ -115,8 +127,8 @@ jobs:
       - run: ./android/gradlew -p android testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: finvault-android-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: finvault-android-apk
+          path: android/app/build/outputs/apk/debug/finvault.apk
 
   release:
     name: Publish GitHub Release
@@ -133,6 +145,7 @@ jobs:
         run: |
           mkdir -p release-files
           find artifacts -type f \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.apk' \) -exec cp {} release-files/ \;
+          (cd release-files && sha256sum * > SHA256SUMS.txt)
           ls -lh release-files/
       - uses: softprops/action-gh-release@v2
         with:

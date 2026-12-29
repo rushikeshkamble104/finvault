@@ -130,6 +130,62 @@ class VaultCryptoEngine(
         return decryptWithKeyBytes(key, cipherB64, ivB64)
     }
 
+    /**
+     * Stateless one-shot decrypt: derives key in a local buffer, decrypts one record,
+     * and zeroizes the derived key immediately in `finally`. Nothing is kept in RAM.
+     */
+    fun decryptOnce(passphrase: String, config: VaultConfigData, cipherB64: String, ivB64: String): String {
+        validateConfig(config)
+        val salt = Base64.getDecoder().decode(config.saltB64)
+        val key = deriveKeyBytes(passphrase, salt, config.kdfIterations)
+        return try {
+            val verified = decryptWithKeyBytes(key, config.verifierCipherB64, config.verifierIvB64)
+            if (verified != VERIFIER_PLAINTEXT) throw SecurityException("Invalid master passphrase.")
+            decryptWithKeyBytes(key, cipherB64, ivB64)
+        } finally {
+            Arrays.fill(key, 0.toByte())
+        }
+    }
+
+    /**
+     * Stateless one-shot encrypt: verifies master passphrase against config, encrypts one
+     * record, and zeroizes the derived key immediately in `finally`. Nothing is kept in RAM.
+     */
+    fun encryptOnce(passphrase: String, config: VaultConfigData, plaintext: String): EncryptedPayload {
+        validateConfig(config)
+        val salt = Base64.getDecoder().decode(config.saltB64)
+        val key = deriveKeyBytes(passphrase, salt, config.kdfIterations)
+        return try {
+            val verified = decryptWithKeyBytes(key, config.verifierCipherB64, config.verifierIvB64)
+            if (verified != VERIFIER_PLAINTEXT) throw SecurityException("Invalid master passphrase.")
+            encryptWithKeyBytes(key, plaintext)
+        } finally {
+            Arrays.fill(key, 0.toByte())
+        }
+    }
+
+    /**
+     * Creates a new vault config without caching the derived key in RAM.
+     */
+    fun createConfigStateless(passphrase: String): VaultConfigData {
+        require(passphrase.length >= 8) { "Master passphrase must be at least 8 characters." }
+        val salt = ByteArray(16)
+        random.nextBytes(salt)
+        val keyBytes = deriveKeyBytes(passphrase, salt, defaultIterations)
+        return try {
+            val verifier = encryptWithKeyBytes(keyBytes, VERIFIER_PLAINTEXT)
+            VaultConfigData(
+                kdfAlgorithm = KDF_ALGO,
+                kdfIterations = defaultIterations,
+                saltB64 = Base64.getEncoder().encodeToString(salt),
+                verifierCipherB64 = verifier.cipherB64,
+                verifierIvB64 = verifier.ivB64,
+            )
+        } finally {
+            Arrays.fill(keyBytes, 0.toByte())
+        }
+    }
+
     fun validateConfig(config: VaultConfigData) {
         require(config.kdfAlgorithm == KDF_ALGO) { "Unsupported KDF algorithm: ${config.kdfAlgorithm}" }
         require(config.kdfIterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) {

@@ -103,3 +103,15 @@ Both the Desktop stack (`vault-service` / `backend`) and the native Android app 
 
 * Because every secret remains encrypted under the master passphrase key, `.fvault` files contain **no plaintext PII, card numbers, PAN, or refresh tokens**.
 * All implementations validate `kdf_algorithm == "PBKDF2WithHmacSHA256"`, `100,000 <= kdf_iterations <= 2,000,000`, `len(salt) >= 16`, and `len(iv) == 12` to prevent downgrade or malformed-header attacks.
+
+---
+
+## v2.0 Single-Binary Roadmap (Rust / Tauri + Embedded SQLite)
+
+Today FinVault Desktop bundles the Spring Boot backend JAR, Python PDF/Vault workers, and React UI inside an Electron shell with a built-in **First-Run Setup & Requirements Wizard** (`desktop/setup.js`) so users can install missing runtimes (Java 21, PostgreSQL 16, Python 3.11, Ollama) with guided prompts or manual links.
+
+To eliminate external runtime prerequisites completely for global macOS and Windows users, the recommended next architectural milestone is:
+1. **Desktop Shell:** Move Electron (~110 MB) to **Tauri 2 (Rust)** (~15 MB installer) keeping the exact same React/TypeScript frontend.
+2. **Database:** Migrate single-user desktop storage from external PostgreSQL to **embedded SQLite (WAL + SQLCipher)** so zero DB server installation is required.
+3. **Sync & Vault Core:** Share one Rust crate for AES-256-GCM vault encryption, `finvault-sync-v1` Wi-Fi/BLE transport, and Android/iOS FFI bindings while keeping Python only for specialized PDF/OCR extraction (or bundled via PyInstaller/Nuitka sidecar).
+4. **Cross-Platform Packaging & Testing:** Use Playwright E2E + `node --test` + JUnit/pytest today, and add reproducible native bundles (e.g., `rattler-build` / conda-forge or Cargo workspaces) when adopting the Rust core.

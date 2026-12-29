@@ -8,10 +8,12 @@
   "license": "MIT",
   "scripts": {
     "prepare:frontend": "node scripts/sync-renderer.js",
+    "prepare:resources": "node scripts/prepare-resources.js",
+    "test": "node --test tests/*.test.js",
     "start": "electron .",
-    "dist:mac": "npm run prepare:frontend && electron-builder --mac --config electron-builder.yml --publish never",
-    "dist:mac:dir": "npm run prepare:frontend && electron-builder --mac dir --config electron-builder.yml --publish never",
-    "dist:win": "npm run prepare:frontend && electron-builder --win --config electron-builder.yml --publish never"
+    "dist:mac": "npm run prepare:frontend && npm run prepare:resources && electron-builder --mac --config electron-builder.yml --publish never",
+    "dist:mac:dir": "npm run prepare:frontend && npm run prepare:resources && electron-builder --mac dir --config electron-builder.yml --publish never",
+    "dist:win": "npm run prepare:frontend && npm run prepare:resources && electron-builder --win --config electron-builder.yml --publish never"
   },
   "devDependencies": {
     "electron": "^35.0.0",

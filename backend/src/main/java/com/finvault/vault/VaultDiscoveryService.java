@@ -297,7 +297,7 @@ public class VaultDiscoveryService {
     }
 
     public int syncAllDocumentsToVaultDb(Long userId) {
-        if (!vaultCrypto.usingRemoteService()) {
+        if (!vaultCrypto.usingRemoteService(userId)) {
             return 0;
         }
         List<Map<String, Object>> docs = userId != null
@@ -346,7 +346,7 @@ public class VaultDiscoveryService {
                 "banksReconciled", banks.size(),
                 "repairedCardNames", 0,
                 "cleanedFalsePositives", 0,
-                "vaultUnlocked", vaultCrypto.isUnlocked()
+                "vaultUnlocked", vaultCrypto.isUnlocked(userId)
         );
     }
 

@@ -50,9 +50,25 @@ public class TransactionController {
         );
     }
 
+    @GetMapping("/merchants")
+    public List<String> listMerchants(HttpServletRequest req) {
+        Long userId = AuthController.extractUserId(req).orElse(null);
+        if (userId != null) {
+            return jdbc.queryForList(
+                    "SELECT merchant FROM transactions WHERE user_id = ? AND merchant IS NOT NULL AND merchant <> '' GROUP BY merchant ORDER BY COUNT(*) DESC, merchant ASC LIMIT 200",
+                    String.class, userId
+            );
+        }
+        return jdbc.queryForList(
+                "SELECT merchant FROM transactions WHERE merchant IS NOT NULL AND merchant <> '' GROUP BY merchant ORDER BY COUNT(*) DESC, merchant ASC LIMIT 200",
+                String.class
+        );
+    }
+
     @GetMapping
     public List<Map<String, Object>> list(
             @RequestParam(required = false) String category,
+            @RequestParam(required = false) String merchant,
             @RequestParam(required = false) String txnType,
             @RequestParam(required = false) String source,
             @RequestParam(required = false) String bank,
@@ -69,34 +85,18 @@ public class TransactionController {
             HttpServletRequest req
     ) {
         Long userId = AuthController.extractUserId(req).orElse(null);
-        String sourceLabelExpr =
-                """
-                COALESCE(
-                    NULLIF(c.card_name, ''),
-                    CASE
-                        WHEN d.bank_name IS NOT NULL THEN REPLACE(d.bank_name, '_', ' ') || ' · ' || REPLACE(d.product_name, '_', ' ')
-                        WHEN t.source = 'MANUAL' THEN 'Manual Entry'
-                        ELSE COALESCE(NULLIF(t.merchant, ''), 'Email Alert')
-                    END
-                )
-                """;
+        String sourceLabelExpr = TransactionBankSql.SOURCE_LABEL_EXPR;
+        String effectiveBankExpr = TransactionBankSql.EFFECTIVE_BANK_EXPR;
+        String isCardExpr = TransactionBankSql.IS_CREDIT_CARD_EXPR;
         StringBuilder sql = new StringBuilder(
-                """
-                SELECT t.id, t.txn_date, t.merchant, t.description, t.amount, t.txn_type, t.category, t.source, t.created_at,
-                       d.bank_name, d.product_name,
-                """
+                "SELECT t.id, t.txn_date, t.merchant, t.description, t.amount, t.txn_type, t.category, t.source, t.created_at, "
+                        + effectiveBankExpr + " AS bank_name, "
+                        + "COALESCE(d.product_name, CASE WHEN " + isCardExpr + " THEN 'Credit_Card' ELSE 'Bank_Account' END) AS product_name, "
+                        + isCardExpr + " AS is_credit_card, "
                         + sourceLabelExpr + " AS source_label "
-                        + """
-                FROM transactions t
-                LEFT JOIN documents d ON d.id = t.document_id
-                LEFT JOIN (
-                    SELECT DISTINCT ON (document_id) document_id, card_name
-                    FROM credit_card_cycles
-                    WHERE document_id IS NOT NULL
-                    ORDER BY document_id, id DESC
-                ) c ON c.document_id = d.id
-                WHERE 1=1
-                """
+                        + "FROM transactions t "
+                        + TransactionBankSql.JOINS_SQL
+                        + " WHERE 1=1 "
         );
         List<Object> params = new ArrayList<>();
         if (userId != null) {
@@ -107,6 +107,10 @@ public class TransactionController {
             sql.append(" AND LOWER(COALESCE(t.category, '')) = ?");
             params.add(category.trim().toLowerCase());
         }
+        if (merchant != null && !merchant.isBlank()) {
+            sql.append(" AND LOWER(COALESCE(t.merchant, '')) = ?");
+            params.add(merchant.trim().toLowerCase());
+        }
         if (txnType != null && !txnType.isBlank()) {
             sql.append(" AND t.txn_type = ?");
             params.add(txnType.trim().toUpperCase());
@@ -116,23 +120,14 @@ public class TransactionController {
             params.add(source.trim().toUpperCase());
         }
         if (bank != null && !bank.isBlank()) {
-            String rawBank = bank.trim().toLowerCase();
-            String humanBank = rawBank.replace('_', ' ');
-            String shortBank = humanBank.split("\\s+")[0];
-            String likeHuman = "%" + humanBank + "%";
-            String likeShort = "%" + shortBank + "%";
-            // Match PDF document bank_name OR email-alert merchant/description mentioning the bank
-            sql.append(" AND (LOWER(COALESCE(d.bank_name, '')) = ? OR LOWER(COALESCE(t.merchant, '')) LIKE ? OR (d.bank_name IS NULL AND (LOWER(COALESCE(t.merchant, '')) LIKE ? OR LOWER(COALESCE(t.description, '')) LIKE ?)))");
-            params.add(rawBank);
-            params.add(likeHuman);
-            params.add(likeShort);
-            params.add(likeHuman);
+            sql.append(" AND LOWER(").append(effectiveBankExpr).append(") = ?");
+            params.add(bank.trim().toLowerCase());
         }
         if (accountType != null && !accountType.isBlank()) {
             if ("CREDIT_CARD".equalsIgnoreCase(accountType.trim())) {
-                sql.append(" AND (UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL OR (d.bank_name IS NULL AND UPPER(COALESCE(t.merchant, '')) LIKE '%CARD%'))");
+                sql.append(" AND ").append(isCardExpr);
             } else if ("BANK_ACCOUNT".equalsIgnoreCase(accountType.trim())) {
-                sql.append(" AND ((UPPER(COALESCE(d.product_name, '')) LIKE '%BANK%' AND c.document_id IS NULL) OR (d.bank_name IS NULL AND t.source = 'EMAIL_BODY' AND UPPER(COALESCE(t.merchant, '')) NOT LIKE '%CARD%'))");
+                sql.append(" AND NOT ").append(isCardExpr);
             }
         }
         if (card != null && !card.isBlank()) {

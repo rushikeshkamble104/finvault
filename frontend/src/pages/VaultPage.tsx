@@ -337,7 +337,7 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
         a.download = 'finvault-backup.fvault';
         a.click();
         URL.revokeObjectURL(url);
-        setMsg('Exported encrypted .fvault-v1 bundle.');
+        setMsg('Encrypted vault backup exported.');
       }
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : 'Export failed');
@@ -353,9 +353,9 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
           <div className="flex items-center gap-3">
             {vaultUnlocked ? <Unlock className="h-5 w-5 text-[var(--fv-accent)]" /> : <Lock className="h-5 w-5 text-[var(--fv-gold)]" />}
             <div>
-              <h2 className="text-[16px] font-semibold">AES-256-GCM Credentials &amp; Identity Vault</h2>
+              <h2 className="text-[16px] font-semibold">Credentials &amp; Identity Vault</h2>
               <p className="text-[12px] text-[var(--fv-ink-muted)]">
-                {vaultUnlocked ? 'Unlocked in RAM only (PBKDF2 600k iterations, 15m idle auto-lock).' : 'Unlock with your master passphrase to unlock PDFs and manage secrets.'}
+                {vaultUnlocked ? 'Unlocked for this session (auto-locks after 15 min idle).' : 'Unlock with your master passphrase to unlock PDFs and manage secrets.'}
               </p>
             </div>
           </div>
@@ -501,7 +501,7 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
                   className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-black/45 px-3 py-1 font-medium backdrop-blur-sm"
                 >
                   <Lock className="h-3 w-3 text-amber-300" />
-                  {cardForm.existingLabel ? 'Editing Vault Card' : 'New Vault Card'} · AES-256-GCM
+                  {cardForm.existingLabel ? 'Editing Vault Card' : 'New Vault Card'}
                 </span>
                 <button
                   type="button"

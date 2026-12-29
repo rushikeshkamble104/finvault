@@ -40,7 +40,7 @@ const formatInr = (value) => {
 
 export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkbookFile }) {
   const [activeTab, setActiveTab] = useState('pdf');
-  const [pdfFile, setPdfFile] = useState(null);
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [pdfPassword, setPdfPassword] = useState('');
   const [ownerName, setOwnerName] = useState(defaultOwnerName || '');
   const [geminiApiKey, setGeminiApiKey] = useState('');
@@ -98,15 +98,15 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
 
   const handleAnalyzePdf = async (event) => {
     event.preventDefault();
-    if (!pdfFile) {
-      setStudioStatus({ state: 'error', message: 'Select a gold receipt or statement PDF first.' });
+    if (!selectedFiles.length) {
+      setStudioStatus({ state: 'error', message: 'Select a gold receipt PDF or image(s) (.pdf, .jpg, .png, .webp, .heic) first.' });
       return;
     }
     try {
       setAnalyzing(true);
-      setStudioStatus({ state: 'loading', message: 'Extracting PDF pages and running zero-tolerance audit…' });
+      setStudioStatus({ state: 'loading', message: `Analyzing ${selectedFiles.length} file(s) and running zero-tolerance audit…` });
       const formData = new FormData();
-      formData.append('file', pdfFile);
+      selectedFiles.forEach((f) => formData.append('files', f));
       if (pdfPassword) formData.append('password', pdfPassword);
       if (ownerName.trim()) formData.append('ownerName', ownerName.trim());
 
@@ -135,11 +135,11 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
       setStudioStatus({
         state: data.blockingErrors?.length ? 'error' : 'ok',
         message: data.aiProviderUsed
-          ? `Analyzed ${data.pageCount} page(s) via ${data.aiProviderUsed.toUpperCase()} (${data.rows?.length || 0} row(s) extracted).`
-          : `Extracted ${data.pageCount} PDF page(s). Copy the ready Gemini/ChatGPT prompt or paste JSON in the next tab.`,
+          ? `Analyzed ${data.pageCount} page(s)/image(s) via ${data.aiProviderUsed.toUpperCase()} (${data.rows?.length || 0} row(s) extracted).`
+          : `Prepared ${data.pageCount} page(s)/image(s). Add a Gemini key above or copy the ready prompt into Gemini/ChatGPT and paste JSON in the next tab.`,
       });
     } catch (error) {
-      setStudioStatus({ state: 'error', message: error.message || 'Could not analyze PDF.' });
+      setStudioStatus({ state: 'error', message: error.message || 'Could not analyze uploaded receipt(s).' });
     } finally {
       setAnalyzing(false);
     }
@@ -245,10 +245,10 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
     <section className="gold-ai-studio" aria-label="AI PDF Analyser and Gemini or ChatGPT Skills">
       <div className="gold-ai-studio-header">
         <div>
-          <span className="gold-section-kicker">AI PDF ANALYSER · ZERO-TOLERANCE RECONCILIATION</span>
-          <h2>Extract BUY &amp; SELL Gold PDFs with Gemini / ChatGPT Skills</h2>
+          <span className="gold-section-kicker">AI PDF &amp; IMAGE ANALYSER · ZERO-TOLERANCE RECONCILIATION</span>
+          <h2>Extract BUY &amp; SELL Gold PDFs or Photos with Gemini / ChatGPT Skills</h2>
           <p>
-            Analyze receipt PDFs directly via Gemini/OpenAI or run our official repository skill inside Google Gemini Gems or ChatGPT Custom GPT to produce tightly verified Excel workbooks.
+            Upload receipt PDFs or photos (JPG, PNG, WEBP, HEIC) directly via Gemini or run our official repository skill inside Google Gemini Gems or ChatGPT Custom GPT to produce tightly verified Excel workbooks.
           </p>
         </div>
         <div className="gold-ai-tabs" role="tablist">
@@ -260,7 +260,7 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
             onClick={() => setActiveTab('pdf')}
           >
             <FileText size={15} />
-            Direct PDF Analyser
+            PDF / Image Analyser
           </button>
           <button
             type="button"
@@ -296,16 +296,47 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
         <div className="gold-ai-panel">
           <form onSubmit={handleAnalyzePdf} className="gold-ai-form-grid">
             <label className="gold-ai-field">
-              <span>Gold Receipt / Statement PDF *</span>
+              <span>Gold Receipt PDF or Image(s) *</span>
               <input
                 type="file"
-                accept=".pdf,application/pdf"
+                multiple
+                accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,application/pdf,image/png,image/jpeg,image/webp,image/heic,image/heif"
                 onChange={(e) => {
-                  setPdfFile(e.target.files?.[0] || null);
+                  const picked = Array.from(e.target.files || []);
+                  setSelectedFiles(picked);
                   setAnalysis(null);
                   setStudioStatus({ state: 'idle', message: '' });
                 }}
               />
+              {selectedFiles.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.4rem' }}>
+                  {selectedFiles.map((f, idx) => (
+                    <span
+                      key={`${f.name}-${idx}`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        fontSize: '0.72rem',
+                        padding: '0.2rem 0.5rem',
+                        borderRadius: '999px',
+                        border: '1px solid var(--gold-border)',
+                        background: 'var(--gold-surface-soft)',
+                      }}
+                    >
+                      <span>{f.name} ({Math.max(1, Math.round(f.size / 1024))} KB)</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${f.name}`}
+                        onClick={() => setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                        style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, lineHeight: 1 }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </label>
             <label className="gold-ai-field">
               <span>Default Owner Name</span>
@@ -335,18 +366,18 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
               />
             </label>
             <div className="gold-ai-actions-row">
-              <button type="submit" className="gold-btn gold-btn-gold" disabled={!pdfFile || analyzing}>
+              <button type="submit" className="gold-btn gold-btn-gold" disabled={!selectedFiles.length || analyzing}>
                 <Sparkles size={15} />
-                {analyzing ? 'Analyzing PDF…' : 'Analyze PDF'}
+                {analyzing ? 'Analyzing…' : 'Analyze PDF / Images'}
               </button>
               {analysis?.promptForExternalAi && (
                 <button
                   type="button"
                   className="gold-btn"
-                  onClick={() => copyText('prompt', analysis.promptForExternalAi, 'Gemini/ChatGPT PDF prompt + extracted text')}
+                  onClick={() => copyText('prompt', analysis.promptForExternalAi, 'Gemini/ChatGPT prompt + extracted text')}
                 >
                   {copiedKey === 'prompt' ? <Check size={15} /> : <Copy size={15} />}
-                  Copy Prompt + Extracted PDF Text for Gemini / ChatGPT
+                  Copy Prompt + Extracted Text for Gemini / ChatGPT
                 </button>
               )}
             </div>
@@ -542,8 +573,8 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
                 <h3>How to use with Google Gemini (Gems)</h3>
                 <ol>
                   <li>Click <strong>Copy Gemini Gem Instructions</strong> above (or open <code>diy-tools/skills/gold-inventory-from-pdf/GEMINI_GEM_INSTRUCTIONS.md</code> in this repo).</li>
-                  <li>Go to <strong>gemini.google.com → Explore Gems → New Gem</strong>, name it <em>RK Gold PDF Auditor</em>, and paste the instructions.</li>
-                  <li>Attach your gold purchase / digital gold / sell PDF statements (even multi-page scans).</li>
+                  <li>Go to <strong>gemini.google.com → Explore Gems → New Gem</strong>, name it <em>FinVault Gold PDF &amp; Image Auditor</em>, and paste the instructions.</li>
+                  <li>Attach your gold purchase / digital gold / sell PDF statements or receipt photos (JPG, PNG, WEBP, HEIC).</li>
                   <li>Ask Gemini: <em>"Extract all BUY and SELL gold transactions using strict zero-tolerance JSON"</em> (or request the 34-column `.xlsx`).</li>
                   <li>Paste Gemini&apos;s JSON into the <strong>Paste AI JSON → Excel</strong> tab here (or upload the `.xlsx` directly below) — the backend enforces exact ₹0.01 math &amp; zero OOXML date errors before importing.</li>
                 </ol>
@@ -555,7 +586,7 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
                   <li>Click <strong>Copy ChatGPT Custom GPT Instructions</strong> (or download the <code>.zip</code> skill bundle containing <code>SKILL.md</code> and the blank template).</li>
                   <li>Open <strong>ChatGPT → Explore GPTs → Create → Configure</strong>, paste the instructions, and enable <strong>Code Interpreter &amp; Data Analysis</strong>.</li>
                   <li>Optionally upload <code>gold_inventory_template.xlsx</code> and <code>SKILL.md</code> into the GPT&apos;s Knowledge files.</li>
-                  <li>Drop your PDF bills/statements and ask ChatGPT to return the validated <code>.xlsx</code> workbook (sheet 1: <code>Gold Holdings</code>, sheet 2: <code>Review</code>) or strict JSON.</li>
+                  <li>Drop your PDF bills/statements or receipt photos (JPG, PNG, WEBP, HEIC) and ask ChatGPT to return the validated <code>.xlsx</code> workbook (sheet 1: <code>Gold Holdings</code>, sheet 2: <code>Review</code>) or strict JSON.</li>
                   <li>Upload the generated `.xlsx` below or paste the JSON here to verify and store into your encrypted Gold Inventory.</li>
                 </ol>
               </div>

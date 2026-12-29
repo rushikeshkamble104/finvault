@@ -41,10 +41,15 @@ public class LockedRequirementService {
 
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> loadDecryptedSecretsIfUnlocked() {
-        if (!vaultCrypto.isUnlocked()) {
+        return loadDecryptedSecretsIfUnlocked(null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> loadDecryptedSecretsIfUnlocked(Long userId) {
+        if (!vaultCrypto.isUnlocked(userId)) {
             return List.of();
         }
-        if (vaultCrypto.usingRemoteService() && remoteClient != null) {
+        if (vaultCrypto.usingRemoteService(userId) && remoteClient != null) {
             List<Map<String, Object>> out = new ArrayList<>();
             for (Map<String, Object> row : remoteClient.listDecryptedAll()) {
                 Map<String, Object> copy = row.get("fields") instanceof Map<?, ?> f
@@ -57,13 +62,13 @@ public class LockedRequirementService {
             }
             return out;
         }
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT label, bank_name, product_name, encrypted_payload, iv_b64 FROM vault_secrets"
-        );
+        List<Map<String, Object>> rows = vaultCrypto.isPrimaryUser(userId)
+                ? jdbc.queryForList("SELECT label, bank_name, product_name, encrypted_payload, iv_b64 FROM vault_secrets")
+                : jdbc.queryForList("SELECT label, bank_name, product_name, encrypted_payload, iv_b64 FROM user_vault_secrets WHERE user_id = ?", userId);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) {
             try {
-                String json = vaultCrypto.decrypt((String) r.get("encrypted_payload"), (String) r.get("iv_b64"));
+                String json = vaultCrypto.decrypt(userId, (String) r.get("encrypted_payload"), (String) r.get("iv_b64"));
                 Map<String, Object> map = objectMapper.readValue(json, new TypeReference<>() {});
                 map.put("_label", r.get("label"));
                 map.put("_bank", r.get("bank_name"));
@@ -145,23 +150,41 @@ public class LockedRequirementService {
     }
 
     public List<Map<String, Object>> getPendingUnlockGroups() {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                """
-                SELECT d.id, d.bank_name, d.product_name, d.period_ym, d.file_path_locked,
-                       COALESCE(d.source_subject, fe.subject) AS source_subject,
-                       COALESCE(d.password_hint, fe.body_text) AS stored_hint,
-                       fe.sender AS email_sender
-                FROM documents d
-                LEFT JOIN finance_emails fe ON fe.gmail_message_id = d.gmail_message_id
-                WHERE d.status = 'NEEDS_PASSWORD'
-                ORDER BY d.bank_name ASC, d.product_name ASC, d.period_ym ASC
-                """
-        );
+        return getPendingUnlockGroups(null);
+    }
+
+    public List<Map<String, Object>> getPendingUnlockGroups(Long userId) {
+        List<Map<String, Object>> rows = userId != null
+                ? jdbc.queryForList(
+                        """
+                        SELECT d.id, d.bank_name, d.product_name, d.period_ym, d.file_path_locked,
+                               COALESCE(d.source_subject, fe.subject) AS source_subject,
+                               COALESCE(d.password_hint, fe.body_text) AS stored_hint,
+                               fe.sender AS email_sender
+                        FROM documents d
+                        LEFT JOIN finance_emails fe ON fe.gmail_message_id = d.gmail_message_id AND fe.user_id = d.user_id
+                        WHERE d.status = 'NEEDS_PASSWORD' AND d.user_id = ?
+                        ORDER BY d.bank_name ASC, d.product_name ASC, d.period_ym ASC
+                        """,
+                        userId
+                )
+                : jdbc.queryForList(
+                        """
+                        SELECT d.id, d.bank_name, d.product_name, d.period_ym, d.file_path_locked,
+                               COALESCE(d.source_subject, fe.subject) AS source_subject,
+                               COALESCE(d.password_hint, fe.body_text) AS stored_hint,
+                               fe.sender AS email_sender
+                        FROM documents d
+                        LEFT JOIN finance_emails fe ON fe.gmail_message_id = d.gmail_message_id
+                        WHERE d.status = 'NEEDS_PASSWORD'
+                        ORDER BY d.bank_name ASC, d.product_name ASC, d.period_ym ASC
+                        """
+                );
         if (rows.isEmpty()) {
             return List.of();
         }
 
-        List<Map<String, Object>> decryptedSecrets = loadDecryptedSecretsIfUnlocked();
+        List<Map<String, Object>> decryptedSecrets = loadDecryptedSecretsIfUnlocked(userId);
         Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
 
         for (Map<String, Object> row : rows) {

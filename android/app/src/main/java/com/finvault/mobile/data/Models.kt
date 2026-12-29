@@ -8,7 +8,6 @@ enum class NavTab(val label: String) {
     PORTFOLIO("Portfolio"),
     HOLDINGS("Holdings"),
     TRENDS("Trends"),
-    AGENT("Agent"),
     VAULT("Vault"),
 }
 
@@ -42,6 +41,9 @@ data class FinanceTransaction(
     val txnType: String, // DEBIT | CREDIT
     val category: String = "Uncategorized",
     val source: String = "MANUAL",
+    val bankName: String = "",
+    val sourceLabel: String = "",
+    val isCreditCard: Boolean = false,
 )
 
 data class CreditCardCycle(
@@ -97,10 +99,51 @@ data class PortfolioSummary(
     val utilizationPct: Double get() = if (totalLimit > 0.0) (totalDue / totalLimit) * 100.0 else 0.0
 }
 
-data class ChatMessage(
-    val isUser: Boolean,
-    val text: String,
-    val meta: String = "",
+data class GoldHoldingSummary(
+    val id: Long = 0L,
+    val personName: String,
+    val purchaseDate: String,
+    val purchaseWeightGrams: Double,
+    val purity: String,
+    val transactionType: String,
+    val itemDescription: String,
+    val purchaseAmount: Double,
+    val currentValue: Double,
+    val profitLoss: Double,
+)
+
+data class BudgetPlanSummary(
+    val monthKey: String,
+    val monthlyIncome: Double,
+    val needsTarget: Double,
+    val wantsTarget: Double,
+    val investmentsTarget: Double,
+    val needsSpent: Double,
+    val wantsSpent: Double,
+    val investmentsSpent: Double,
+    val cashBalance: Double,
+    val source: String,
+)
+
+data class SyncMeta(
+    val lastSyncedAt: String = "",
+    val accountEmail: String = "",
+    val accountDisplayName: String = "",
+)
+
+data class InsightItem(
+    val title: String,
+    val detail: String,
+    val severity: String = "info",
+)
+
+data class SyncedInsights(
+    val portfolioSummary: String = "",
+    val portfolioSuggestions: List<InsightItem> = emptyList(),
+    val portfolioAnomalies: List<InsightItem> = emptyList(),
+    val budgetHealthScore: Int = -1,
+    val budgetSummary: String = "",
+    val budgetRecommendations: List<InsightItem> = emptyList(),
 )
 
 fun formatINR(value: Double): String {

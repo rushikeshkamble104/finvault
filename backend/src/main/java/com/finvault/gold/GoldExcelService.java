@@ -415,7 +415,10 @@ public class GoldExcelService {
         }
         if (historicalRate != null) {
             BigDecimal rateTimesWeight = historicalRate.multiply(netWeight).setScale(2, RoundingMode.HALF_UP);
-            if (rateTimesWeight.subtract(basis).abs().compareTo(new BigDecimal("0.01")) > 0) {
+            boolean documentedRounding = "variance-recorded".equals(jsonString(details, "receiptArithmeticStatus"))
+                    && !jsonString(details, "receiptArithmeticNote").isBlank();
+            BigDecimal tolerance = documentedRounding ? new BigDecimal("1.00") : new BigDecimal("0.01");
+            if (rateTimesWeight.subtract(basis).abs().compareTo(tolerance) > 0) {
                 throw rowError(rowNumber, "Purchase Amount does not reconcile to net gold weight multiplied by the printed historical gold rate.");
             }
         } else if (source.equals("verifiedRateTimesNetWeight")) {

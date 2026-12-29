@@ -71,10 +71,15 @@ export FINVAULT_VAULT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_h
   ```
 
 The Desktop app automatically:
-1. Generates ephemeral `X-FinVault-Token` secrets per session.
-2. Starts `vault-service` (`:8002`), `worker` (`:8001`), and `finvault-backend` (`:8085`).
-3. Locks the vault on OS sleep, screen lock, or `Cmd/Ctrl+L`.
-4. Provides native Finder/Explorer pickers for MailCraft/MBOX/PDF imports and `.fvault` backups.
+1. Bundles the compiled backend JAR, `worker`, `vault-service`, and setup docs inside the app package.
+2. Remembers your last open page, theme, and window size/position across restarts, with an optional **Launch FinVault at Login** toggle in **Settings → General & Security**.
+3. Runs a built-in **First-Run Setup Check** if Java 21+, PostgreSQL 16+, or Python are missing — offering one-click guided installation (with explicit confirmation prompt) or direct setup links before starting FinVault.
+4. Generates ephemeral `X-FinVault-Token` secrets per session and starts local services (`:8002`, `:8001`, `:8085`) automatically.
+5. Lets you **Enable / Disable Mobile Sync** (`finvault-sync-v1`, AES-256-GCM over Wi-Fi port `8086`) right inside **Settings → General & Security** — turning it off immediately closes the sync port.
+6. Locks the vault on OS sleep, screen lock, or `Cmd/Ctrl+L`.
+7. Provides native Finder/Explorer pickers for MailCraft/MBOX/PDF imports and `.fvault` backups.
+
+> **macOS Gatekeeper:** For unsigned local/GitHub builds, run `xattr -dr com.apple.quarantine /Applications/FinVault.app` once if macOS reports the app is damaged or from an unidentified developer.
 
 ### Option B — CLI Dev Mode
 
@@ -104,12 +109,12 @@ npm --prefix frontend run dev
 ./android/gradlew -p android testDebugUnitTest assembleDebug
 
 # Install & launch on connected phone or running Android Emulator
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r android/app/build/outputs/apk/debug/finvault.apk
 adb shell am start -n com.finvault.mobile/.MainActivity
 ```
 
 * **Standalone Mode (Default):** Works immediately with zero PC or internet required.
-* **Paired Desktop Mode:** Open the **Vault** tab → **Desktop Companion Sync** → enter `http://10.0.2.2:8085` (Android Emulator) or your HTTPS LAN URL (physical phone) + `X-FinVault-Token`.
+* **Encrypted Wi-Fi Sync (`finvault-sync-v1`):** Enable **Mobile Device Sync** in Desktop **Settings → General & Security**, click **Generate 6-Digit Pairing Code**, then open Android **Offline → Vault → Pair With Mac (Wi-Fi)** and enter the shown IP, port (`8086`), and code. All snapshots transfer encrypted with AES-256-GCM and save locally in SQLite (no plaintext HTTP exposure).
 * **Offline `.fvault` Backup:** On Desktop, open **Vault → Export .fvault**. Copy the encrypted file to Android and import via **Vault → Import .fvault Backup**.
 
 ---

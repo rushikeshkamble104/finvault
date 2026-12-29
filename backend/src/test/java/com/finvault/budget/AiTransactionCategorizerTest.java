@@ -39,7 +39,11 @@ class AiTransactionCategorizerTest {
         when(jdbc.queryForList(contains("GROUP BY merchant, txn_type"), eq(1L))).thenReturn(candidates);
         when(ollama.answerJson(anyString(), anyString(), anyInt(), anyInt(), any()))
                 .thenReturn("{\"items\":[{\"id\":0,\"category\":\"Groceries\"},{\"id\":1,\"category\":\"SKIP\"}]}");
-        when(jdbc.update(startsWith("UPDATE transactions SET category"), anyString(), eq(1L), anyString(), anyString()))
+        when(jdbc.update(contains("SET category = ?, category_status = 'AI'"), anyString(), eq(1L), anyString(), anyString()))
+                .thenReturn(1);
+        when(jdbc.update(contains("SET category = ?, category_status = ?"), anyString(), anyString(), eq(1L), anyString(), anyString()))
+                .thenReturn(200);
+        when(jdbc.update(contains("SET category = ?, category_status = 'AI_UNCERTAIN'"), anyString(), eq(1L), anyString(), anyString()))
                 .thenReturn(1);
 
         AiTransactionCategorizerService svc = new AiTransactionCategorizerService(jdbc, ollama, rules, new ObjectMapper());
@@ -64,6 +68,9 @@ class AiTransactionCategorizerTest {
         assertThat(AiTransactionCategorizerService.isNoiseMerchant("ICICI Bank Card")).isTrue();
         assertThat(AiTransactionCategorizerService.isNoiseMerchant("every step")).isTrue();
         assertThat(AiTransactionCategorizerService.isNoiseMerchant("UPI: 1234567890")).isTrue();
+        assertThat(AiTransactionCategorizerService.isNoiseMerchant("q476278488@ybl")).isTrue();
+        assertThat(AiTransactionCategorizerService.isNoiseMerchant("*********tv94@ptys")).isTrue();
+        assertThat(AiTransactionCategorizerService.isNoiseMerchant("paytmqr16tupwfb")).isTrue();
         assertThat(AiTransactionCategorizerService.isNoiseMerchant("Ather Energy Limited")).isFalse();
         assertThat(AiTransactionCategorizerService.isNoiseMerchant("HungerBox")).isFalse();
     }

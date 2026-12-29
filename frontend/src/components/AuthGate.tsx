@@ -67,10 +67,14 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
   const [cooldownSec, setCooldownSec] = useState(0);
 
   useEffect(() => {
+    const serverHint = status.email || status.username || '';
+    if (serverHint) {
+      window.localStorage.setItem(LAST_IDENTIFIER_KEY, serverHint);
+    }
     if (remembered && !identifier) {
       setIdentifier(remembered);
     }
-  }, [remembered, identifier]);
+  }, [status.email, status.username, remembered, identifier]);
 
   useEffect(() => {
     if (!status.hasAccount) {
@@ -197,7 +201,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
             </h1>
             <p className="truncate text-[12px] text-[var(--fv-ink-muted)]">
               {mode === 'register'
-                ? 'PBKDF2 (600k rounds) · PIN lock · Encrypted personal ledger'
+                ? 'Private personal finance & secure vault'
                 : mode === 'pin' && identifier
                   ? `Account: ${identifier}`
                   : 'Encrypted local & multi-device wealth hub'}
@@ -509,7 +513,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
             >
               <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
-                Generates a per-user AES-256-GCM wrapped vault key in-browser (600,000 PBKDF2 rounds) with SHA-256 HttpOnly cookie sessions.
+                Your data and vault are encrypted privately for your account.
               </span>
             </div>
 

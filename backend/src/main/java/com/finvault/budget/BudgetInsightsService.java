@@ -118,7 +118,7 @@ public class BudgetInsightsService {
                         SELECT
                           COALESCE(SUM(CASE WHEN txn_type = 'CREDIT' THEN amount ELSE 0 END), 0) AS income,
                           COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' AND COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized') = 'Uncategorized' THEN 1 ELSE 0 END), 0) AS uncat_cnt,
-                          COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' AND LOWER(TRIM(COALESCE(merchant, ''))) IN
+                          COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' AND COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized') = 'Uncategorized' AND LOWER(TRIM(COALESCE(merchant, ''))) IN
                             ('customer','bank/card alert','au bank card','icici bank card','every step','every step of the way','upi transfer','idfc first bank','credit card bill payment','bank')
                             THEN 1 ELSE 0 END), 0) AS placeholder_cnt
                         FROM transactions
@@ -131,7 +131,7 @@ public class BudgetInsightsService {
                         SELECT
                           COALESCE(SUM(CASE WHEN txn_type = 'CREDIT' THEN amount ELSE 0 END), 0) AS income,
                           COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' AND COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized') = 'Uncategorized' THEN 1 ELSE 0 END), 0) AS uncat_cnt,
-                          COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' AND LOWER(TRIM(COALESCE(merchant, ''))) IN
+                          COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' AND COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized') = 'Uncategorized' AND LOWER(TRIM(COALESCE(merchant, ''))) IN
                             ('customer','bank/card alert','au bank card','icici bank card','every step','every step of the way','upi transfer','idfc first bank','credit card bill payment','bank')
                             THEN 1 ELSE 0 END), 0) AS placeholder_cnt
                         FROM transactions
