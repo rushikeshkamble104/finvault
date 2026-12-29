@@ -48,7 +48,7 @@ export function VaultBanner({ initialized, unlocked, onRefresh }: VaultBannerPro
       >
         <div className="flex items-center gap-2 text-[var(--fv-accent)]">
           <Unlock className="h-3.5 w-3.5" />
-          <span>AES-256-GCM Vault unlocked locally. Identity, cards &amp; tokens stay on this device.</span>
+          <span>Vault unlocked. Your identity and card details stay private on this device.</span>
         </div>
         <button
           onClick={handleLock}

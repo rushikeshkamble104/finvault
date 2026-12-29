@@ -4,12 +4,22 @@ copyright: Copyright © 2026 FinVault Contributors
 directories:
   output: release
   buildResources: build
+afterPack: scripts/after-pack-sign.js
 files:
   - main.js
   - preload.js
+  - updater.js
+  - state.js
+  - setup.js
+  - setup-ui.html
   - renderer/**/*
   - build/icon.png
   - build/icon.ico
+extraResources:
+  - from: resources/finvault-services
+    to: finvault-services
+    filter:
+      - '**/*'
 mac:
   category: public.app-category.finance
   icon: build/icon.icns

@@ -39,7 +39,8 @@ public class AiTransactionCategorizerService {
             "customer", "dear customer", "valued customer", "cardmember", "cardholder",
             "bank/card alert", "au bank card", "icici bank card", "idfc first bank",
             "credit card bill payment", "every step", "every step of the way",
-            "upi transfer", "bank", "cash", "unknown", "first", "dev", "n/a", "ltd"
+            "upi transfer", "bank", "cash", "unknown", "first", "dev", "n/a", "ltd",
+            "hdfc bank", "icici bank", "axis bank"
     );
 
     private static final Set<String> ALLOWED_CATEGORIES = Set.of(
@@ -222,13 +223,15 @@ public class AiTransactionCategorizerService {
             }
             activeModel.set(ollama.resolveActiveModel());
 
-            // Gather ALL distinct uncategorized merchants ordered by total spend impact
+            // Gather ALL distinct uncategorized PENDING merchants ordered by total spend impact
             List<Map<String, Object>> candidates = userId != null
                     ? jdbc.queryForList(
                             """
                             SELECT merchant, txn_type, COUNT(*) AS cnt, ROUND(AVG(amount), 0) AS avg_amt, ROUND(SUM(amount), 0) AS total_amt
                             FROM transactions
-                            WHERE user_id = ? AND category = 'Uncategorized' AND merchant IS NOT NULL AND TRIM(merchant) <> ''
+                            WHERE user_id = ? AND category = 'Uncategorized'
+                              AND COALESCE(category_status, 'PENDING') = 'PENDING'
+                              AND merchant IS NOT NULL AND TRIM(merchant) <> ''
                             GROUP BY merchant, txn_type
                             ORDER BY total_amt DESC
                             """,
@@ -238,7 +241,9 @@ public class AiTransactionCategorizerService {
                             """
                             SELECT merchant, txn_type, COUNT(*) AS cnt, ROUND(AVG(amount), 0) AS avg_amt, ROUND(SUM(amount), 0) AS total_amt
                             FROM transactions
-                            WHERE category = 'Uncategorized' AND merchant IS NOT NULL AND TRIM(merchant) <> ''
+                            WHERE category = 'Uncategorized'
+                              AND COALESCE(category_status, 'PENDING') = 'PENDING'
+                              AND merchant IS NOT NULL AND TRIM(merchant) <> ''
                             GROUP BY merchant, txn_type
                             ORDER BY total_amt DESC
                             """
@@ -249,8 +254,23 @@ public class AiTransactionCategorizerService {
             int actionTxns = 0;
             for (Map<String, Object> row : candidates) {
                 String m = String.valueOf(row.get("merchant")).trim();
+                String tt = String.valueOf(row.get("txn_type"));
                 int cnt = ((Number) row.get("cnt")).intValue();
                 if (isNoiseMerchant(m)) {
+                    // Move unidentifiable generic/opaque rows to Other Expense/Income once so they aren't re-reviewed forever.
+                    String fallbackCat = "CREDIT".equalsIgnoreCase(tt) ? "Other Income" : "Other Expense";
+                    String st = isNoMerchantAlert(m) ? "NO_MERCHANT_IN_ALERT" : "AI_UNCERTAIN";
+                    if (userId != null) {
+                        jdbc.update(
+                                "UPDATE transactions SET category = ?, category_status = ? WHERE user_id = ? AND merchant = ? AND txn_type = ? AND category = 'Uncategorized' AND COALESCE(category_status, 'PENDING') = 'PENDING'",
+                                fallbackCat, st, userId, m, tt
+                        );
+                    } else {
+                        jdbc.update(
+                                "UPDATE transactions SET category = ?, category_status = ? WHERE merchant = ? AND txn_type = ? AND category = 'Uncategorized' AND COALESCE(category_status, 'PENDING') = 'PENDING'",
+                                fallbackCat, st, m, tt
+                        );
+                    }
                     noise += cnt;
                     continue;
                 }
@@ -266,7 +286,9 @@ public class AiTransactionCategorizerService {
             batchesTotal.set(totalBatches);
 
             if (actionable.isEmpty()) {
-                currentStage.set(noise > 0 ? "Only generic alert labels remain (re-sync mail to extract merchants)" : "All transactions categorized");
+                currentStage.set(noise > 0
+                        ? "Completed — moved " + noise + " generic/opaque alert(s) to Other (won't re-review)"
+                        : "All transactions categorized");
                 status.set("COMPLETED");
                 return;
             }
@@ -315,6 +337,7 @@ public class AiTransactionCategorizerService {
                 currentStage.set("Analyzing batch " + (batchesDone.get() + 1) + "/" + totalBatches + " (" + actionable.size() + " real merchants)");
 
                 Map<Integer, String> resolvedCats = new HashMap<>();
+                boolean batchSucceeded = false;
                 try {
                     String reply = ollama.answerJson(
                             systemPrompt,
@@ -332,6 +355,7 @@ public class AiTransactionCategorizerService {
                     JsonNode root = objectMapper.readTree(stripFences(reply));
                     JsonNode arr = root.isArray() ? root : root.path("items");
                     if (arr.isArray()) {
+                        batchSucceeded = true;
                         for (JsonNode item : arr) {
                             String cat = item.path("category").asText("").trim();
                             if (cat.isEmpty() || "SKIP".equalsIgnoreCase(cat) || !ALLOWED_CATEGORIES.contains(cat)) {
@@ -385,21 +409,33 @@ public class AiTransactionCategorizerService {
                     if (cat != null) {
                         int updated = userId != null
                                 ? jdbc.update(
-                                        "UPDATE transactions SET category = ? WHERE user_id = ? AND merchant = ? AND txn_type = ? AND category = 'Uncategorized'",
+                                        "UPDATE transactions SET category = ?, category_status = 'AI' WHERE user_id = ? AND merchant = ? AND txn_type = ? AND category = 'Uncategorized'",
                                         cat, userId, dbMerchant, txnType
                                 )
                                 : jdbc.update(
-                                        "UPDATE transactions SET category = ? WHERE merchant = ? AND txn_type = ? AND category = 'Uncategorized'",
+                                        "UPDATE transactions SET category = ?, category_status = 'AI' WHERE merchant = ? AND txn_type = ? AND category = 'Uncategorized'",
                                         cat, dbMerchant, txnType
                                 );
                         if (updated > 0) {
                             txnsUpdated.addAndGet(updated);
                             if (recentMappings.size() >= 18) recentMappings.remove(recentMappings.size() - 1);
                             recentMappings.add(0, Map.of("merchant", dbMerchant, "category", cat, "txns", updated));
-                            // Do NOT auto-insert unreviewed 4B model guesses into global category_rules —
-                            // prevents a single misclassified timestamped/abbreviated merchant from poisoning future syncs.
                         }
-                    } else {
+                    } else if (batchSucceeded) {
+                        // Persist AI_UNCERTAIN resolution into Other Expense/Income so users don't re-review the same rows forever.
+                        // Only persist when Ollama actually returned a valid JSON batch response (never on network timeout/error).
+                        String fallbackCat = "CREDIT".equalsIgnoreCase(txnType) ? "Other Income" : "Other Expense";
+                        if (userId != null) {
+                            jdbc.update(
+                                    "UPDATE transactions SET category = ?, category_status = 'AI_UNCERTAIN' WHERE user_id = ? AND merchant = ? AND txn_type = ? AND category = 'Uncategorized' AND COALESCE(category_status, 'PENDING') = 'PENDING'",
+                                    fallbackCat, userId, dbMerchant, txnType
+                            );
+                        } else {
+                            jdbc.update(
+                                    "UPDATE transactions SET category = ?, category_status = 'AI_UNCERTAIN' WHERE merchant = ? AND txn_type = ? AND category = 'Uncategorized' AND COALESCE(category_status, 'PENDING') = 'PENDING'",
+                                    fallbackCat, dbMerchant, txnType
+                            );
+                        }
                         skippedUncertain.addAndGet(cnt);
                     }
                     merchantsProcessed.incrementAndGet();
@@ -428,16 +464,30 @@ public class AiTransactionCategorizerService {
         }
     }
 
-    static boolean isNoiseMerchant(String raw) {
+    static boolean isNoMerchantAlert(String raw) {
         if (raw == null) return true;
-        String m = raw.trim();
-        String lower = m.toLowerCase(Locale.ROOT);
-        if (m.length() < 3 || NOISE_MERCHANTS.contains(lower)) return true;
-        return lower.matches("^upi:\\s*\\d+$")
-                || lower.matches("^bank/\\d+.*")
-                || lower.startsWith("nav of ")
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        return lower.length() < 3
+                || NOISE_MERCHANTS.contains(lower)
                 || lower.startsWith("our toll-free")
                 || lower.startsWith("every step")
+                || lower.startsWith("nav of ")
+                || lower.startsWith("mail to ");
+    }
+
+    static boolean isNoiseMerchant(String raw) {
+        if (isNoMerchantAlert(raw)) return true;
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        return lower.matches("^upi[:\\s-]*\\d+.*")
+                || lower.matches("^(?:upi:\\s*)?q\\d+@[a-z0-9]+$")
+                || lower.matches("^(?:upi:\\s*)?\\d{8,}@[a-z0-9]*$")
+                || lower.matches("^(?:upi:\\s*)?paytm(?:-|\\s)?\\d+@?.*")
+                || lower.matches("^(?:upi:\\s*)?paytmqr[a-z0-9]+.*")
+                || lower.matches("^(?:upi:\\s*)?gpay-\\d+.*")
+                || lower.matches("^\\*{3,}.*@.*")
+                || lower.startsWith("bharatpe")
+                || lower.matches("^pay\\d+@.*")
+                || lower.matches("^bank/\\d+.*")
                 || lower.matches("^\\d{2}[/-]\\d{2}[/-]\\d{2,4}$");
     }
 

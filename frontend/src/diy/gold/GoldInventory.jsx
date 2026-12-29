@@ -1795,6 +1795,14 @@ export default function GoldInventory() {
             <option value="weight-desc">Heaviest weight</option>
             <option value="pnl-desc">Highest P&amp;L %</option>
           </select>
+          <button
+            className="gold-btn gold-btn-gold"
+            type="button"
+            onClick={handleExportExcel}
+            disabled={valuedHoldings.length === 0}
+          >
+            Export Excel
+          </button>
           <button className="gold-btn" type="button" onClick={loadHoldings} disabled={loadingHoldings || !userId}>
             {loadingHoldings ? 'Refreshing…' : 'Refresh'}
           </button>

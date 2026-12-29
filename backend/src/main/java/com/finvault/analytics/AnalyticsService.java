@@ -1,5 +1,6 @@
 package com.finvault.analytics;
 
+import com.finvault.transactions.TransactionBankSql;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -195,28 +196,9 @@ public class AnalyticsService {
     private static final Pattern YEAR_PATTERN = Pattern.compile("^(\\d{4})$");
     private static final Pattern MONTH_PATTERN = Pattern.compile("^(0[1-9]|1[0-2])$");
 
-    private static final String SOURCE_JOIN_SQL =
-            """
-            LEFT JOIN documents d ON d.id = t.document_id
-            LEFT JOIN (
-                SELECT DISTINCT ON (document_id) document_id, card_name
-                FROM credit_card_cycles
-                WHERE document_id IS NOT NULL
-                ORDER BY document_id, id DESC
-            ) c ON c.document_id = d.id
-            """;
+    private static final String SOURCE_JOIN_SQL = TransactionBankSql.JOINS_SQL;
 
-    private static final String SOURCE_LABEL_SQL =
-            """
-            COALESCE(
-                NULLIF(c.card_name, ''),
-                CASE
-                    WHEN d.bank_name IS NOT NULL THEN REPLACE(d.bank_name, '_', ' ') || ' · ' || REPLACE(d.product_name, '_', ' ')
-                    WHEN t.source = 'MANUAL' THEN 'Manual Entry'
-                    ELSE 'Email Alert'
-                END
-            )
-            """;
+    private static final String SOURCE_LABEL_SQL = TransactionBankSql.SOURCE_LABEL_EXPR;
 
     public Map<String, Object> getTrendsOverview() {
         return getTrendsOverview(null, null, null, null, null);
@@ -291,18 +273,22 @@ public class AnalyticsService {
         appendDateFilters(sourceSeriesSql, sourceSeriesParams, year, null);
 
         List<Map<String, Object>> bySourceMonthly = jdbc.queryForList(
-                "SELECT TO_CHAR(date_trunc('month', t.txn_date), 'YYYY-MM') AS month, "
+                "SELECT month, source_label, bank_name, product_name, is_credit_card, "
+                        + "COALESCE(SUM(CASE WHEN txn_type = 'CREDIT' THEN amount ELSE 0 END), 0) AS income, "
+                        + "COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' THEN amount ELSE 0 END), 0) AS spend "
+                        + "FROM ( "
+                        + "SELECT TO_CHAR(date_trunc('month', t.txn_date), 'YYYY-MM') AS month, "
                         + SOURCE_LABEL_SQL + " AS source_label, "
-                        + "COALESCE(d.bank_name, 'OTHER') AS bank_name, "
-                        + "COALESCE(d.product_name, t.source) AS product_name, "
-                        + "(UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL) AS is_credit_card, "
-                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'CREDIT' THEN t.amount ELSE 0 END), 0) AS income, "
-                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'DEBIT' THEN t.amount ELSE 0 END), 0) AS spend "
+                        + TransactionBankSql.EFFECTIVE_BANK_EXPR + " AS bank_name, "
+                        + "COALESCE(d.product_name, CASE WHEN " + TransactionBankSql.IS_CREDIT_CARD_EXPR + " THEN 'Credit_Card' ELSE 'Bank_Account' END) AS product_name, "
+                        + TransactionBankSql.IS_CREDIT_CARD_EXPR + " AS is_credit_card, "
+                        + "t.txn_type, t.amount "
                         + "FROM transactions t "
                         + SOURCE_JOIN_SQL
                         + sourceSeriesSql
-                        + " GROUP BY date_trunc('month', t.txn_date), " + SOURCE_LABEL_SQL + ", d.bank_name, d.product_name, t.source, c.document_id "
-                        + " ORDER BY date_trunc('month', t.txn_date) ASC, source_label ASC",
+                        + " ) s "
+                        + "GROUP BY month, source_label, bank_name, product_name, is_credit_card "
+                        + "ORDER BY month ASC, source_label ASC",
                 sourceSeriesParams.toArray()
         );
 
@@ -341,15 +327,15 @@ public class AnalyticsService {
             String card
     ) {
         if (bank != null && !bank.isBlank()) {
-            sql.append(" AND LOWER(COALESCE(d.bank_name, '')) = ?");
+            sql.append(" AND LOWER(").append(TransactionBankSql.EFFECTIVE_BANK_EXPR).append(") = ?");
             params.add(bank.trim().toLowerCase());
         }
         if (accountType != null && !accountType.isBlank()) {
             String norm = accountType.trim().toUpperCase();
             if ("CREDIT_CARD".equals(norm)) {
-                sql.append(" AND (UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL)");
+                sql.append(" AND ").append(TransactionBankSql.IS_CREDIT_CARD_EXPR);
             } else if ("BANK_ACCOUNT".equals(norm)) {
-                sql.append(" AND UPPER(COALESCE(d.product_name, '')) LIKE '%BANK%' AND c.document_id IS NULL");
+                sql.append(" AND NOT ").append(TransactionBankSql.IS_CREDIT_CARD_EXPR);
             }
         }
         if (card != null && !card.isBlank()) {
@@ -450,17 +436,22 @@ public class AnalyticsService {
         appendDateFilters(txnWhere, txnParams, year, null);
 
         List<Map<String, Object>> txnAgg = jdbc.queryForList(
-                "SELECT COALESCE(d.bank_name, 'OTHER') AS bank_name, "
-                        + "COALESCE(d.product_name, t.source) AS product_name, "
-                        + SOURCE_LABEL_SQL + " AS source_label, "
-                        + "BOOL_OR(UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL) AS is_credit_card, "
+                "SELECT bank_name, product_name, source_label, "
+                        + "BOOL_OR(is_credit_card) AS is_credit_card, "
                         + "COUNT(*) AS txn_count, "
-                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'CREDIT' THEN t.amount ELSE 0 END), 0) AS total_income, "
-                        + "COALESCE(SUM(CASE WHEN t.txn_type = 'DEBIT' THEN t.amount ELSE 0 END), 0) AS total_spend "
+                        + "COALESCE(SUM(CASE WHEN txn_type = 'CREDIT' THEN amount ELSE 0 END), 0) AS total_income, "
+                        + "COALESCE(SUM(CASE WHEN txn_type = 'DEBIT' THEN amount ELSE 0 END), 0) AS total_spend "
+                        + "FROM ( "
+                        + "SELECT " + TransactionBankSql.EFFECTIVE_BANK_EXPR + " AS bank_name, "
+                        + "COALESCE(d.product_name, CASE WHEN " + TransactionBankSql.IS_CREDIT_CARD_EXPR + " THEN 'Credit_Card' ELSE 'Bank_Account' END) AS product_name, "
+                        + SOURCE_LABEL_SQL + " AS source_label, "
+                        + TransactionBankSql.IS_CREDIT_CARD_EXPR + " AS is_credit_card, "
+                        + "t.txn_type, t.amount "
                         + "FROM transactions t "
                         + SOURCE_JOIN_SQL
                         + txnWhere
-                        + " GROUP BY COALESCE(d.bank_name, 'OTHER'), COALESCE(d.product_name, t.source), " + SOURCE_LABEL_SQL,
+                        + " ) s "
+                        + "GROUP BY bank_name, product_name, source_label",
                 txnParams.toArray()
         );
 
@@ -527,24 +518,18 @@ public class AnalyticsService {
     private Map<String, Object> buildFilterOptions(Long userId) {
         List<String> banks = userId != null
                 ? jdbc.queryForList(
-                """
-                SELECT DISTINCT bank_name FROM (
-                    SELECT bank_name FROM documents WHERE user_id = ? AND bank_name IS NOT NULL AND bank_name <> ''
-                    UNION
-                    SELECT bank_name FROM credit_card_cycles WHERE user_id = ? AND bank_name IS NOT NULL AND bank_name <> ''
-                ) b
-                ORDER BY bank_name ASC
-                """,
-                String.class, userId, userId)
+                "SELECT DISTINCT bank_name FROM ("
+                        + "SELECT " + TransactionBankSql.EFFECTIVE_BANK_EXPR + " AS bank_name FROM transactions t " + TransactionBankSql.JOINS_SQL + " WHERE t.user_id = ? "
+                        + "UNION SELECT bank_name FROM documents WHERE user_id = ? AND bank_name IS NOT NULL AND bank_name <> '' "
+                        + "UNION SELECT bank_name FROM credit_card_cycles WHERE user_id = ? AND bank_name IS NOT NULL AND bank_name <> ''"
+                        + ") b WHERE bank_name IS NOT NULL AND bank_name <> '' AND bank_name <> 'Other' ORDER BY bank_name ASC",
+                String.class, userId, userId, userId)
                 : jdbc.queryForList(
-                """
-                SELECT DISTINCT bank_name FROM (
-                    SELECT bank_name FROM documents WHERE bank_name IS NOT NULL AND bank_name <> ''
-                    UNION
-                    SELECT bank_name FROM credit_card_cycles WHERE bank_name IS NOT NULL AND bank_name <> ''
-                ) b
-                ORDER BY bank_name ASC
-                """,
+                "SELECT DISTINCT bank_name FROM ("
+                        + "SELECT " + TransactionBankSql.EFFECTIVE_BANK_EXPR + " AS bank_name FROM transactions t " + TransactionBankSql.JOINS_SQL + " "
+                        + "UNION SELECT bank_name FROM documents WHERE bank_name IS NOT NULL AND bank_name <> '' "
+                        + "UNION SELECT bank_name FROM credit_card_cycles WHERE bank_name IS NOT NULL AND bank_name <> ''"
+                        + ") b WHERE bank_name IS NOT NULL AND bank_name <> '' AND bank_name <> 'Other' ORDER BY bank_name ASC",
                 String.class
         );
 

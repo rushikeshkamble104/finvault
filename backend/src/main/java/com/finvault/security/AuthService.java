@@ -358,6 +358,9 @@ public class AuthService {
                 "analysis_jobs",
                 "imap_accounts",
                 "gmail_accounts",
+                "paired_sync_devices",
+                "user_vault_secrets",
+                "user_vault_configs",
                 "user_vault_records",
                 "user_data_keys",
                 "user_sessions"
@@ -439,12 +442,16 @@ public class AuthService {
             out.put("hasPin", p.hasPin());
             out.put("retentionMode", getRetentionMode(p.userId()));
         } else if (hasAccount) {
-            // Expose non-secret quick-unlock hint flag for single-owner UI without leaking credentials
+            // Expose non-secret quick-unlock hint for single-owner UI without leaking multi-user directories
             List<Map<String, Object>> single = jdbc.queryForList(
-                    "SELECT (pin_hash IS NOT NULL AND pin_hash <> '') AS has_pin FROM app_users ORDER BY id ASC LIMIT 2"
+                    "SELECT email, username, display_name, (pin_hash IS NOT NULL AND pin_hash <> '') AS has_pin FROM app_users ORDER BY id ASC LIMIT 2"
             );
             if (single.size() == 1) {
-                out.put("hasPin", Boolean.TRUE.equals(single.get(0).get("has_pin")));
+                Map<String, Object> only = single.get(0);
+                out.put("hasPin", Boolean.TRUE.equals(only.get("has_pin")));
+                out.put("email", only.get("email"));
+                out.put("username", only.get("username"));
+                out.put("displayName", only.get("display_name"));
             }
         }
         return out;

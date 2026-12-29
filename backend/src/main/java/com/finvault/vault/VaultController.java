@@ -47,18 +47,20 @@ public class VaultController {
     }
 
     @GetMapping("/status")
-    public Map<String, Object> status() {
+    public Map<String, Object> status(HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
         return Map.of(
-                "initialized", vaultCrypto.isInitialized(),
-                "unlocked", vaultCrypto.isUnlocked()
+                "initialized", vaultCrypto.isInitialized(userId),
+                "unlocked", vaultCrypto.isUnlocked(userId)
         );
     }
 
     @GetMapping("/readiness")
-    public Map<String, Object> readiness() {
-        boolean initialized = vaultCrypto.isInitialized();
-        boolean unlocked = vaultCrypto.isUnlocked();
-        if (vaultCrypto.usingRemoteService()) {
+    public Map<String, Object> readiness(HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        boolean initialized = vaultCrypto.isInitialized(userId);
+        boolean unlocked = vaultCrypto.isUnlocked(userId);
+        if (vaultCrypto.usingRemoteService(userId)) {
             return remoteClient.readiness();
         }
         if (!unlocked) {
@@ -69,7 +71,7 @@ public class VaultController {
                     "missingFields", List.of("fullName", "dob", "pan", "mobileNumber")
             );
         }
-        Map<String, Object> identity = loadMergedPersonalIdentity();
+        Map<String, Object> identity = loadMergedPersonalIdentity(userId);
         String fullName = str(identity.get("fullName"));
         String dob = str(identity.get("dob")).replaceAll("[^0-9]", "");
         String pan = str(identity.get("pan")).trim();
@@ -100,33 +102,40 @@ public class VaultController {
     }
 
     @GetMapping("/pending-unlocks")
-    public List<Map<String, Object>> pendingUnlocks() {
-        return requirementService.getPendingUnlockGroups();
+    public List<Map<String, Object>> pendingUnlocks(HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        return requirementService.getPendingUnlockGroups(userId);
     }
 
     @GetMapping("/secrets/{id}/reveal")
     public ResponseEntity<?> revealSecret(@PathVariable Long id, HttpServletRequest httpReq) {
-        if (!vaultCrypto.isUnlocked()) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        if (!vaultCrypto.isUnlocked(userId)) {
             return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
         }
         AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
         audit.log("VAULT_REVEAL", principal != null ? principal.username() : "unknown", principal != null ? principal.clientMode() : "", "Revealed secret #" + id);
-        if (vaultCrypto.usingRemoteService()) {
+        if (vaultCrypto.usingRemoteService(userId)) {
             try {
                 return ResponseEntity.ok(remoteClient.revealSecret(id));
             } catch (org.springframework.web.client.HttpClientErrorException.NotFound e) {
                 return ResponseEntity.notFound().build();
             }
         }
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT id, label, bank_name, product_name, encrypted_payload, iv_b64 FROM vault_secrets WHERE id = ?",
-                id
-        );
+        List<Map<String, Object>> rows = vaultCrypto.isPrimaryUser(userId)
+                ? jdbc.queryForList(
+                        "SELECT id, label, bank_name, product_name, encrypted_payload, iv_b64 FROM vault_secrets WHERE id = ?",
+                        id
+                )
+                : jdbc.queryForList(
+                        "SELECT id, label, bank_name, product_name, encrypted_payload, iv_b64 FROM user_vault_secrets WHERE id = ? AND user_id = ?",
+                        id, userId
+                );
         if (rows.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
         Map<String, Object> row = rows.get(0);
-        String json = vaultCrypto.decrypt((String) row.get("encrypted_payload"), (String) row.get("iv_b64"));
+        String json = vaultCrypto.decrypt(userId, (String) row.get("encrypted_payload"), (String) row.get("iv_b64"));
         try {
             Map<String, Object> fields = objectMapper.readValue(json, new TypeReference<>() {});
             Map<String, Object> out = new LinkedHashMap<>();
@@ -142,9 +151,10 @@ public class VaultController {
     }
 
     @PostMapping("/init")
-    public ResponseEntity<Map<String, Object>> init(@RequestBody PassphraseRequest req) {
+    public ResponseEntity<Map<String, Object>> init(@RequestBody PassphraseRequest req, HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
         try {
-            vaultCrypto.initializeVault(req.passphrase());
+            vaultCrypto.initializeVault(userId, req.passphrase());
             return ResponseEntity.ok(Map.of("initialized", true, "unlocked", true));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
@@ -155,11 +165,12 @@ public class VaultController {
 
     @PostMapping("/unlock")
     public ResponseEntity<Map<String, Object>> unlock(@RequestBody PassphraseRequest req, HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
         AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
         String actor = principal != null ? principal.username() : "unknown";
         String mode = principal != null ? principal.clientMode() : "";
         try {
-            boolean ok = vaultCrypto.unlockVault(req.passphrase());
+            boolean ok = vaultCrypto.unlockVault(userId, req.passphrase());
             if (!ok) {
                 audit.log("VAULT_UNLOCK_FAIL", actor, mode, "Invalid Vault passphrase");
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("unlocked", false, "error", "Invalid passphrase"));
@@ -176,26 +187,33 @@ public class VaultController {
 
     @PostMapping("/lock")
     public Map<String, Object> lock(HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
         AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
-        vaultCrypto.lockVault();
+        vaultCrypto.lockVault(userId);
         audit.log("VAULT_LOCK", principal != null ? principal.username() : "unknown", principal != null ? principal.clientMode() : "", "Vault locked");
         return Map.of("unlocked", false);
     }
 
     @GetMapping("/secrets")
-    public ResponseEntity<?> listSecretLabels() {
-        if (!vaultCrypto.isUnlocked()) {
+    public ResponseEntity<?> listSecretLabels(HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        if (!vaultCrypto.isUnlocked(userId)) {
             return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
         }
-        if (vaultCrypto.usingRemoteService()) {
+        if (vaultCrypto.usingRemoteService(userId)) {
             return ResponseEntity.ok(remoteClient.listSecrets());
         }
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT id, label, bank_name, product_name, encrypted_payload, iv_b64, created_at, updated_at FROM vault_secrets ORDER BY label"
-        );
+        List<Map<String, Object>> rows = vaultCrypto.isPrimaryUser(userId)
+                ? jdbc.queryForList(
+                        "SELECT id, label, bank_name, product_name, encrypted_payload, iv_b64, created_at, updated_at FROM vault_secrets ORDER BY label"
+                )
+                : jdbc.queryForList(
+                        "SELECT id, label, bank_name, product_name, encrypted_payload, iv_b64, created_at, updated_at FROM user_vault_secrets WHERE user_id = ? ORDER BY label",
+                        userId
+                );
         List<Map<String, Object>> safeView = new ArrayList<>();
         for (Map<String, Object> row : rows) {
-            String json = vaultCrypto.decrypt((String) row.get("encrypted_payload"), (String) row.get("iv_b64"));
+            String json = vaultCrypto.decrypt(userId, (String) row.get("encrypted_payload"), (String) row.get("iv_b64"));
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", row.get("id"));
             item.put("label", row.get("label"));
@@ -209,68 +227,16 @@ public class VaultController {
     }
 
     @PostMapping("/secrets")
-    public ResponseEntity<?> upsertSecret(@RequestBody SecretRequest req) {
-        if (!vaultCrypto.isUnlocked()) {
+    public ResponseEntity<?> upsertSecret(@RequestBody SecretRequest req, HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        if (!vaultCrypto.isUnlocked(userId)) {
             return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
         }
-        if (vaultCrypto.usingRemoteService()) {
+        if (vaultCrypto.usingRemoteService(userId)) {
             return ResponseEntity.ok(remoteClient.upsertSecret(req.label(), req.bankName(), req.productName(), req.secretJson()));
         }
-        VaultCryptoService.EncryptedPayload encrypted = vaultCrypto.encrypt(req.secretJson());
-        jdbc.update(
-                """
-                INSERT INTO vault_secrets (label, bank_name, product_name, encrypted_payload, iv_b64)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (label) DO UPDATE SET
-                    bank_name = EXCLUDED.bank_name,
-                    product_name = EXCLUDED.product_name,
-                    encrypted_payload = EXCLUDED.encrypted_payload,
-                    iv_b64 = EXCLUDED.iv_b64,
-                    updated_at = NOW()
-                """,
-                req.label(), req.bankName(), req.productName(), encrypted.cipherB64(), encrypted.ivB64()
-        );
-        return ResponseEntity.ok(Map.of("saved", true, "label", req.label()));
-    }
-
-    @DeleteMapping("/secrets/{id}")
-    public ResponseEntity<?> deleteSecret(@PathVariable Long id) {
-        if (!vaultCrypto.isUnlocked()) {
-            return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
-        }
-        if (vaultCrypto.usingRemoteService()) {
-            remoteClient.deleteSecret(id);
-            return ResponseEntity.noContent().build();
-        }
-        jdbc.update("DELETE FROM vault_secrets WHERE id = ?", id);
-        return ResponseEntity.noContent().build();
-    }
-
-    @PostMapping("/secrets/merge")
-    public ResponseEntity<?> mergeSecret(@RequestBody MergeSecretRequest req) {
-        if (!vaultCrypto.isUnlocked()) {
-            return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
-        }
-        if (vaultCrypto.usingRemoteService()) {
-            return ResponseEntity.ok(remoteClient.mergeSecret(req.label(), req.bankName(), req.productName(), req.patch()));
-        }
-        try {
-            Map<String, Object> existing = new LinkedHashMap<>();
-            List<Map<String, Object>> rows = jdbc.queryForList(
-                    "SELECT encrypted_payload, iv_b64 FROM vault_secrets WHERE label = ?",
-                    req.label()
-            );
-            if (!rows.isEmpty()) {
-                String json = vaultCrypto.decrypt((String) rows.get(0).get("encrypted_payload"), (String) rows.get(0).get("iv_b64"));
-                existing.putAll(objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {}));
-            }
-            if (req.patch() != null) {
-                req.patch().forEach((k, v) -> {
-                    if (v != null && !v.toString().isBlank()) existing.put(k, v);
-                });
-            }
-            String mergedJson = objectMapper.writeValueAsString(existing);
-            VaultCryptoService.EncryptedPayload enc = vaultCrypto.encrypt(mergedJson);
+        VaultCryptoService.EncryptedPayload encrypted = vaultCrypto.encrypt(userId, req.secretJson());
+        if (vaultCrypto.isPrimaryUser(userId)) {
             jdbc.update(
                     """
                     INSERT INTO vault_secrets (label, bank_name, product_name, encrypted_payload, iv_b64)
@@ -282,8 +248,104 @@ public class VaultController {
                         iv_b64 = EXCLUDED.iv_b64,
                         updated_at = NOW()
                     """,
-                    req.label(), req.bankName(), req.productName(), enc.cipherB64(), enc.ivB64()
+                    req.label(), req.bankName(), req.productName(), encrypted.cipherB64(), encrypted.ivB64()
             );
+        } else {
+            jdbc.update(
+                    """
+                    INSERT INTO user_vault_secrets (user_id, label, bank_name, product_name, encrypted_payload, iv_b64)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (user_id, label) DO UPDATE SET
+                        bank_name = EXCLUDED.bank_name,
+                        product_name = EXCLUDED.product_name,
+                        encrypted_payload = EXCLUDED.encrypted_payload,
+                        iv_b64 = EXCLUDED.iv_b64,
+                        updated_at = NOW()
+                    """,
+                    userId, req.label(), req.bankName(), req.productName(), encrypted.cipherB64(), encrypted.ivB64()
+            );
+        }
+        return ResponseEntity.ok(Map.of("saved", true, "label", req.label()));
+    }
+
+    @DeleteMapping("/secrets/{id}")
+    public ResponseEntity<?> deleteSecret(@PathVariable Long id, HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        if (!vaultCrypto.isUnlocked(userId)) {
+            return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
+        }
+        if (vaultCrypto.usingRemoteService(userId)) {
+            remoteClient.deleteSecret(id);
+            return ResponseEntity.noContent().build();
+        }
+        if (vaultCrypto.isPrimaryUser(userId)) {
+            jdbc.update("DELETE FROM vault_secrets WHERE id = ?", id);
+        } else {
+            jdbc.update("DELETE FROM user_vault_secrets WHERE id = ? AND user_id = ?", id, userId);
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/secrets/merge")
+    public ResponseEntity<?> mergeSecret(@RequestBody MergeSecretRequest req, HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        if (!vaultCrypto.isUnlocked(userId)) {
+            return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of("error", "Vault is locked"));
+        }
+        if (vaultCrypto.usingRemoteService(userId)) {
+            return ResponseEntity.ok(remoteClient.mergeSecret(req.label(), req.bankName(), req.productName(), req.patch()));
+        }
+        try {
+            Map<String, Object> existing = new LinkedHashMap<>();
+            List<Map<String, Object>> rows = vaultCrypto.isPrimaryUser(userId)
+                    ? jdbc.queryForList(
+                            "SELECT encrypted_payload, iv_b64 FROM vault_secrets WHERE label = ?",
+                            req.label()
+                    )
+                    : jdbc.queryForList(
+                            "SELECT encrypted_payload, iv_b64 FROM user_vault_secrets WHERE user_id = ? AND label = ?",
+                            userId, req.label()
+                    );
+            if (!rows.isEmpty()) {
+                String json = vaultCrypto.decrypt(userId, (String) rows.get(0).get("encrypted_payload"), (String) rows.get(0).get("iv_b64"));
+                existing.putAll(objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {}));
+            }
+            if (req.patch() != null) {
+                req.patch().forEach((k, v) -> {
+                    if (v != null && !v.toString().isBlank()) existing.put(k, v);
+                });
+            }
+            String mergedJson = objectMapper.writeValueAsString(existing);
+            VaultCryptoService.EncryptedPayload enc = vaultCrypto.encrypt(userId, mergedJson);
+            if (vaultCrypto.isPrimaryUser(userId)) {
+                jdbc.update(
+                        """
+                        INSERT INTO vault_secrets (label, bank_name, product_name, encrypted_payload, iv_b64)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT (label) DO UPDATE SET
+                            bank_name = EXCLUDED.bank_name,
+                            product_name = EXCLUDED.product_name,
+                            encrypted_payload = EXCLUDED.encrypted_payload,
+                            iv_b64 = EXCLUDED.iv_b64,
+                            updated_at = NOW()
+                        """,
+                        req.label(), req.bankName(), req.productName(), enc.cipherB64(), enc.ivB64()
+                );
+            } else {
+                jdbc.update(
+                        """
+                        INSERT INTO user_vault_secrets (user_id, label, bank_name, product_name, encrypted_payload, iv_b64)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (user_id, label) DO UPDATE SET
+                            bank_name = EXCLUDED.bank_name,
+                            product_name = EXCLUDED.product_name,
+                            encrypted_payload = EXCLUDED.encrypted_payload,
+                            iv_b64 = EXCLUDED.iv_b64,
+                            updated_at = NOW()
+                        """,
+                        userId, req.label(), req.bankName(), req.productName(), enc.cipherB64(), enc.ivB64()
+                );
+            }
             return ResponseEntity.ok(Map.of("saved", true, "label", req.label()));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("error", "Unable to merge vault secret"));
@@ -305,17 +367,20 @@ public class VaultController {
     @GetMapping("/documents")
     public ResponseEntity<?> vaultDocuments(
             @RequestParam(required = false) String status,
-            @RequestParam(defaultValue = "500") int limit
+            @RequestParam(defaultValue = "500") int limit,
+            HttpServletRequest httpReq
     ) {
-        if (!vaultCrypto.usingRemoteService()) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        if (!vaultCrypto.usingRemoteService(userId)) {
             return ResponseEntity.ok(List.of());
         }
         return ResponseEntity.ok(remoteClient.listVaultDocuments(status, limit));
     }
 
     @GetMapping("/documents/summary")
-    public Map<String, Object> vaultDocumentsSummary() {
-        if (!vaultCrypto.usingRemoteService()) {
+    public Map<String, Object> vaultDocumentsSummary(HttpServletRequest httpReq) {
+        Long userId = com.finvault.security.AuthController.extractUserId(httpReq).orElse(null);
+        if (!vaultCrypto.usingRemoteService(userId)) {
             return Map.of("totals", Map.of("total", 0, "parsed", 0, "needs_password", 0), "breakdown", List.of());
         }
         return remoteClient.vaultDocumentsSummary();
@@ -419,13 +484,18 @@ public class VaultController {
         }
     }
 
-    private Map<String, Object> loadMergedPersonalIdentity() {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT label, encrypted_payload, iv_b64 FROM vault_secrets WHERE label IN ('PRIMARY_PROFILE', 'PERSONAL_IDENTITY') ORDER BY label DESC"
-        );
+    private Map<String, Object> loadMergedPersonalIdentity(Long userId) {
+        List<Map<String, Object>> rows = vaultCrypto.isPrimaryUser(userId)
+                ? jdbc.queryForList(
+                        "SELECT label, encrypted_payload, iv_b64 FROM vault_secrets WHERE label IN ('PRIMARY_PROFILE', 'PERSONAL_IDENTITY') ORDER BY label DESC"
+                )
+                : jdbc.queryForList(
+                        "SELECT label, encrypted_payload, iv_b64 FROM user_vault_secrets WHERE user_id = ? AND label IN ('PRIMARY_PROFILE', 'PERSONAL_IDENTITY') ORDER BY label DESC",
+                        userId
+                );
         Map<String, Object> merged = new LinkedHashMap<>();
         for (Map<String, Object> row : rows) {
-            String json = vaultCrypto.decrypt((String) row.get("encrypted_payload"), (String) row.get("iv_b64"));
+            String json = vaultCrypto.decrypt(userId, (String) row.get("encrypted_payload"), (String) row.get("iv_b64"));
             try {
                 Map<String, Object> map = objectMapper.readValue(json, new TypeReference<>() {});
                 for (Map.Entry<String, Object> e : map.entrySet()) {

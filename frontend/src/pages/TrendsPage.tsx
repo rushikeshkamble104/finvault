@@ -79,8 +79,8 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
   const [ledgerMonth, setLedgerMonth] = useState(currentMonthStr);
   const [txnType, setTxnType] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('');
   const [merchantFilter, setMerchantFilter] = useState('');
+  const [allMerchants, setAllMerchants] = useState<string[]>([]);
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
@@ -125,6 +125,7 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
 
   useEffect(() => {
     api.getTransactionCategories().then(setAllCategories).catch(() => {});
+    api.getTransactionMerchants().then(setAllMerchants).catch(() => {});
   }, []);
 
   const hasCustomDateRange = Boolean(dateFrom || dateTo);
@@ -137,7 +138,6 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
       ledgerMonth !== currentMonthStr ||
       txnType ||
       categoryFilter ||
-      sourceFilter ||
       merchantFilter ||
       searchText ||
       dateFrom ||
@@ -183,7 +183,7 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
         search: debouncedSearch || undefined,
         txnType: txnType || undefined,
         category: categoryFilter || undefined,
-        source: sourceFilter || undefined,
+        merchant: merchantFilter || undefined,
         bank: ledgerBank || undefined,
         accountType: ledgerAccountType || undefined,
         card: ledgerCard || undefined,
@@ -214,7 +214,7 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
     debouncedSearch,
     txnType,
     categoryFilter,
-    sourceFilter,
+    merchantFilter,
     ledgerBank,
     ledgerAccountType,
     ledgerCard,
@@ -282,19 +282,13 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
   }, [allCategories, categories, rawTxns]);
 
   const merchantOptions = useMemo(() => {
-    const counts = new Map<string, number>();
+    const set = new Set<string>(allMerchants);
     rawTxns.forEach((t) => {
-      if (!t.merchant) return;
-      counts.set(t.merchant, (counts.get(t.merchant) ?? 0) + 1);
+      if (t.merchant) set.add(t.merchant);
     });
-    if (merchantFilter && !counts.has(merchantFilter)) {
-      counts.set(merchantFilter, 0);
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 80)
-      .map(([name]) => name);
-  }, [rawTxns, merchantFilter]);
+    if (merchantFilter) set.add(merchantFilter);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [allMerchants, rawTxns, merchantFilter]);
 
   const visibleTxns = useMemo(() => {
     const filtered = rawTxns.filter((t) => {
@@ -400,7 +394,6 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
     setLedgerMonth(currentMonthStr);
     setTxnType('');
     setCategoryFilter('');
-    setSourceFilter('');
     setMerchantFilter('');
     setSearchText('');
     setDebouncedSearch('');
@@ -804,21 +797,9 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
               <option value="">All Cards &amp; Accounts</option>
               {ledgerCardOptions.map((c) => (
                 <option key={`lc_${c.bank_name}_${c.source_label}`} value={c.source_label}>
-                  {humanizeCode(c.bank_name)} · {humanizeCode(c.source_label)}
+                  {humanizeCode(c.source_label)}
                 </option>
               ))}
-            </select>
-
-            <select
-              aria-label="Ledger source filter"
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value)}
-              className="fv-input px-3 py-2 text-[12px]"
-            >
-              <option value="">Fetched Via: All</option>
-              <option value="PDF">PDF Statement</option>
-              <option value="EMAIL_BODY">Email Alert</option>
-              <option value="MANUAL">Manual Entry</option>
             </select>
 
             <div className="grid grid-cols-2 gap-2" title={hasCustomDateRange ? 'Year/Month paused while From/To date range is set' : undefined}>
@@ -953,7 +934,7 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
                 </th>
                 <th className="whitespace-nowrap px-3 py-3 font-medium">
                   <button type="button" onClick={() => toggleSort('source')} className="inline-flex items-center gap-1 hover:text-[var(--fv-ink)]">
-                    Fetched From {sortIcon('source')}
+                    Account / Card {sortIcon('source')}
                   </button>
                 </th>
                 <th className="whitespace-nowrap px-4 py-3 text-right font-medium">
@@ -977,8 +958,7 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
                     <td className="max-w-[260px] truncate px-3 py-2.5 font-medium text-[var(--fv-ink)]">{t.merchant}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-[var(--fv-ink-secondary)]">{t.category}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-[var(--fv-ink-muted)]">
-                      {t.source_label || (t.source === 'EMAIL_BODY' ? 'Bank Alert' : humanizeCode(t.source))}
-                      {t.source_label && t.source && t.source !== 'EMAIL_BODY' ? ` (${t.source === 'PDF' ? 'PDF' : 'Manual'})` : ''}
+                      {t.source_label || (t.bank_name ? humanizeCode(t.bank_name) : 'Other Account')}
                     </td>
                     <td
                       style={{ color: t.txn_type === 'CREDIT' ? 'var(--fv-profit)' : 'var(--fv-danger)' }}

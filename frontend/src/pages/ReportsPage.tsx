@@ -24,7 +24,7 @@ export function ReportsPage({ onDataChanged }: { onDataChanged: () => void }) {
         <FileSpreadsheet className="h-5 w-5 text-[var(--fv-gold)]" />
         <div>
           <h2 className="text-[16px] font-semibold">Excel Reports &amp; Ledger Exports</h2>
-          <p className="text-[12px] text-[var(--fv-ink-muted)]">Generate `.xlsx` workbooks directly from your PostgreSQL ledger.</p>
+          <p className="text-[12px] text-[var(--fv-ink-muted)]">Export Excel (.xlsx) reports from your FinVault data.</p>
         </div>
       </div>
 

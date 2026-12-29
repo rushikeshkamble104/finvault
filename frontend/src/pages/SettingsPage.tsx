@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Archive, Eye, EyeOff, KeyRound, Loader2, Mail, Moon, ShieldAlert, Sun, Trash2, X } from 'lucide-react';
 import { api, EncryptedBackupRow, SecurityAuditEvent } from '../api/client';
+import { AppUpdateCard } from '../components/AppUpdateCard';
+import { DeviceSyncCard } from '../components/DeviceSyncCard';
+import { SystemSetupCard } from '../components/SystemSetupCard';
 import { SyncJobRow } from '../types/finance';
 import { SyncPage } from './SyncPage';
 
@@ -142,6 +145,12 @@ export function SettingsPage({
             </button>
           </div>
 
+          <AppUpdateCard />
+
+          <DeviceSyncCard />
+
+          <SystemSetupCard />
+
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <form
               onSubmit={async (e) => {
@@ -194,7 +203,7 @@ export function SettingsPage({
               <div className="flex items-center gap-2 text-[14px] font-semibold">
                 <Archive className="h-4 w-4 text-[var(--fv-gold)]" /> Encrypted Backups &amp; Emergency Lockdown
               </div>
-              <p className="text-[12px] text-[var(--fv-ink-muted)]">Save an encrypted `.fvault` snapshot or revoke all active device sessions immediately.</p>
+              <p className="text-[12px] text-[var(--fv-ink-muted)]">Save an encrypted backup or sign out of all active devices immediately.</p>
             </div>
             <div className="flex gap-2">
               <button

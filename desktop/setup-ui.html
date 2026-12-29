@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>FinVault — Setup &amp; Requirements</title>
+  <style>
+    :root {
+      --bg: #13080d;
+      --surface: #1d0e14;
+      --elevated: #2b141d;
+      --border: #4a2533;
+      --ink: #f7ece6;
+      --muted: #c7aab4;
+      --maroon: #b33756;
+      --gold: #d8b168;
+      --profit: #3cc38c;
+      --danger: #f0607d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 36px 20px;
+    }
+    .shell { width: 100%; max-width: 780px; }
+    .hero { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .badge {
+      width: 46px; height: 46px; border-radius: 14px;
+      background: rgba(179,55,86,0.2); border: 1px solid var(--border);
+      display: grid; place-items: center; font-weight: 700; color: var(--gold); font-size: 20px;
+    }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 16px; margin-bottom: 14px;
+    }
+    .row {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 12px 0; border-bottom: 1px solid rgba(74,37,51,0.55);
+    }
+    .row:last-child { border-bottom: 0; }
+    .title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .detail { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .pill {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600;
+      border: 1px solid var(--border);
+    }
+    .ok { color: var(--profit); border-color: rgba(60,195,140,0.45); background: rgba(60,195,140,0.12); }
+    .miss { color: var(--danger); border-color: rgba(240,96,125,0.45); background: rgba(240,96,125,0.12); }
+    .opt { color: var(--gold); border-color: rgba(216,177,104,0.45); background: rgba(216,177,104,0.12); }
+    button {
+      cursor: pointer; border-radius: 10px; padding: 8px 13px; font-size: 12.5px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--elevated); color: var(--ink);
+    }
+    button.primary { background: var(--maroon); border-color: var(--maroon); color: #fff8f2; }
+    button.gold { background: rgba(216,177,104,0.15); border-color: rgba(216,177,104,0.45); color: var(--gold); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    pre {
+      background: #0d0509; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; max-height: 180px; overflow: auto; font-size: 11.5px; color: #e8d5cd;
+      white-space: pre-wrap; margin: 10px 0 0; display: none;
+    }
+    .footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="hero">
+      <div class="brand">
+        <div class="badge">FV</div>
+        <div>
+          <h1>FinVault Setup Check</h1>
+          <p class="sub" id="summary">Checking local components required to start FinVault…</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="guideBtn" class="gold">GitHub Setup Guide</button>
+        <button id="refreshBtn">Re-check</button>
+      </div>
+    </div>
+
+    <div class="card" id="items"></div>
+    <pre id="log"></pre>
+
+    <div class="footer">
+      <span class="sub" id="hint">Install required items, then launch FinVault.</span>
+      <div class="actions">
+        <button id="retryLaunchBtn" class="primary">Retry &amp; Start FinVault</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    const api = window.finvaultDesktop;
+    const logEl = document.getElementById('log');
+    let setupDocUrl = 'https://github.com/rushikeshkamble104/finvault/blob/feature/mailcraft-integration/docs/SETUP.md';
+
+    if (api && api.onSetupLog) {
+      api.onSetupLog((chunk) => {
+        logEl.style.display = 'block';
+        logEl.textContent += chunk;
+        logEl.scrollTop = logEl.scrollHeight;
+      });
+    }
+
+    document.getElementById('guideBtn').onclick = () => api?.openExternalDocs?.(setupDocUrl);
+    document.getElementById('refreshBtn').onclick = () => refresh();
+    document.getElementById('retryLaunchBtn').onclick = async () => {
+      const btn = document.getElementById('retryLaunchBtn');
+      btn.disabled = true;
+      btn.textContent = 'Starting services…';
+      await api?.retryStartup?.();
+      btn.disabled = false;
+      btn.textContent = 'Retry & Start FinVault';
+    };
+
+    async function refresh() {
+      const container = document.getElementById('items');
+      const summary = document.getElementById('summary');
+      const data = await api?.checkRequirements?.();
+      if (!data) return;
+      setupDocUrl = data.setupDocUrl || setupDocUrl;
+      summary.textContent = data.allRequiredReady
+        ? `All required components are ready (${data.platform} ${data.arch}). Click Retry & Start FinVault.`
+        : `${data.missingRequiredCount} required item(s) need setup on ${data.platform} (${data.arch}).`;
+      container.innerHTML = '';
+      for (const item of data.items) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        const left = document.createElement('div');
+        left.style.flex = '1';
+        const pillClass = item.installed ? 'ok' : (item.required ? 'miss' : 'opt');
+        const pillLabel = item.installed ? 'Ready' : (item.required ? 'Required' : 'Optional');
+        left.innerHTML = `<div class="title">${item.name} <span class="pill ${pillClass}">${pillLabel}</span></div>
+          <div class="detail">${item.detail}</div>
+          ${!item.installed && item.manualSteps ? `<div class="detail">${item.manualSteps}</div>` : ''}`;
+        const right = document.createElement('div');
+        right.className = 'actions';
+        if (!item.installed && item.installable) {
+          const btn = document.createElement('button');
+          btn.className = item.required ? 'primary' : 'gold';
+          btn.textContent = 'Install';
+          btn.onclick = async () => {
+            btn.disabled = true;
+            btn.textContent = 'Installing…';
+            logEl.style.display = 'block';
+            await api?.installRequirement?.(item.id);
+            await refresh();
+          };
+          right.appendChild(btn);
+        }
+        if (!item.installed && item.docUrl) {
+          const g = document.createElement('button');
+          g.textContent = 'Guide';
+          g.onclick = () => api?.openExternalDocs?.(item.docUrl);
+          right.appendChild(g);
+        }
+        row.appendChild(left);
+        row.appendChild(right);
+        container.appendChild(row);
+      }
+    }
+    refresh();
+  </script>
+</body>
+</html>

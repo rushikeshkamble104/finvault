@@ -499,7 +499,6 @@ public class BudgetController {
         Map<String, Map<String, Object>> bestByMonth = new LinkedHashMap<>();
         for (Map<String, Object> c : credits) {
             LocalDate d = ((Date) c.get("txn_date")).toLocalDate();
-            String mk = YearMonth.from(d).toString();
             String merchant = c.get("merchant") != null ? String.valueOf(c.get("merchant")) : "";
             String desc = c.get("description") != null ? String.valueOf(c.get("description")) : "";
             String combined = merchant + " " + desc;
@@ -508,9 +507,14 @@ public class BudgetController {
 
             if (NON_SALARY_PAT.matcher(combined).find()) continue;
             boolean kwMatch = SALARY_KEYWORD_PAT.matcher(combined).find();
+            YearMonth creditYm = YearMonth.from(d);
             int lastDay = d.lengthOfMonth();
             boolean monthEndWindow = d.getDayOfMonth() >= Math.max(1, lastDay - 6);
             if (!kwMatch && !(monthEndWindow && amt.compareTo(BigDecimal.valueOf(15000)) >= 0)) continue;
+
+            // Month-end salary credited in month M funds budget month M+1 (e.g. Nov 30 -> Dec, Dec 31 -> Jan)
+            YearMonth budgetYm = monthEndWindow ? creditYm.plusMonths(1) : creditYm;
+            String mk = budgetYm.toString();
 
             int score = (kwMatch ? 100 : 50) + (monthEndWindow ? 20 : 0) + (d.getDayOfMonth() == lastDay ? 10 : 0);
             Map<String, Object> existing = bestByMonth.get(mk);
@@ -518,7 +522,8 @@ public class BudgetController {
                     || (score == (Integer) existing.get("_score") && amt.compareTo(asBd(existing.get("salaryAmount"))) > 0)) {
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("monthKey", mk);
-                entry.put("checkDate", YearMonth.from(d).atEndOfMonth().toString());
+                entry.put("creditMonthKey", creditYm.toString());
+                entry.put("checkDate", budgetYm.minusMonths(1).atEndOfMonth().toString());
                 entry.put("detected", true);
                 entry.put("salaryAmount", amt);
                 entry.put("salaryDate", d.toString());
@@ -532,8 +537,9 @@ public class BudgetController {
             }
         }
 
-        // Build unified sorted month list (current month + last 17 months, plus any detected older salary months)
+        // Build unified sorted month list (next month waiting on current month-end salary + last 12 months + older detected)
         Set<String> allMonthKeys = new TreeSet<>(Comparator.reverseOrder());
+        allMonthKeys.add(nowYm.plusMonths(1).toString());
         for (int i = 0; i < 12; i++) {
             allMonthKeys.add(nowYm.minusMonths(i).toString());
         }
@@ -570,12 +576,13 @@ public class BudgetController {
     }
 
     private Map<String, Object> emptySalaryCheck(YearMonth ym, YearMonth nowYm, BigDecimal avgSalary) {
-        LocalDate lastDay = ym.atEndOfMonth();
-        String status = !ym.isBefore(nowYm) && LocalDate.now().isBefore(lastDay)
+        LocalDate lastDay = ym.minusMonths(1).atEndOfMonth();
+        String status = !LocalDate.now().isAfter(lastDay)
                 ? "PENDING_MONTH_END"
                 : "NOT_DETECTED";
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("monthKey", ym.toString());
+        entry.put("creditMonthKey", ym.minusMonths(1).toString());
         entry.put("checkDate", lastDay.toString());
         entry.put("detected", false);
         entry.put("salaryAmount", null);
@@ -621,8 +628,8 @@ public class BudgetController {
         List<String> out = new ArrayList<>();
         if (Boolean.TRUE.equals(salaryCheck.get("detected"))) {
             BigDecimal amt = asBd(salaryCheck.get("salaryAmount"));
-            String msg = "Month-end salary credited: ₹" + amt.setScale(0, RoundingMode.HALF_UP).toPlainString()
-                    + " on " + salaryCheck.get("salaryDate") + " (" + salaryCheck.get("merchant") + ").";
+            String msg = "Budget funded by prior month-end salary: ₹" + amt.setScale(0, RoundingMode.HALF_UP).toPlainString()
+                    + " credited on " + salaryCheck.get("salaryDate") + " (" + salaryCheck.get("merchant") + ").";
             if (avgSalary.signum() > 0) {
                 BigDecimal diff = amt.subtract(avgSalary);
                 if (diff.abs().compareTo(BigDecimal.valueOf(500)) >= 0) {
@@ -631,7 +638,7 @@ public class BudgetController {
             }
             out.add(msg);
         } else if ("PENDING_MONTH_END".equals(salaryCheck.get("status"))) {
-            String msg = "Salary check scheduled for the last day of the month (" + salaryCheck.get("checkDate") + ").";
+            String msg = "Waiting for prior month-end salary credit (" + salaryCheck.get("checkDate") + ") to fund this month.";
             if (latestSalary != null) {
                 msg += " Latest credited salary was ₹" + asBd(latestSalary.get("salaryAmount")).setScale(0, RoundingMode.HALF_UP).toPlainString()
                         + " on " + latestSalary.get("salaryDate") + ".";
@@ -711,11 +718,15 @@ public class BudgetController {
 
         BigDecimal detectedSal = salaryCheck != null && Boolean.TRUE.equals(salaryCheck.get("detected"))
                 ? asBd(salaryCheck.get("salaryAmount")) : BigDecimal.ZERO;
+        boolean verifiedPlan = p != null && Boolean.TRUE.equals(p.get("user_verified"));
+        boolean useAutoSalary = detectedSal.signum() > 0 && !verifiedPlan;
         BigDecimal income;
-        if (p != null && asBd(p.get("monthly_income")).signum() > 0) {
+        if (verifiedPlan && asBd(p.get("monthly_income")).signum() > 0) {
             income = asBd(p.get("monthly_income"));
-        } else if (detectedSal.signum() > 0) {
+        } else if (useAutoSalary) {
             income = detectedSal;
+        } else if (p != null && asBd(p.get("monthly_income")).signum() > 0) {
+            income = asBd(p.get("monthly_income"));
         } else {
             income = dIncome;
         }
@@ -774,8 +785,8 @@ public class BudgetController {
         out.put("cashBalance", cashBalance);
         out.put("percentageSpent", pctSpent);
         out.put("savingsRate", savingsRate);
-        out.put("userVerified", p != null && Boolean.TRUE.equals(p.get("user_verified")));
-        out.put("source", p != null ? p.get("source") : (detectedSal.signum() > 0 ? "MAIL_SALARY_AUTO" : "MAIL_AUTO"));
+        out.put("userVerified", verifiedPlan);
+        out.put("source", useAutoSalary ? "MAIL_SALARY_AUTO" : (p != null ? p.get("source") : (detectedSal.signum() > 0 ? "MAIL_SALARY_AUTO" : "MAIL_AUTO")));
         out.put("notes", p != null ? p.get("notes") : null);
         out.put("updatedAt", p != null ? p.get("updated_at") : null);
         out.put("lineItems", lineItems);

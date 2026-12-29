@@ -13,6 +13,30 @@ contextBridge.exposeInMainWorld('finvaultDesktop', {
   platform: runtimeConfig.platform,
   pickMailboxPath: () => ipcRenderer.invoke('finvault:pick-mailbox-path'),
   saveVaultBundle: (jsonContent) => ipcRenderer.invoke('finvault:save-vault-bundle', jsonContent),
+  getUpdateState: () => ipcRenderer.invoke('finvault:get-update-state'),
+  checkForUpdates: () => ipcRenderer.invoke('finvault:check-for-updates'),
+  installUpdate: () => ipcRenderer.invoke('finvault:install-update'),
+  setAutoUpdateEnabled: (enabled) => ipcRenderer.invoke('finvault:set-auto-update', Boolean(enabled)),
+  openReleasePage: () => ipcRenderer.invoke('finvault:open-release-page'),
+  getAppState: () => ipcRenderer.invoke('finvault:get-app-state'),
+  saveAppState: (patch) => ipcRenderer.invoke('finvault:save-app-state', patch),
+  setLaunchAtLogin: (enabled) => ipcRenderer.invoke('finvault:set-launch-at-login', Boolean(enabled)),
+  checkRequirements: () => ipcRenderer.invoke('finvault:check-requirements'),
+  installRequirement: (reqId) => ipcRenderer.invoke('finvault:install-requirement', String(reqId || '')),
+  openExternalDocs: (url) => ipcRenderer.invoke('finvault:open-external-docs', String(url || '')),
+  retryStartup: () => ipcRenderer.invoke('finvault:retry-startup'),
+  onSetupLog: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, chunk) => callback(chunk);
+    ipcRenderer.on('finvault:setup-log', handler);
+    return () => ipcRenderer.removeListener('finvault:setup-log', handler);
+  },
+  onUpdateStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('finvault:update-status', handler);
+    return () => ipcRenderer.removeListener('finvault:update-status', handler);
+  },
   onLockRequested: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = () => callback();

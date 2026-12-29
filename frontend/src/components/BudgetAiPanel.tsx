@@ -217,7 +217,7 @@ export function BudgetAiPanel({ monthKey, refreshKey = 0 }: BudgetAiPanelProps) 
                   {data.uncategorizedCount} uncategorized debit(s) is kept out of <em>Wants</em> so no fake overruns or scores are shown.
                   {(data.placeholderMerchantCount ?? 0) > 0 && (
                     <>
-                      {' '}<strong>{data.placeholderMerchantCount}</strong> row(s) have generic alert labels (e.g. AU Bank Card, customer, every step) because older email bodies were purged — re-sync mail in <strong>Settings → Mail Sync</strong> to extract real merchant names.
+                      {' '}<strong>{data.placeholderMerchantCount}</strong> row(s) still have generic alert labels — click <strong>Categorize with AI</strong> once to rescue any merchant names and move unidentifiable alerts to <em>Other</em>.
                     </>
                   )}
                 </p>

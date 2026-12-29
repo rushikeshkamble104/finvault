@@ -32,11 +32,11 @@ public class TransactionCategorizerService {
         List<RuleRow> rules = loadRules();
         List<Map<String, Object>> uncat = userId != null
                 ? jdbc.queryForList(
-                        "SELECT id, merchant, description, txn_type FROM transactions WHERE user_id = ? AND (category IS NULL OR category = '' OR category = 'Uncategorized')",
+                        "SELECT id, merchant, description, txn_type FROM transactions WHERE user_id = ? AND (category IS NULL OR category = '' OR category = 'Uncategorized') AND COALESCE(category_status, 'PENDING') NOT IN ('MANUAL', 'NO_MERCHANT_IN_ALERT', 'AI_UNCERTAIN')",
                         userId
                 )
                 : jdbc.queryForList(
-                        "SELECT id, merchant, description, txn_type FROM transactions WHERE category IS NULL OR category = '' OR category = 'Uncategorized'"
+                        "SELECT id, merchant, description, txn_type FROM transactions WHERE (category IS NULL OR category = '' OR category = 'Uncategorized') AND COALESCE(category_status, 'PENDING') NOT IN ('MANUAL', 'NO_MERCHANT_IN_ALERT', 'AI_UNCERTAIN')"
                 );
 
         List<Object[]> batch = new ArrayList<>();
@@ -57,7 +57,7 @@ public class TransactionCategorizerService {
             }
         }
         if (!batch.isEmpty()) {
-            jdbc.batchUpdate("UPDATE transactions SET category = ? WHERE id = ?", batch);
+            jdbc.batchUpdate("UPDATE transactions SET category = ?, category_status = 'RULE' WHERE id = ?", batch);
         }
         Integer remaining = userId != null
                 ? jdbc.queryForObject(

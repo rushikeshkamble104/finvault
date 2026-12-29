@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -173,19 +174,38 @@ fun MonthlyCashflowLineChart(
         }
         return
     }
-    val maxVal = points.maxOf { maxOf(it.income, it.spend) }.coerceAtLeast(1.0)
+    val visible = if (points.size > 12) points.takeLast(12) else points
+    val maxVal = visible.maxOf { maxOf(it.income, it.spend) }.coerceAtLeast(1.0)
+    val labelIndices = remember(visible.size) {
+        when {
+            visible.size <= 4 -> visible.indices.toList()
+            else -> listOf(
+                0,
+                visible.lastIndex / 3,
+                (visible.lastIndex * 2) / 3,
+                visible.lastIndex,
+            ).distinct()
+        }
+    }
     Column(modifier = modifier.fillMaxWidth()) {
+        if (points.size > 12) {
+            Text(
+                "Showing last 12 months of ${points.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+        }
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(150.dp)
                 .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            val stepX = if (points.size <= 1) 0f else size.width / (points.size - 1)
+            val stepX = if (visible.size <= 1) 0f else size.width / (visible.size - 1)
             val incomePath = Path()
             val spendPath = Path()
 
-            // Subtle horizontal guide lines
             for (i in 0..3) {
                 val y = size.height * (i / 3f)
                 drawLine(
@@ -196,8 +216,8 @@ fun MonthlyCashflowLineChart(
                 )
             }
 
-            points.forEachIndexed { idx, pt ->
-                val x = if (points.size == 1) size.width / 2f else idx * stepX
+            visible.forEachIndexed { idx, pt ->
+                val x = if (visible.size == 1) size.width / 2f else idx * stepX
                 val yInc = size.height - ((pt.income / maxVal).toFloat() * size.height)
                 val ySpd = size.height - ((pt.spend / maxVal).toFloat() * size.height)
                 if (idx == 0) {
@@ -207,10 +227,10 @@ fun MonthlyCashflowLineChart(
                     incomePath.lineTo(x, yInc)
                     spendPath.lineTo(x, ySpd)
                 }
-                drawCircle(Emerald500, radius = 4.dp.toPx(), center = Offset(x, yInc))
-                drawCircle(Rose500, radius = 4.dp.toPx(), center = Offset(x, ySpd))
+                drawCircle(Emerald500, radius = 3.5.dp.toPx(), center = Offset(x, yInc))
+                drawCircle(Rose500, radius = 3.5.dp.toPx(), center = Offset(x, ySpd))
             }
-            if (points.size > 1) {
+            if (visible.size > 1) {
                 drawPath(incomePath, Emerald500, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
                 drawPath(spendPath, Rose500, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
             }
@@ -219,8 +239,14 @@ fun MonthlyCashflowLineChart(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            points.forEach {
-                Text(it.month, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            labelIndices.forEach { idx ->
+                Text(
+                    visible[idx].month,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
         Spacer(Modifier.height(6.dp))

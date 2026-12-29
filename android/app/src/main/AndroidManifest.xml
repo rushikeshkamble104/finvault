@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Optional: only used when the user explicitly triggers Paired Desktop Companion sync -->
+    <!-- Used for encrypted Wi-Fi sync with your Mac (finvault-sync-v1) or optional HTTPS web portal -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Required on Android 17 (API 37+) to connect to Mac over local Wi-Fi (192.168.x.x / 10.x.x.x) -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application
         android:allowBackup="false"

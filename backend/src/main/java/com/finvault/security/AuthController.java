@@ -242,7 +242,7 @@ public class AuthController {
     @PostMapping("/security/lockdown")
     public ResponseEntity<?> lockdown(HttpServletRequest httpReq, HttpServletResponse httpResp) {
         AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
-        vaultCrypto.lockVault();
+        vaultCrypto.lockVault(principal != null ? principal.userId() : null);
         authService.emergencyLockdown(principal != null ? principal.userId() : null, principal != null ? principal.email() : "user");
         clearCookie(httpResp);
         return ResponseEntity.ok(Map.of("lockedDown", true));
@@ -270,8 +270,7 @@ public class AuthController {
                 vaultWiped = vaultCrypto.wipeVault();
                 filesRemoved = wipeStorageRootContents();
             } else {
-                vaultCrypto.lockVault();
-                vaultWiped = false;
+                vaultWiped = vaultCrypto.wipeVaultForUser(principal.userId());
                 filesRemoved = deleteFilesInsideRoot(res.filePathsToDelete());
             }
             clearCookie(httpResp);
@@ -336,16 +335,17 @@ public class AuthController {
     @PostMapping("/security/backup")
     public ResponseEntity<?> createBackup(@RequestBody Map<String, String> body, HttpServletRequest httpReq) {
         try {
-            Map<String, Object> bundle = vaultCrypto.exportEncryptedBundle();
+            AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
+            Long userId = principal != null ? principal.userId() : null;
+            Map<String, Object> bundle = vaultCrypto.exportEncryptedBundle(userId);
             byte[] jsonBytes = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(bundle);
-            Path backupDir = storageService.getRootPath().resolve("_backups");
+            Path backupDir = backupDirFor(userId);
             Files.createDirectories(backupDir);
             String stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC).format(Instant.now());
             String fileName = "finvault-backup-" + stamp + ".fvault";
             Path out = storageService.assertInsideRoot(backupDir.resolve(fileName));
             Files.write(out, jsonBytes);
             String sha = PasswordPinHasher.sha256Hex(new String(jsonBytes, StandardCharsets.UTF_8));
-            AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
             audit.log("SECURITY_BACKUP", principal != null ? principal.email() : "user", "", "Created " + fileName);
             return ResponseEntity.ok(Map.of(
                     "fileName", fileName,
@@ -359,9 +359,10 @@ public class AuthController {
     }
 
     @GetMapping("/security/backups")
-    public List<Map<String, Object>> listBackups() {
+    public List<Map<String, Object>> listBackups(HttpServletRequest httpReq) {
         try {
-            Path backupDir = storageService.getRootPath().resolve("_backups");
+            Long userId = extractUserId(httpReq).orElse(null);
+            Path backupDir = backupDirFor(userId);
             if (!Files.isDirectory(backupDir)) return List.of();
             List<Map<String, Object>> out = new ArrayList<>();
             try (var stream = Files.list(backupDir)) {
@@ -383,6 +384,11 @@ public class AuthController {
         } catch (Exception e) {
             return List.of();
         }
+    }
+
+    private Path backupDirFor(Long userId) throws java.io.IOException {
+        Path root = storageService.getRootPath().resolve("_backups");
+        return vaultCrypto.isPrimaryUser(userId) ? root : root.resolve("user_" + userId);
     }
 
     private void setSessionCookie(HttpServletRequest req, HttpServletResponse resp, String token) {

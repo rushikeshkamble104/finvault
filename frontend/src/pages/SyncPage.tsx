@@ -173,7 +173,7 @@ export function SyncPage({
       });
       notify(
         'ok',
-        `Background sync started from MailCraft (${retentionMode} DB-only mode). Parsed details will be saved to PostgreSQL.`
+        `Background sync started from MailCraft. Your transactions and holdings will update shortly.`
       );
       void refresh();
     } catch (err) {
@@ -251,7 +251,7 @@ export function SyncPage({
         <div>
           <h1 className="text-[26px] font-semibold tracking-tight text-[var(--fv-ink)]">Mail Sync</h1>
           <p className="text-[12.5px] text-[var(--fv-ink-muted)]">
-            Powered by MailCraft in the backend — auto-detects macOS, Windows, or Linux, lets you sign in directly via MailCraft, and saves extracted details to PostgreSQL.
+            Sign in securely through MailCraft to import your bank statements, alerts, and transactions into FinVault.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -329,7 +329,7 @@ export function SyncPage({
             </span>
           </div>
           <p className="mt-1 text-[12px] text-[var(--fv-ink-muted)]">
-            No passwords, no Google Cloud setup, no Client IDs — MailCraft handles sign-in and FinVault imports your transactions into PostgreSQL.
+            No passwords or complex setup needed — MailCraft handles sign-in and FinVault imports your transactions automatically.
           </p>
         </button>
 
@@ -409,7 +409,7 @@ export function SyncPage({
                 {mcStatus?.mailboxFound ? mcStatus.mailboxName || 'mailbox.mailcraft' : 'Awaiting Sign-In'}
               </div>
               <div className="text-[11px] text-[var(--fv-ink-muted)]">
-                {mcStatus?.mailboxFound ? 'Ready to sync into PostgreSQL' : 'Sign in inside MailCraft once'}
+                {mcStatus?.mailboxFound ? 'Ready to sync' : 'Sign in inside MailCraft once'}
               </div>
             </div>
           </div>
@@ -542,7 +542,7 @@ export function SyncPage({
           <div className="fv-subcard flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px] text-[var(--fv-ink-secondary)]">
             <span>
               <CheckCircle2 className="mr-1.5 inline h-3.5 w-3.5 align-[-2px] text-[var(--fv-accent)]" />
-              Verified SHA-256 downloads from official <code>UCSLabs/mailcraft</code> releases — FinVault never asks for or stores your email password.
+              Verified downloads from official MailCraft releases — FinVault never asks for or stores your email password.
             </span>
             {mcStatus?.downloadUrl && (
               <a
@@ -591,7 +591,7 @@ export function SyncPage({
               <FolderOpen className="h-4 w-4 text-[var(--fv-accent)]" /> Import .mailcraft / .mbox / .eml Archive
             </h2>
             <p className="text-[12px] text-[var(--fv-ink-muted)]">
-              Import any local <code>.mailcraft</code> mailbox, Google Takeout <code>.mbox</code>, or folder of <code>.eml</code> files straight into PostgreSQL.
+              Import a local <code>.mailcraft</code> mailbox, Google Takeout <code>.mbox</code>, or folder of <code>.eml</code> files into FinVault.
             </p>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <input type="date" value={afterDate} onChange={(e) => setAfterDate(e.target.value)} className="fv-input px-3 py-2 text-[12px]" />
@@ -663,7 +663,7 @@ export function SyncPage({
                 {
                   mode: 'MINIMAL' as RetentionMode,
                   title: 'Minimal (Auto-Delete · Default)',
-                  desc: 'Deletes raw PDFs & temporary email copies immediately after saving details to PostgreSQL.',
+                  desc: 'Deletes raw PDFs and temporary email copies after saving extracted details.',
                 },
                 {
                   mode: 'BALANCED' as RetentionMode,

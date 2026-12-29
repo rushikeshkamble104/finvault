@@ -35,6 +35,27 @@ public class EmailAlertParserService {
     private static final Pattern SUBJECT_PAYMENT_FOR_PAT = Pattern.compile(
             "(?i)(?:payment successful for|paid to|debited towards|purchase at)\\s+([A-Za-z0-9@._&\\-\\s]{2,55}?)(?:\\s+(?:on|via|using|for\\s+(?:rs|inr)|from|ref|utr)|[.,;\\r\\n]|$)"
     );
+    private static final Pattern AXIS_MERCHANT_PAT = Pattern.compile(
+            "(?i)Merchant\\s+Name\\s*:\\s*(.+?)\\s+(?:Axis\\s+Bank|Credit\\s+Card|Date\\s*&|Card\\s+No)"
+    );
+    private static final Pattern ICICI_INFO_PAT = Pattern.compile(
+            "(?i)\\bInfo\\s*:\\s*([^.\\r\\n]+?)(?:\\.\\s*(?:The|If|Available|For|Note|Please)|\\.|$)"
+    );
+    private static final Pattern HDFC_VPA_MERCHANT_PAT = Pattern.compile(
+            "(?i)\\bto\\s+[a-zA-Z0-9._*-]+@[a-zA-Z0-9]+\\s+([A-Za-z0-9&*./' -]{3,50}?)\\s+on\\s+\\d{1,2}[-/]"
+    );
+    private static final Pattern HDFC_PAID_TO_PAT = Pattern.compile(
+            "(?i)\\bPaid\\s+to\\s+([^\\r\\n]+?)\\s+(?:Date\\s*:|on\\s+\\d)"
+    );
+    private static final Pattern HDFC_TOWARDS_PAT = Pattern.compile(
+            "(?i)\\btowards\\s+(.+?)\\s+on\\s+\\d{1,2}\\s+[A-Za-z]{3}"
+    );
+    private static final Pattern AT_MERCHANT_DATE_PAT = Pattern.compile(
+            "(?i)\\bat\\s+([A-Za-z0-9&*./' -]{2,55}?)\\s+(?:on|at)\\s+\\d{1,2}[-/]\\d{1,2}[-/]\\d{2,4}"
+    );
+    private static final Pattern SBM_INFOR_PAT = Pattern.compile(
+            "(?i)\\binfor\\s*:\\s*\\d+/([^.\\r\\n]{3,60}?)(?:\\.|\\s+The\\s+curr|$)"
+    );
     private static final Pattern FOR_MERCHANT_PAT = Pattern.compile(
             "(?i)(?:payment successful for|paid to|purchase at|spent on[^\\r\\n.,;]{0,60}?\\bat\\b|for payment to|to VPA|towards|debited towards|info:)\\s+([A-Za-z0-9@._&\\-\\s]{2,55}?)(?:\\s+(?:on|via|using|with|for\\s+(?:rs|inr)|from|ref|utr|avl|available|if\\s+not)|[.,;\\r\\n]|$)"
     );
@@ -119,6 +140,24 @@ public class EmailAlertParserService {
             String candidate = cleanCandidate(subFor.group(1));
             if (!isInvalidMerchantCandidate(candidate)) {
                 return candidate;
+            }
+        }
+        // High-precision bank-specific templates first (prevents falling back to generic "customer"/"Bank/Card Alert")
+        for (Pattern pat : List.of(
+                AXIS_MERCHANT_PAT,
+                ICICI_INFO_PAT,
+                HDFC_VPA_MERCHANT_PAT,
+                HDFC_PAID_TO_PAT,
+                HDFC_TOWARDS_PAT,
+                AT_MERCHANT_DATE_PAT,
+                SBM_INFOR_PAT
+        )) {
+            Matcher bm = pat.matcher(plain);
+            if (bm.find()) {
+                String candidate = cleanCandidate(bm.group(1));
+                if (!isInvalidMerchantCandidate(candidate)) {
+                    return candidate;
+                }
             }
         }
         Matcher primary = FOR_MERCHANT_PAT.matcher(plain);

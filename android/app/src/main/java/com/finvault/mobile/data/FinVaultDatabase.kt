@@ -71,6 +71,9 @@ class FinVaultDatabase(
                 txn_type TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT 'Uncategorized',
                 source TEXT NOT NULL DEFAULT 'MANUAL',
+                bank_name TEXT DEFAULT '',
+                source_label TEXT DEFAULT '',
+                is_credit_card INTEGER NOT NULL DEFAULT 0,
                 dedup_hash TEXT UNIQUE
             )
             """.trimIndent()
@@ -89,10 +92,98 @@ class FinVaultDatabase(
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS gold_holdings (
+                id INTEGER PRIMARY KEY,
+                person_name TEXT NOT NULL,
+                purchase_date TEXT NOT NULL,
+                purchase_weight_grams REAL NOT NULL DEFAULT 0,
+                purity TEXT NOT NULL DEFAULT '24K',
+                transaction_type TEXT NOT NULL DEFAULT 'BUY',
+                item_description TEXT,
+                purchase_amount REAL NOT NULL DEFAULT 0,
+                current_value REAL NOT NULL DEFAULT 0,
+                profit_loss REAL NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS budget_plans (
+                month_key TEXT PRIMARY KEY,
+                monthly_income REAL NOT NULL DEFAULT 0,
+                needs_target REAL NOT NULL DEFAULT 0,
+                wants_target REAL NOT NULL DEFAULT 0,
+                investments_target REAL NOT NULL DEFAULT 0,
+                needs_spent REAL NOT NULL DEFAULT 0,
+                wants_spent REAL NOT NULL DEFAULT 0,
+                investments_spent REAL NOT NULL DEFAULT 0,
+                cash_balance REAL NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'MANUAL'
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS sync_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                last_synced_at TEXT,
+                account_email TEXT,
+                account_display_name TEXT
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS insights_cache (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                portfolio_insights_json TEXT,
+                budget_insights_json TEXT
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 2) {
+            purgeLegacyDemoData(db)
+        }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE transactions ADD COLUMN bank_name TEXT DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE transactions ADD COLUMN source_label TEXT DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE transactions ADD COLUMN is_credit_card INTEGER NOT NULL DEFAULT 0") }
+        }
+    }
+
+    /** Removes only the old synthetic demo rows introduced in v0.2.0; preserves real synced/manual data and vault secrets. */
+    private fun purgeLegacyDemoData(db: SQLiteDatabase) {
+        runCatching {
+            db.delete(
+                "holdings",
+                "account_ref IN ('XXXX9001','FD4012','RD2108','CAS_MF','NSDL_EQ') " +
+                    "AND name IN ('Savings Account XXXX9001','Fixed Deposit 18M','Recurring Deposit','Index & Flexi-Cap Folios','Bluechip Equity Portfolio')",
+                null
+            )
+            db.delete(
+                "credit_card_cycles",
+                "card_name IN ('HSBC Platinum **1234','Tata Neu Card **5678','Amazon Pay **9012') AND period_ym = '2026_12'",
+                null
+            )
+            db.delete(
+                "transactions",
+                "(merchant='SWIGGY' AND txn_date='2026-12-16' AND amount=640.0) " +
+                    "OR (merchant='BLINKIT' AND txn_date='2026-12-14' AND amount=2210.0) " +
+                    "OR (merchant='HPCL FUEL STATION' AND txn_date='2026-12-10' AND amount=1850.0) " +
+                    "OR (merchant='ZERODHA SIP' AND txn_date='2026-12-05' AND amount=25000.0) " +
+                    "OR (merchant='SALARY CREDIT' AND description='Monthly Payroll' AND txn_date IN ('2026-12-01','2026-11-01','2026-10-01')) " +
+                    "OR (merchant='AMAZON PAY' AND txn_date='2026-11-28' AND amount=6490.0) " +
+                    "OR (merchant='INDIGO AIRLINES' AND txn_date='2026-11-18' AND amount=8900.0) " +
+                    "OR (merchant='AIRTEL FIBER' AND txn_date='2026-10-20' AND amount=1179.0)",
+                null
+            )
+        }
     }
 
     // ---- Vault Operations ----
@@ -197,6 +288,77 @@ class FinVaultDatabase(
         writableDatabase.delete("vault_secrets", "id = ?", arrayOf(id.toString()))
     }
 
+    /** Lists non-secret metadata headers without decrypting or caching any key in RAM. */
+    fun listSecretHeaders(): List<VaultSecretSummary> {
+        val out = mutableListOf<VaultSecretSummary>()
+        readableDatabase.rawQuery(
+            "SELECT id, label, bank_name, product_name FROM vault_secrets ORDER BY label",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += VaultSecretSummary(
+                    id = c.getLong(0),
+                    label = c.getString(1) ?: "",
+                    bankName = c.getString(2) ?: "",
+                    productName = c.getString(3) ?: "",
+                    maskedPreview = "Encrypted — tap eye to reveal",
+                )
+            }
+        }
+        return out
+    }
+
+    fun hasSecretByLabel(label: String): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM vault_secrets WHERE UPPER(label) = UPPER(?)",
+            arrayOf(label.trim())
+        ).use { c ->
+            return c.moveToFirst() && c.getInt(0) > 0
+        }
+    }
+
+    /** Decrypts one secret strictly on-demand; zeroizes the derived key immediately. */
+    fun decryptSecretByLabelOnce(passphrase: String, label: String): JSONObject? {
+        val cfg = loadVaultConfig() ?: throw IllegalStateException("Vault is not initialized yet. Sync with Mac first or create a passphrase.")
+        readableDatabase.rawQuery(
+            "SELECT encrypted_payload, iv_b64 FROM vault_secrets WHERE UPPER(label) = UPPER(?)",
+            arrayOf(label.trim())
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            val plain = crypto.decryptOnce(passphrase, cfg, c.getString(0), c.getString(1))
+            return JSONObject(plain)
+        }
+    }
+
+    /** Encrypts and stores one secret strictly on-demand; initializes vault if needed, zeroizes key immediately. */
+    fun upsertSecretOnce(passphrase: String, label: String, bankName: String, productName: String, jsonObject: JSONObject) {
+        var cfg = loadVaultConfig()
+        if (cfg == null) {
+            cfg = crypto.createConfigStateless(passphrase)
+            writableDatabase.insertOrThrow(
+                "vault_config",
+                null,
+                ContentValues().apply {
+                    put("id", 1)
+                    put("kdf_algorithm", cfg.kdfAlgorithm)
+                    put("kdf_iterations", cfg.kdfIterations)
+                    put("salt_b64", cfg.saltB64)
+                    put("verifier_cipher_b64", cfg.verifierCipherB64)
+                    put("verifier_iv_b64", cfg.verifierIvB64)
+                }
+            )
+        }
+        val enc = crypto.encryptOnce(passphrase, cfg, jsonObject.toString())
+        val cv = ContentValues().apply {
+            put("label", label.trim())
+            put("bank_name", bankName.trim())
+            put("product_name", productName.trim())
+            put("encrypted_payload", enc.cipherB64)
+            put("iv_b64", enc.ivB64)
+        }
+        writableDatabase.insertWithOnConflict("vault_secrets", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
     private fun summarizeMasked(obj: JSONObject): String {
         val parts = mutableListOf<String>()
         val name = obj.optString("fullName").trim()
@@ -298,6 +460,72 @@ class FinVaultDatabase(
         return secrets.length()
     }
 
+    /**
+     * Imports a synced `fvault-v1` encrypted bundle from Mac Wi-Fi sync.
+     * Preserves the active unlocked RAM key when the vault salt/verifier already match.
+     */
+    fun importSyncedVaultBundle(root: JSONObject): Int {
+        val format = root.optString("format", "fvault-v1")
+        if (format != "fvault-v1") return 0
+        val cfg = VaultCryptoEngine.VaultConfigData(
+            kdfAlgorithm = root.getString("kdf_algorithm"),
+            kdfIterations = root.getInt("kdf_iterations"),
+            saltB64 = root.getString("salt_b64"),
+            verifierCipherB64 = root.getString("verifier_cipher_b64"),
+            verifierIvB64 = root.getString("verifier_iv_b64"),
+        )
+        crypto.validateConfig(cfg)
+        val existing = loadVaultConfig()
+        val sameMaster = existing != null &&
+            existing.saltB64 == cfg.saltB64 &&
+            existing.verifierCipherB64 == cfg.verifierCipherB64 &&
+            existing.kdfIterations == cfg.kdfIterations
+
+        val secrets = root.optJSONArray("secrets") ?: JSONArray()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (!sameMaster) {
+                db.delete("vault_secrets", null, null)
+                db.delete("vault_config", null, null)
+                db.insertOrThrow(
+                    "vault_config",
+                    null,
+                    ContentValues().apply {
+                        put("id", 1)
+                        put("kdf_algorithm", cfg.kdfAlgorithm)
+                        put("kdf_iterations", cfg.kdfIterations)
+                        put("salt_b64", cfg.saltB64)
+                        put("verifier_cipher_b64", cfg.verifierCipherB64)
+                        put("verifier_iv_b64", cfg.verifierIvB64)
+                    }
+                )
+            }
+            for (i in 0 until secrets.length()) {
+                val s = secrets.getJSONObject(i)
+                db.insertWithOnConflict(
+                    "vault_secrets",
+                    null,
+                    ContentValues().apply {
+                        put("label", s.getString("label"))
+                        put("bank_name", if (s.isNull("bank_name")) null else s.optString("bank_name"))
+                        put("product_name", if (s.isNull("product_name")) null else s.optString("product_name"))
+                        put("encrypted_payload", s.getString("encrypted_payload"))
+                        put("iv_b64", s.getString("iv_b64"))
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (!sameMaster) {
+            crypto.lock()
+        }
+        return secrets.length()
+    }
+
     // ---- Holdings CRUD ----
 
     fun listHoldings(assetType: String? = null): List<Holding> {
@@ -368,7 +596,7 @@ class FinVaultDatabase(
         val where = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
         val out = mutableListOf<FinanceTransaction>()
         readableDatabase.rawQuery(
-            "SELECT id, txn_date, merchant, description, amount, txn_type, category, source FROM transactions $where ORDER BY txn_date DESC, id DESC LIMIT 200",
+            "SELECT id, txn_date, merchant, description, amount, txn_type, category, source, COALESCE(bank_name,''), COALESCE(source_label,''), COALESCE(is_credit_card,0) FROM transactions $where ORDER BY txn_date DESC, id DESC LIMIT 5000",
             if (args.isEmpty()) null else args.toTypedArray()
         ).use { c ->
             while (c.moveToNext()) {
@@ -381,6 +609,9 @@ class FinVaultDatabase(
                     txnType = c.getString(5),
                     category = c.getString(6) ?: "Uncategorized",
                     source = c.getString(7) ?: "MANUAL",
+                    bankName = c.getString(8) ?: "",
+                    sourceLabel = c.getString(9) ?: "",
+                    isCreditCard = c.getInt(10) != 0,
                 )
             }
         }
@@ -493,39 +724,6 @@ class FinVaultDatabase(
         return out
     }
 
-    fun answerOfflineQuestion(question: String): String {
-        val q = question.lowercase()
-        val p = computePortfolioSummary()
-        val cats = computeTopCategories()
-        return when {
-            q.contains("net worth") || q.contains("allocation") || q.contains("portfolio") -> {
-                val breakdown = if (p.allocation.isEmpty()) "No holdings recorded yet."
-                else p.allocation.joinToString("\n") {
-                    val unit = if (it.count == 1) "item" else "items"
-                    "• ${it.assetType}: ${formatINR(it.currentValue)} (${it.count} $unit)"
-                }
-                "Local Net Worth: ${formatINR(p.netWorth)}\nInvested: ${formatINR(p.totalInvested)}\nUnrealized P&L: ${formatINR(p.unrealizedPnl)}\n\nAsset Allocation:\n$breakdown"
-            }
-            q.contains("utilization") || q.contains("credit") || q.contains("card") -> {
-                "Credit Card Utilization: ${"%.1f".format(p.utilizationPct)}%\nStatement Due: ${formatINR(p.totalDue)} / ${formatINR(p.totalLimit)} limit."
-            }
-            q.contains("spend") || q.contains("category") || q.contains("cashflow") -> {
-                val top = if (cats.isEmpty()) "No debit transactions recorded yet."
-                else cats.take(5).joinToString("\n") { "• ${it.category}: ${formatINR(it.total)}" }
-                "Latest Month (${p.cashflowMonth}): In ${formatINR(p.monthlyIncome)} · Out ${formatINR(p.monthlySpend)}\n\nTop Spend Categories:\n$top"
-            }
-            q.contains("largest") || q.contains("top") -> {
-                val best = p.allocation.maxByOrNull { it.currentValue }
-                if (best == null) "No holdings recorded yet."
-                else {
-                    val pct = if (p.netWorth > 0) (best.currentValue / p.netWorth) * 100 else 0.0
-                    "${best.assetType} is your largest asset class at ${formatINR(best.currentValue)} (${"%.1f".format(pct)}% of net worth)."
-                }
-            }
-            else -> "Offline Summary — Net Worth: ${formatINR(p.netWorth)} · Latest Cashflow (${p.cashflowMonth}): ${formatINR(p.monthlyIncome - p.monthlySpend)} · Card Utilization: ${"%.1f".format(p.utilizationPct)}%. Pair with Desktop Ollama in Vault tab for natural-language LLM Q&A."
-        }
-    }
-
     fun replaceFromCompanionSnapshot(snapshotJson: JSONObject) {
         val db = writableDatabase
         db.beginTransaction()
@@ -572,6 +770,9 @@ class FinVaultDatabase(
                             put("txn_type", type)
                             put("category", o.optString("category", "Uncategorized"))
                             put("source", src)
+                            put("bank_name", o.optString("bank_name", ""))
+                            put("source_label", o.optString("source_label", ""))
+                            put("is_credit_card", if (o.optBoolean("is_credit_card", false)) 1 else 0)
                             put("dedup_hash", hash)
                         },
                         SQLiteDatabase.CONFLICT_IGNORE
@@ -597,67 +798,227 @@ class FinVaultDatabase(
                     )
                 }
             }
+            snapshotJson.optJSONArray("goldHoldings")?.let { arr ->
+                db.delete("gold_holdings", null, null)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    db.insertWithOnConflict(
+                        "gold_holdings",
+                        null,
+                        ContentValues().apply {
+                            if (o.has("id") && !o.isNull("id")) put("id", o.optLong("id"))
+                            put("person_name", o.optString("personName", "Owner"))
+                            put("purchase_date", o.optString("purchaseDate", ""))
+                            put("purchase_weight_grams", o.optDouble("purchaseWeightGrams", 0.0))
+                            put("purity", o.optString("purity", "24K"))
+                            put("transaction_type", o.optString("transactionType", "BUY"))
+                            put("item_description", o.optString("itemDescription", ""))
+                            put("purchase_amount", o.optDouble("purchaseAmount", 0.0))
+                            put("current_value", o.optDouble("currentValue", 0.0))
+                            put("profit_loss", o.optDouble("profitLoss", 0.0))
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE
+                    )
+                }
+            }
+            snapshotJson.optJSONArray("budgetPlans")?.let { arr ->
+                db.delete("budget_plans", null, null)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    db.insertWithOnConflict(
+                        "budget_plans",
+                        null,
+                        ContentValues().apply {
+                            put("month_key", o.optString("month_key", ""))
+                            put("monthly_income", o.optDouble("monthly_income", 0.0))
+                            put("needs_target", o.optDouble("needs_target", 0.0))
+                            put("wants_target", o.optDouble("wants_target", 0.0))
+                            put("investments_target", o.optDouble("investments_target", 0.0))
+                            put("needs_spent", o.optDouble("needs_spent", 0.0))
+                            put("wants_spent", o.optDouble("wants_spent", 0.0))
+                            put("investments_spent", o.optDouble("investments_spent", 0.0))
+                            put("cash_balance", o.optDouble("cash_balance", 0.0))
+                            put("source", o.optString("source", "MANUAL"))
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE
+                    )
+                }
+            }
+            val account = snapshotJson.optJSONObject("account")
+            val syncedAt = snapshotJson.optString("syncedAt", "")
+            db.insertWithOnConflict(
+                "sync_meta",
+                null,
+                ContentValues().apply {
+                    put("id", 1)
+                    put("last_synced_at", syncedAt)
+                    put("account_email", account?.optString("email")?.ifBlank { account.optString("username") } ?: "")
+                    put("account_display_name", account?.optString("displayName") ?: "")
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            val pIns = snapshotJson.optJSONObject("portfolioInsights")?.toString()
+            val bIns = snapshotJson.optJSONObject("budgetInsights")?.toString()
+            if (pIns != null || bIns != null) {
+                db.insertWithOnConflict(
+                    "insights_cache",
+                    null,
+                    ContentValues().apply {
+                        put("id", 1)
+                        put("portfolio_insights_json", pIns ?: "")
+                        put("budget_insights_json", bIns ?: "")
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
     }
 
-    /** Loads anonymized synthetic demo data for testing & exploration. */
-    fun loadAnonymizedDemoData() {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("holdings", null, null)
-            db.delete("transactions", null, null)
-            db.delete("credit_card_cycles", null, null)
-
-            listOf(
-                Holding(assetType = "BANK", institution = "SBI", name = "Savings Account XXXX9001", accountRef = "XXXX9001", currentValue = 185400.0, investedValue = 185400.0, source = "BANK_PDF"),
-                Holding(assetType = "FD", institution = "HDFC Bank", name = "Fixed Deposit 18M", accountRef = "FD4012", currentValue = 321500.0, investedValue = 300000.0, interestRate = 7.25, maturityDate = "2027-08-15", source = "MANUAL"),
-                Holding(assetType = "RD", institution = "IDFC FIRST", name = "Recurring Deposit", accountRef = "RD2108", currentValue = 96000.0, investedValue = 90000.0, interestRate = 7.0, maturityDate = "2027-11-30", source = "BANK_PDF"),
-                Holding(assetType = "MF", institution = "CDSL CAS", name = "Index & Flexi-Cap Folios", accountRef = "CAS_MF", currentValue = 684200.0, investedValue = 540000.0, source = "CAS_PDF"),
-                Holding(assetType = "STOCK", institution = "NSDL Demat", name = "Bluechip Equity Portfolio", accountRef = "NSDL_EQ", currentValue = 412800.0, investedValue = 345000.0, source = "CAS_PDF"),
-            ).forEach { saveHolding(it) }
-
-            val cycles = listOf(
-                CreditCardCycle(bankName = "HSBC", cardName = "HSBC Platinum **1234", periodYm = "2026_12", creditLimit = 150000.0, statementDue = 18450.0, minimumDue = 925.0),
-                CreditCardCycle(bankName = "HDFC_Bank", cardName = "Tata Neu Card **5678", periodYm = "2026_12", creditLimit = 200000.0, statementDue = 24900.0, minimumDue = 1245.0),
-                CreditCardCycle(bankName = "ICICI_Bank", cardName = "Amazon Pay **9012", periodYm = "2026_12", creditLimit = 180000.0, statementDue = 11200.0, minimumDue = 560.0),
-            )
-            cycles.forEach { cy ->
-                db.insertWithOnConflict(
-                    "credit_card_cycles",
-                    null,
-                    ContentValues().apply {
-                        put("bank_name", cy.bankName)
-                        put("card_name", cy.cardName)
-                        put("period_ym", cy.periodYm)
-                        put("credit_limit", cy.creditLimit)
-                        put("statement_due", cy.statementDue)
-                        put("minimum_due", cy.minimumDue)
-                    },
-                    SQLiteDatabase.CONFLICT_REPLACE
+    fun listGoldHoldings(): List<GoldHoldingSummary> {
+        val out = mutableListOf<GoldHoldingSummary>()
+        readableDatabase.rawQuery(
+            "SELECT id, person_name, purchase_date, purchase_weight_grams, purity, transaction_type, item_description, purchase_amount, current_value, profit_loss FROM gold_holdings ORDER BY purchase_date DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += GoldHoldingSummary(
+                    id = c.getLong(0),
+                    personName = c.getString(1) ?: "Owner",
+                    purchaseDate = c.getString(2) ?: "",
+                    purchaseWeightGrams = c.getDouble(3),
+                    purity = c.getString(4) ?: "24K",
+                    transactionType = c.getString(5) ?: "BUY",
+                    itemDescription = c.getString(6) ?: "",
+                    purchaseAmount = c.getDouble(7),
+                    currentValue = c.getDouble(8),
+                    profitLoss = c.getDouble(9),
                 )
             }
-
-            listOf(
-                FinanceTransaction(txnDate = "2026-12-16", merchant = "SWIGGY", description = "Dinner Order", amount = 640.0, txnType = "DEBIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-12-14", merchant = "BLINKIT", description = "Weekly Groceries", amount = 2210.0, txnType = "DEBIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-12-10", merchant = "HPCL FUEL STATION", description = "Fuel Refill", amount = 1850.0, txnType = "DEBIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-12-05", merchant = "ZERODHA SIP", description = "Nifty 50 Index SIP", amount = 25000.0, txnType = "DEBIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-12-01", merchant = "SALARY CREDIT", description = "Monthly Payroll", amount = 145000.0, txnType = "CREDIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-11-28", merchant = "AMAZON PAY", description = "Electronics", amount = 6490.0, txnType = "DEBIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-11-18", merchant = "INDIGO AIRLINES", description = "Flight Booking", amount = 8900.0, txnType = "DEBIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-11-01", merchant = "SALARY CREDIT", description = "Monthly Payroll", amount = 145000.0, txnType = "CREDIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-10-20", merchant = "AIRTEL FIBER", description = "Broadband Bill", amount = 1179.0, txnType = "DEBIT", source = "PDF"),
-                FinanceTransaction(txnDate = "2026-10-01", merchant = "SALARY CREDIT", description = "Monthly Payroll", amount = 142000.0, txnType = "CREDIT", source = "PDF"),
-            ).forEach { insertTransactionIfAbsent(it) }
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
+        return out
+    }
+
+    fun listBudgetPlans(): List<BudgetPlanSummary> {
+        val out = mutableListOf<BudgetPlanSummary>()
+        readableDatabase.rawQuery(
+            "SELECT month_key, monthly_income, needs_target, wants_target, investments_target, needs_spent, wants_spent, investments_spent, cash_balance, source FROM budget_plans ORDER BY month_key DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += BudgetPlanSummary(
+                    monthKey = c.getString(0) ?: "",
+                    monthlyIncome = c.getDouble(1),
+                    needsTarget = c.getDouble(2),
+                    wantsTarget = c.getDouble(3),
+                    investmentsTarget = c.getDouble(4),
+                    needsSpent = c.getDouble(5),
+                    wantsSpent = c.getDouble(6),
+                    investmentsSpent = c.getDouble(7),
+                    cashBalance = c.getDouble(8),
+                    source = c.getString(9) ?: "MANUAL",
+                )
+            }
+        }
+        return out
+    }
+
+    fun getLastSyncMeta(): SyncMeta {
+        readableDatabase.rawQuery(
+            "SELECT last_synced_at, account_email, account_display_name FROM sync_meta WHERE id = 1",
+            null
+        ).use { c ->
+            if (!c.moveToFirst()) return SyncMeta()
+            return SyncMeta(
+                lastSyncedAt = c.getString(0) ?: "",
+                accountEmail = c.getString(1) ?: "",
+                accountDisplayName = c.getString(2) ?: "",
+            )
+        }
+    }
+
+    fun loadSyncedInsights(): SyncedInsights {
+        var pRaw = ""
+        var bRaw = ""
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT portfolio_insights_json, budget_insights_json FROM insights_cache WHERE id = 1",
+                null
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    pRaw = c.getString(0) ?: ""
+                    bRaw = c.getString(1) ?: ""
+                }
+            }
+        }
+        var pSummary = ""
+        val pSuggestions = mutableListOf<InsightItem>()
+        val pAnomalies = mutableListOf<InsightItem>()
+        if (pRaw.isNotBlank()) {
+            runCatching {
+                val obj = JSONObject(pRaw)
+                pSummary = obj.optString("summary_text", "")
+                obj.optString("suggestions_json", "").takeIf { it.isNotBlank() }?.let { rawArr ->
+                    val arr = JSONArray(rawArr)
+                    for (i in 0 until arr.length()) {
+                        val it = arr.optJSONObject(i) ?: continue
+                        val title = it.optString("title", "")
+                        if (title.isNotBlank()) {
+                            pSuggestions += InsightItem(title, it.optString("detail", ""), it.optString("priority", "info"))
+                        }
+                    }
+                }
+                obj.optString("anomalies_json", "").takeIf { it.isNotBlank() }?.let { rawArr ->
+                    val arr = JSONArray(rawArr)
+                    for (i in 0 until arr.length()) {
+                        val it = arr.optJSONObject(i) ?: continue
+                        val title = it.optString("title", "")
+                        if (title.isNotBlank()) {
+                            pAnomalies += InsightItem(title, it.optString("detail", ""), it.optString("severity", "low"))
+                        }
+                    }
+                }
+            }
+        }
+        var bScore = -1
+        var bSummary = ""
+        val bRecs = mutableListOf<InsightItem>()
+        if (bRaw.isNotBlank()) {
+            runCatching {
+                val obj = JSONObject(bRaw)
+                if (obj.has("healthScore") && !obj.isNull("healthScore")) {
+                    bScore = obj.optInt("healthScore", -1)
+                }
+                bSummary = obj.optString("summary", obj.optString("headline", ""))
+                val arr = obj.optJSONArray("recommendations")
+                    ?: obj.optJSONArray("actions")
+                    ?: obj.optJSONArray("insights")
+                if (arr != null) {
+                    for (i in 0 until minOf(arr.length(), 6)) {
+                        val el = arr.opt(i)
+                        if (el is JSONObject) {
+                            val title = el.optString("title", el.optString("label", ""))
+                            val detail = el.optString("detail", el.optString("message", el.optString("action", "")))
+                            if (title.isNotBlank() || detail.isNotBlank()) {
+                                bRecs += InsightItem(title.ifBlank { "Tip" }, detail, el.optString("priority", el.optString("severity", "info")))
+                            }
+                        } else if (el is String && el.isNotBlank()) {
+                            bRecs += InsightItem("Insight", el, "info")
+                        }
+                    }
+                }
+            }
+        }
+        return SyncedInsights(
+            portfolioSummary = pSummary,
+            portfolioSuggestions = pSuggestions,
+            portfolioAnomalies = pAnomalies,
+            budgetHealthScore = bScore,
+            budgetSummary = bSummary,
+            budgetRecommendations = bRecs,
+        )
     }
 
     private fun categorize(merchant: String, description: String, txnType: String): String {
@@ -682,6 +1043,6 @@ class FinVaultDatabase(
 
     companion object {
         private const val DB_NAME = "finvault_mobile.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 5
     }
 }

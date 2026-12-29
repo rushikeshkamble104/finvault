@@ -26,8 +26,8 @@ spring:
     locations: classpath:db/migration
   servlet:
     multipart:
-      max-file-size: 15MB
-      max-request-size: 15MB
+      max-file-size: 30MB
+      max-request-size: 30MB
 
 finvault:
   storage-root: ${FINVAULT_STORAGE_ROOT:${user.home}/finance-vault}
@@ -51,9 +51,13 @@ finvault:
     redirect-uri: ${FINVAULT_GMAIL_REDIRECT_URI:http://localhost:8085/api/gmail/oauth/callback}
   gold:
     price-api-url: ${FINVAULT_GOLD_PRICE_API_URL:https://goldpriceeditor.droidinfinity.com/api/external/metal-prices/1085}
+    gemini-api-key: ${FINVAULT_GOLD_GEMINI_API_KEY:${GEMINI_API_KEY:}}
   security:
     allowed-origins: ${FINVAULT_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:8085,http://127.0.0.1:8085}
     secure-cookie: ${FINVAULT_SECURE_COOKIE:false}
+  sync:
+    lan-enabled: ${FINVAULT_LAN_SYNC_ENABLED:true}
+    lan-port: ${FINVAULT_LAN_SYNC_PORT:8086}
 
 management:
   endpoints:

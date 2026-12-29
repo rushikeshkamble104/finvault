@@ -223,7 +223,11 @@ function validateGoldOnlyPurchaseBasis(details, amount, sheetRate, netWeight, ro
     historicalRate = historicalRate === undefined ? null : Number(historicalRate);
     if (historicalRate !== null && Number.isFinite(historicalRate)) {
       const rateTimesWeight = Math.round(historicalRate * netWeight * 100) / 100;
-      if (Math.abs(rateTimesWeight - basis) > 0.01) {
+      const documentedRounding = details.receiptArithmeticStatus === 'variance-recorded'
+        && typeof details.receiptArithmeticNote === 'string'
+        && details.receiptArithmeticNote.trim().length > 0;
+      const tolerance = documentedRounding ? 1.0 : 0.01;
+      if (Math.abs(rateTimesWeight - basis) > tolerance) {
         throw rowError(rowNumber, 'Purchase Amount does not reconcile to net gold weight multiplied by the printed historical gold rate.');
       }
     } else if (source === 'verifiedRateTimesNetWeight') {

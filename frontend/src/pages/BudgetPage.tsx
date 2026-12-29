@@ -729,14 +729,14 @@ export function BudgetPage() {
               <span>
                 {(aiStatus.totalUncatStart ?? 0) > 0 ? `Started: ${(aiStatus.totalUncatStart ?? 0).toLocaleString('en-IN')} uncat · ` : ''}
                 {(aiStatus.rulesUpdated ?? 0) > 0 ? `Rules: ${aiStatus.rulesUpdated} · ` : ''}
-                Generic alert labels skipped: <strong>{aiStatus.skippedNoise.toLocaleString('en-IN')}</strong>
+                Generic/opaque moved to Other: <strong>{aiStatus.skippedNoise.toLocaleString('en-IN')}</strong>
                 {(aiStatus.skippedUncertain ?? 0) > 0 ? ` · Uncertain: ${(aiStatus.skippedUncertain ?? 0).toLocaleString('en-IN')}` : ''}
                 {(aiStatus.failedBatches ?? 0) > 0 ? ` · Failed batches: ${aiStatus.failedBatches}` : ''}
               </span>
             </div>
             {aiStatus.skippedNoise > 0 && (
-              <p className="text-[10.5px] text-[var(--fv-warn)]">
-                {aiStatus.skippedNoise.toLocaleString('en-IN')} transaction(s) have generic alert labels (e.g. AU Bank Card, customer, every step) with no merchant name — re-sync mail in Settings → Mail Sync to extract real merchants so AI can classify them.
+              <p className="text-[10.5px] text-[var(--fv-ink-muted)]">
+                {aiStatus.skippedNoise.toLocaleString('en-IN')} generic/opaque alert(s) (no merchant name or masked/QR UPI handle) were moved once to Other Expense / Other Income so you won&apos;t keep reviewing them.
               </p>
             )}
             {aiStatus.error && (

@@ -122,12 +122,73 @@ export interface BudgetDeepInsights {
   aiAnalyzedAt?: string | null;
 }
 
+export interface DesktopUpdateState {
+  status: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'verifying' | 'installing' | 'error';
+  currentVersion: string;
+  latestVersion: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  assetName: string;
+  progressPct: number;
+  transferredBytes: number;
+  totalBytes: number;
+  autoCheck: boolean;
+  lastCheckedAt?: string | null;
+  message: string;
+  isPackaged: boolean;
+}
+
+export interface DesktopAppState {
+  windowBounds?: { width: number; height: number; x: number | null; y: number | null; maximized: boolean };
+  lastSection: string;
+  theme: 'dark' | 'light';
+  launchAtLogin: boolean;
+  setupDismissed: boolean;
+}
+
+export interface RequirementItem {
+  id: string;
+  name: string;
+  required: boolean;
+  installed: boolean;
+  status: string;
+  detail: string;
+  installable: boolean;
+  command: string;
+  docUrl: string;
+  manualSteps: string;
+}
+
+export interface RequirementsReport {
+  platform: string;
+  arch: string;
+  packageManager: string;
+  allRequiredReady: boolean;
+  missingRequiredCount: number;
+  setupDocUrl: string;
+  items: RequirementItem[];
+}
+
 interface DesktopBridge {
   apiBaseUrl?: string;
   apiToken?: string;
   platform?: string;
   pickMailboxPath?: () => Promise<string | null>;
   saveVaultBundle?: (jsonContent: string) => Promise<{ saved: boolean; path?: string }>;
+  getUpdateState?: () => Promise<DesktopUpdateState | null>;
+  checkForUpdates?: () => Promise<DesktopUpdateState | null>;
+  installUpdate?: () => Promise<DesktopUpdateState | null>;
+  setAutoUpdateEnabled?: (enabled: boolean) => Promise<DesktopUpdateState | null>;
+  openReleasePage?: () => Promise<{ opened: boolean }>;
+  getAppState?: () => Promise<DesktopAppState | null>;
+  saveAppState?: (patch: Partial<DesktopAppState>) => Promise<DesktopAppState | null>;
+  setLaunchAtLogin?: (enabled: boolean) => Promise<DesktopAppState | null>;
+  checkRequirements?: () => Promise<RequirementsReport | null>;
+  installRequirement?: (reqId: string) => Promise<{ ok: boolean; code: number; cancelled?: boolean; error?: string | null }>;
+  openExternalDocs?: (url: string) => Promise<{ opened: boolean }>;
+  retryStartup?: () => Promise<{ ready: boolean }>;
+  onSetupLog?: (callback: (chunk: string) => void) => () => void;
+  onUpdateStatus?: (callback: (state: DesktopUpdateState) => void) => () => void;
   onLockRequested?: (callback: () => void) => () => void;
 }
 
@@ -342,10 +403,12 @@ export const api = {
       body: JSON.stringify(fix),
     }),
   getTransactionCategories: () => request<string[]>('/api/transactions/categories'),
+  getTransactionMerchants: () => request<string[]>('/api/transactions/merchants'),
   getTransactions: (params?: {
     search?: string;
     txnType?: string;
     category?: string;
+    merchant?: string;
     source?: string;
     bank?: string;
     accountType?: string;
@@ -362,6 +425,7 @@ export const api = {
     if (params?.search) qs.set('search', params.search);
     if (params?.txnType) qs.set('txnType', params.txnType);
     if (params?.category) qs.set('category', params.category);
+    if (params?.merchant) qs.set('merchant', params.merchant);
     if (params?.source) qs.set('source', params.source);
     if (params?.bank) qs.set('bank', params.bank);
     if (params?.accountType) qs.set('accountType', params.accountType);
@@ -549,6 +613,53 @@ export const api = {
     }),
   deleteVaultSecret: (id: number) => request<void>(`/api/vault/secrets/${id}`, { method: 'DELETE' }),
   exportEncryptedVault: () => request<Record<string, unknown>>('/api/companion/export-vault'),
+
+  // Encrypted Multi-Device Companion Sync (Wi-Fi AES-256-GCM)
+  getCompanionSettings: () =>
+    request<{
+      enabled: boolean;
+      lanPort: number;
+      lanIp: string;
+      running: boolean;
+      protocol: string;
+    }>('/api/companion/settings'),
+  updateCompanionSettings: (payload: { enabled?: boolean; lanPort?: number }) =>
+    request<{
+      enabled: boolean;
+      lanPort: number;
+      lanIp: string;
+      running: boolean;
+      protocol: string;
+    }>('/api/companion/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  createPairingSession: () =>
+    request<{
+      protocol: string;
+      pairingCode: string;
+      lanIp: string;
+      syncPort: number;
+      expiresAt: string;
+      expiresInSeconds: number;
+      username: string;
+      email: string;
+      displayName: string;
+      lanEnabled: boolean;
+    }>('/api/companion/pairing-session', { method: 'POST' }),
+  listPairedDevices: () =>
+    request<{
+      enabled?: boolean;
+      lanIp: string;
+      syncPort: number;
+      devices: Array<{
+        id: number;
+        device_id: string;
+        device_name: string;
+        platform: string;
+        paired_at: string;
+        last_synced_at?: string | null;
+      }>;
+    }>('/api/companion/devices'),
+  revokePairedDevice: (id: number) =>
+    request<{ revoked: boolean }>(`/api/companion/devices/${id}`, { method: 'DELETE' }),
 
   // OS-aware MailCraft backend bridge & DB-Only Storage Retention
   getMailCraftStatus: () => request<import('../types/finance').MailCraftStatus>('/api/mailcraft/status'),

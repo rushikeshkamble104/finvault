@@ -586,7 +586,7 @@ export function CardStack({
                 ) : (
                   <div className="rounded-xl border border-dashed border-[var(--fv-border-strong)] bg-[var(--fv-elevated)] p-3.5 text-[12px] text-[var(--fv-ink-secondary)]">
                     {unsavedHint || (
-                      <>Click the <Eye className="mx-0.5 inline h-3.5 w-3.5 text-[var(--fv-gold)]" /> or <strong>Edit / Save</strong> button on any card to securely store its full number, expiry, CVV, PIN, or statement password inside your AES-256-GCM Vault.</>
+                      <>Click the <Eye className="mx-0.5 inline h-3.5 w-3.5 text-[var(--fv-gold)]" /> or <strong>Edit / Save</strong> button on any card to securely store its full number, expiry, CVV, PIN, or statement password inside your private Vault.</>
                     )}
                   </div>
                 )

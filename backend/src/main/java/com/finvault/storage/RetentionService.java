@@ -38,14 +38,14 @@ public class RetentionService {
         Map<String, Object> dbSizes = jdbc.queryForMap(
                 """
                 SELECT
-                    (SELECT COUNT(*) FROM documents WHERE (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS total_docs,
-                    (SELECT COUNT(*) FROM documents WHERE status = 'PARSED' AND (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS parsed_docs,
-                    (SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD' AND (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS locked_docs,
-                    (SELECT COALESCE(SUM(pg_column_size(raw_extracted_json)), 0) FROM documents WHERE (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS raw_json_bytes,
-                    (SELECT COUNT(*) FROM finance_emails WHERE (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS archived_emails,
-                    (SELECT COALESCE(SUM(OCTET_LENGTH(COALESCE(body_text,''))), 0) FROM finance_emails WHERE (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS email_body_bytes,
-                    (SELECT COUNT(*) FROM transactions WHERE (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS total_transactions,
-                    (SELECT COUNT(*) FROM holdings WHERE (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)) AS total_holdings
+                    (SELECT COUNT(*) FROM documents WHERE (?::BIGINT IS NULL OR user_id = ?)) AS total_docs,
+                    (SELECT COUNT(*) FROM documents WHERE status = 'PARSED' AND (?::BIGINT IS NULL OR user_id = ?)) AS parsed_docs,
+                    (SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD' AND (?::BIGINT IS NULL OR user_id = ?)) AS locked_docs,
+                    (SELECT COALESCE(SUM(pg_column_size(raw_extracted_json)), 0) FROM documents WHERE (?::BIGINT IS NULL OR user_id = ?)) AS raw_json_bytes,
+                    (SELECT COUNT(*) FROM finance_emails WHERE (?::BIGINT IS NULL OR user_id = ?)) AS archived_emails,
+                    (SELECT COALESCE(SUM(OCTET_LENGTH(COALESCE(body_text,''))), 0) FROM finance_emails WHERE (?::BIGINT IS NULL OR user_id = ?)) AS email_body_bytes,
+                    (SELECT COUNT(*) FROM transactions WHERE (?::BIGINT IS NULL OR user_id = ?)) AS total_transactions,
+                    (SELECT COUNT(*) FROM holdings WHERE (?::BIGINT IS NULL OR user_id = ?)) AS total_holdings
                 """,
                 userId, userId, userId, userId, userId, userId, userId, userId,
                 userId, userId, userId, userId, userId, userId, userId, userId
@@ -85,7 +85,7 @@ public class RetentionService {
 
         if ("MINIMAL".equals(mode) || "BALANCED".equals(mode)) {
             List<Map<String, Object>> parsedDocs = jdbc.queryForList(
-                    "SELECT id, file_path_locked, file_path_unlocked FROM documents WHERE status = 'PARSED' AND (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)",
+                    "SELECT id, file_path_locked, file_path_unlocked FROM documents WHERE status = 'PARSED' AND (?::BIGINT IS NULL OR user_id = ?)",
                     userId, userId
             );
             for (Map<String, Object> row : parsedDocs) {
@@ -106,13 +106,13 @@ public class RetentionService {
 
         if ("MINIMAL".equals(mode)) {
             prunedJsonRows = jdbc.update(
-                    "UPDATE documents SET raw_extracted_json = NULL WHERE status = 'PARSED' AND raw_extracted_json IS NOT NULL AND (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)",
+                    "UPDATE documents SET raw_extracted_json = NULL WHERE status = 'PARSED' AND raw_extracted_json IS NOT NULL AND (?::BIGINT IS NULL OR user_id = ?)",
                     userId, userId
             );
             prunedEmailRows = jdbc.update(
                     """
                     DELETE FROM finance_emails
-                    WHERE (?::BIGINT IS NULL OR user_id = ? OR user_id IS NULL)
+                    WHERE (?::BIGINT IS NULL OR user_id = ?)
                       AND (category = 'TXN_ALERT' OR gmail_message_id IN (
                         SELECT gmail_message_id FROM documents WHERE status = 'PARSED' AND gmail_message_id IS NOT NULL
                       ))
