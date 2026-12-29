@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CreditCard, Download, Eye, EyeOff, KeyRound, Loader2, Lock, ShieldCheck, Trash2, Unlock, X } from 'lucide-react';
+import { CreditCard, Download, Eye, EyeOff, KeyRound, Loader2, Lock, ShieldCheck, Trash2, Unlock, Wifi, X } from 'lucide-react';
 import { api } from '../api/client';
-import { CardStack } from '../components/CardStack';
+import { CardStack, getCardTheme } from '../components/CardStack';
 import { DetectedCard, VaultReadiness, VaultSecretLabel } from '../types/finance';
 
 interface VaultPageProps {
@@ -474,259 +474,295 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
       )}
 
       {/* Full Card Details Modal */}
-      {cardModalOpen && cardForm && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !cardSaving) {
-              setCardModalOpen(false);
-              setCardForm(null);
-            }
-          }}
-        >
+      {cardModalOpen && cardForm && (() => {
+        const themeIdx = Math.max(0, KNOWN_ISSUERS.indexOf(cardForm.issuer));
+        const modalTheme = getCardTheme(cardForm.issuer, themeIdx);
+        return (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="fv-card-modal-title"
-            className="fv-card max-h-[90vh] w-full max-w-[540px] space-y-4 overflow-y-auto p-6 shadow-2xl"
+            className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !cardSaving) {
+                setCardModalOpen(false);
+                setCardForm(null);
+              }
+            }}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div
-                  style={{ backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' }}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+            <form
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="fv-card-modal-title"
+              onSubmit={handleSaveCard}
+              className="animate-modal-pop max-h-[94vh] w-full max-w-[490px] space-y-4 overflow-y-auto"
+            >
+              {/* Top bar matching Eye Reveal modal */}
+              <div className="flex items-center justify-between px-1 text-[12px] text-amber-100/90">
+                <span
+                  id="fv-card-modal-title"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-black/45 px-3 py-1 font-medium backdrop-blur-sm"
                 >
-                  <CreditCard className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 id="fv-card-modal-title" className="text-[15.5px] font-semibold">
-                    {cardForm.existingLabel ? 'Edit Saved Card Details' : 'Save Card to Vault'}
-                  </h3>
-                  <p className="text-[11.5px] text-[var(--fv-ink-muted)]">
-                    Encrypted with AES-256-GCM before saving. Plaintext stays in RAM only while unlocked.
-                  </p>
-                </div>
+                  <Lock className="h-3 w-3 text-amber-300" />
+                  {cardForm.existingLabel ? 'Editing Vault Card' : 'New Vault Card'} · AES-256-GCM
+                </span>
+                <button
+                  type="button"
+                  onClick={() => { if (!cardSaving) { setCardModalOpen(false); setCardForm(null); } }}
+                  aria-label="Close modal"
+                  className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-black/45 px-3 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm transition hover:bg-black/70"
+                >
+                  <X className="h-3.5 w-3.5" /> Close
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => { if (!cardSaving) { setCardModalOpen(false); setCardForm(null); } }}
-                aria-label="Close modal"
-                className="rounded-lg p-1 text-[var(--fv-ink-muted)] hover:bg-[var(--fv-elevated)] hover:text-[var(--fv-ink)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            {cardErr && (
+              {cardErr && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#E06B65]/60 bg-[#2C1119]/90 px-3.5 py-2 text-[12px] text-[#FFD4D1] backdrop-blur-sm"
+                >
+                  {cardErr}
+                </div>
+              )}
+
+              {/* Big Editable Luxury Metal Card — same size & look as Eye Reveal */}
               <div
-                role="alert"
-                style={{ backgroundColor: 'var(--fv-danger-soft)', borderColor: 'var(--fv-danger)', color: 'var(--fv-danger)' }}
-                className="rounded-xl border px-3.5 py-2 text-[12px]"
+                className={`relative aspect-[1.586/1] w-full overflow-hidden rounded-[26px] border bg-gradient-to-br ${modalTheme} p-5 text-white shadow-[0_28px_70px_rgba(0,0,0,0.72),0_0_40px_rgba(216,177,104,0.2)] ring-1 ring-amber-200/45 sm:p-6`}
               >
-                {cardErr}
-              </div>
-            )}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background:
+                      'linear-gradient(120deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.03) 30%, transparent 52%, rgba(216,177,104,0.12) 100%)',
+                  }}
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -right-14 -top-14 h-52 w-52 rounded-full bg-amber-300/10 blur-2xl"
+                />
 
-            <form onSubmit={handleSaveCard} className="space-y-3 text-[12.5px]">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Issuer / Bank</label>
-                  <input
-                    required
-                    list="fv-card-issuers"
-                    value={cardForm.issuer}
-                    onChange={(e) => setCardForm({ ...cardForm, issuer: e.target.value })}
-                    placeholder="HDFC_Bank"
-                    className="fv-input w-full px-3 py-2"
-                  />
-                  <datalist id="fv-card-issuers">
-                    {KNOWN_ISSUERS.map((b) => <option key={b} value={b} />)}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Card Name</label>
-                  <input
-                    required
-                    value={cardForm.cardName}
-                    onChange={(e) => setCardForm({ ...cardForm, cardName: e.target.value })}
-                    placeholder="e.g. Tata Neu Plus"
-                    className="fv-input w-full px-3 py-2"
-                  />
+                <div className="relative flex h-full flex-col justify-between">
+                  {/* Top Row: Bank / Issuer + Card Name + Network */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <input
+                        required
+                        aria-label="Issuer / Bank"
+                        list="fv-card-issuers"
+                        value={cardForm.issuer}
+                        onChange={(e) => setCardForm({ ...cardForm, issuer: e.target.value })}
+                        placeholder="BANK ISSUER"
+                        className="w-full rounded border border-transparent bg-transparent px-1 py-0 text-[11px] font-semibold uppercase tracking-[0.18em] text-amber-200/90 placeholder-amber-200/45 outline-none transition hover:border-white/20 hover:bg-white/5 focus:border-amber-300/60 focus:bg-black/30"
+                      />
+                      <datalist id="fv-card-issuers">
+                        {KNOWN_ISSUERS.map((b) => <option key={b} value={b} />)}
+                      </datalist>
+                      <input
+                        required
+                        aria-label="Card Name"
+                        value={cardForm.cardName}
+                        onChange={(e) => setCardForm({ ...cardForm, cardName: e.target.value })}
+                        placeholder="Card Name (e.g. Tata Neu Plus)"
+                        className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-[17px] font-semibold tracking-tight text-[#FBF6EF] placeholder-white/40 outline-none transition hover:border-white/20 hover:bg-white/5 focus:border-amber-300/60 focus:bg-black/30 sm:text-[19px]"
+                      />
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2 pt-1">
+                      <Wifi className="h-5 w-5 rotate-90 text-amber-100/60" />
+                      <select
+                        aria-label="Network"
+                        value={cardForm.network}
+                        onChange={(e) => setCardForm({ ...cardForm, network: e.target.value })}
+                        className="cursor-pointer rounded-md border border-amber-200/35 bg-black/35 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-100 outline-none hover:border-amber-300/60 focus:border-amber-300"
+                      >
+                        <option value="Visa" className="bg-[#1D1216] text-white">Visa</option>
+                        <option value="Mastercard" className="bg-[#1D1216] text-white">Mastercard</option>
+                        <option value="RuPay" className="bg-[#1D1216] text-white">RuPay</option>
+                        <option value="Amex" className="bg-[#1D1216] text-white">Amex</option>
+                        <option value="Diners" className="bg-[#1D1216] text-white">Diners</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Middle Row: Gold EMV Chip + Full Card Number directly on card */}
+                  <div className="space-y-2.5 sm:space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="h-8 w-11 rounded-lg border border-amber-200/60 bg-gradient-to-br from-[#F4DC9F] via-[#D8B168] to-[#987028] shadow-inner" />
+                      <span className="text-[10px] font-medium text-amber-100/65">
+                        Click fields on card to edit
+                      </span>
+                    </div>
+                    <input
+                      autoComplete="off"
+                      inputMode="numeric"
+                      aria-label="Full Card Number"
+                      value={cardForm.cardNumber}
+                      onChange={(e) => {
+                        const formatted = formatCardDigits(e.target.value);
+                        const digits = formatted.replace(/\D/g, '');
+                        setCardForm({
+                          ...cardForm,
+                          cardNumber: formatted,
+                          cardLast4: digits.length >= 4 ? digits.slice(-4) : cardForm.cardLast4,
+                        });
+                      }}
+                      placeholder="4532 •••• •••• ••••"
+                      className="w-full rounded-lg border border-white/15 bg-black/25 px-2.5 py-1.5 font-mono text-[18px] font-semibold tracking-[0.14em] text-[#FBF6EF] placeholder-white/35 outline-none backdrop-blur-sm transition hover:border-amber-200/40 focus:border-amber-300/75 focus:bg-black/40 sm:text-[21px]"
+                    />
+                  </div>
+
+                  {/* Bottom Row: Cardholder Name + Valid Thru (Expiry) + CVV */}
+                  <div className="flex items-end justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="px-1 text-[9px] uppercase tracking-[0.18em] text-amber-100/60">Cardholder</div>
+                      <input
+                        aria-label="Cardholder Name"
+                        value={cardForm.cardholderName}
+                        onChange={(e) => setCardForm({ ...cardForm, cardholderName: e.target.value })}
+                        placeholder="NAME ON CARD"
+                        className="mt-0.5 w-full rounded border border-white/10 bg-black/20 px-1.5 py-1 font-mono text-[12.5px] font-semibold uppercase tracking-[0.11em] text-amber-50 placeholder-white/35 outline-none hover:border-amber-200/35 focus:border-amber-300/70 focus:bg-black/35 sm:text-[13.5px]"
+                      />
+                    </div>
+
+                    <div className="flex shrink-0 items-end gap-2.5">
+                      <div className="w-[78px]">
+                        <div className="px-1 text-[9px] uppercase tracking-[0.15em] text-amber-100/60">Valid Thru</div>
+                        <input
+                          autoComplete="off"
+                          inputMode="numeric"
+                          maxLength={5}
+                          aria-label="Expiry (MM/YY)"
+                          value={cardForm.expiry}
+                          onChange={(e) => setCardForm({ ...cardForm, expiry: formatExpiry(e.target.value) })}
+                          placeholder="MM/YY"
+                          className="mt-0.5 w-full rounded border border-white/15 bg-black/25 px-2 py-1 text-center font-mono text-[14px] font-semibold tracking-wider text-amber-50 placeholder-white/35 outline-none hover:border-amber-200/40 focus:border-amber-300/75 focus:bg-black/40"
+                        />
+                      </div>
+
+                      <div className="w-[82px]">
+                        <div className="px-1 text-[9px] uppercase tracking-[0.15em] text-amber-100/60">CVV</div>
+                        <div className="relative mt-0.5">
+                          <input
+                            autoComplete="off"
+                            inputMode="numeric"
+                            maxLength={4}
+                            aria-label="CVV (3–4 digits)"
+                            type={showCvv ? 'text' : 'password'}
+                            value={cardForm.cvv}
+                            onChange={(e) => setCardForm({ ...cardForm, cvv: e.target.value.replace(/\D/g, '').slice(0, 4) })}
+                            placeholder="•••"
+                            className="w-full rounded border border-white/15 bg-black/25 py-1 pl-2 pr-6 text-center font-mono text-[14px] font-semibold tracking-widest text-amber-50 placeholder-white/35 outline-none hover:border-amber-200/40 focus:border-amber-300/75 focus:bg-black/40"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCvv((v) => !v)}
+                            aria-label={showCvv ? 'Hide CVV' : 'Show CVV'}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 text-amber-100/65 hover:text-white"
+                          >
+                            {showCvv ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Cardholder Name</label>
-                  <input
-                    value={cardForm.cardholderName}
-                    onChange={(e) => setCardForm({ ...cardForm, cardholderName: e.target.value })}
-                    placeholder="Name printed on card"
-                    className="fv-input w-full px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Network</label>
-                  <select
-                    value={cardForm.network}
-                    onChange={(e) => setCardForm({ ...cardForm, network: e.target.value })}
-                    className="fv-input w-full px-2.5 py-2"
-                  >
-                    <option value="Visa">Visa</option>
-                    <option value="Mastercard">Mastercard</option>
-                    <option value="RuPay">RuPay</option>
-                    <option value="Amex">Amex</option>
-                    <option value="Diners">Diners</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                <div className="sm:col-span-3">
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Full Card Number</label>
+              {/* Compact Optional Pills Below Card */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="relative">
                   <input
                     autoComplete="off"
                     inputMode="numeric"
-                    value={cardForm.cardNumber}
-                    onChange={(e) => {
-                      const formatted = formatCardDigits(e.target.value);
-                      const digits = formatted.replace(/\D/g, '');
-                      setCardForm({
-                        ...cardForm,
-                        cardNumber: formatted,
-                        cardLast4: digits.length >= 4 ? digits.slice(-4) : cardForm.cardLast4,
-                      });
-                    }}
-                    placeholder="4532 •••• •••• ••••"
-                    className="fv-input w-full px-3 py-2 font-mono tracking-wider"
+                    maxLength={6}
+                    aria-label="Card PIN (optional)"
+                    type={showPin ? 'text' : 'password'}
+                    value={cardForm.pin}
+                    onChange={(e) => setCardForm({ ...cardForm, pin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+                    placeholder="PIN (opt.)"
+                    className="w-full rounded-xl border border-white/15 bg-black/55 py-2 pl-3 pr-8 font-mono text-[11.5px] text-amber-50 placeholder-amber-100/45 outline-none backdrop-blur-sm focus:border-amber-300/65"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((v) => !v)}
+                    aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-amber-100/60 hover:text-white"
+                  >
+                    {showPin ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  </button>
                 </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Last 4</label>
+                <input
+                  inputMode="numeric"
+                  aria-label="Credit Limit (₹)"
+                  value={cardForm.creditLimit}
+                  onChange={(e) => setCardForm({ ...cardForm, creditLimit: e.target.value.replace(/[^\d.]/g, '') })}
+                  placeholder="Limit ₹ (opt.)"
+                  className="w-full rounded-xl border border-white/15 bg-black/55 px-3 py-2 text-[11.5px] text-amber-50 placeholder-amber-100/45 outline-none backdrop-blur-sm focus:border-amber-300/65"
+                />
+                <input
+                  inputMode="numeric"
+                  maxLength={2}
+                  aria-label="Billing Day (1–31)"
+                  value={cardForm.billingDay}
+                  onChange={(e) => setCardForm({ ...cardForm, billingDay: e.target.value.replace(/\D/g, '').slice(0, 2) })}
+                  placeholder="Bill day (1–31)"
+                  className="w-full rounded-xl border border-white/15 bg-black/55 px-3 py-2 text-[11.5px] text-amber-50 placeholder-amber-100/45 outline-none backdrop-blur-sm focus:border-amber-300/65"
+                />
+                <div className="relative">
+                  <input
+                    autoComplete="off"
+                    aria-label="PDF Password (opt.)"
+                    type={showPdfPw ? 'text' : 'password'}
+                    value={cardForm.customPassword}
+                    onChange={(e) => setCardForm({ ...cardForm, customPassword: e.target.value })}
+                    placeholder="PDF PW (opt.)"
+                    className="w-full rounded-xl border border-white/15 bg-black/55 py-2 pl-3 pr-8 text-[11.5px] text-amber-50 placeholder-amber-100/45 outline-none backdrop-blur-sm focus:border-amber-300/65"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPdfPw((v) => !v)}
+                    aria-label={showPdfPw ? 'Hide PDF password' : 'Show PDF password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-amber-100/60 hover:text-white"
+                  >
+                    {showPdfPw ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Action Bar */}
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="font-mono text-[11px] text-amber-100/65">
+                  Last 4:{' '}
                   <input
                     maxLength={4}
                     inputMode="numeric"
+                    aria-label="Last 4"
                     value={cardForm.cardLast4}
                     onChange={(e) => setCardForm({ ...cardForm, cardLast4: e.target.value.replace(/\D/g, '').slice(0, 4) })}
-                    placeholder="1234"
-                    className="fv-input w-full px-3 py-2 font-mono"
+                    placeholder="••••"
+                    className="w-12 rounded border border-white/15 bg-black/45 px-1.5 py-0.5 text-center font-mono text-[11px] text-amber-100 outline-none focus:border-amber-300/65"
                   />
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={cardSaving}
+                    onClick={() => { setCardModalOpen(false); setCardForm(null); }}
+                    className="fv-btn-secondary px-4 py-2 text-[12px]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={cardSaving}
+                    className="fv-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-[12px]"
+                  >
+                    {cardSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-3.5 w-3.5" />}
+                    {cardSaving ? 'Encrypting…' : 'Encrypt & Save Card'}
+                  </button>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Expiry (MM/YY)</label>
-                  <input
-                    autoComplete="off"
-                    inputMode="numeric"
-                    maxLength={5}
-                    value={cardForm.expiry}
-                    onChange={(e) => setCardForm({ ...cardForm, expiry: formatExpiry(e.target.value) })}
-                    placeholder="08/29"
-                    className="fv-input w-full px-3 py-2 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">CVV (3–4 digits)</label>
-                  <div className="relative">
-                    <input
-                      autoComplete="off"
-                      inputMode="numeric"
-                      maxLength={4}
-                      type={showCvv ? 'text' : 'password'}
-                      value={cardForm.cvv}
-                      onChange={(e) => setCardForm({ ...cardForm, cvv: e.target.value.replace(/\D/g, '').slice(0, 4) })}
-                      placeholder="•••"
-                      className="fv-input w-full py-2 pl-3 pr-9 font-mono"
-                    />
-                    <button type="button" onClick={() => setShowCvv((v) => !v)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]">
-                      {showCvv ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Card PIN (optional)</label>
-                  <div className="relative">
-                    <input
-                      autoComplete="off"
-                      inputMode="numeric"
-                      maxLength={6}
-                      type={showPin ? 'text' : 'password'}
-                      value={cardForm.pin}
-                      onChange={(e) => setCardForm({ ...cardForm, pin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
-                      placeholder="••••"
-                      className="fv-input w-full py-2 pl-3 pr-9 font-mono"
-                    />
-                    <button type="button" onClick={() => setShowPin((v) => !v)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]">
-                      {showPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Credit Limit (₹)</label>
-                  <input
-                    inputMode="numeric"
-                    value={cardForm.creditLimit}
-                    onChange={(e) => setCardForm({ ...cardForm, creditLimit: e.target.value.replace(/[^\d.]/g, '') })}
-                    placeholder="Optional"
-                    className="fv-input w-full px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">Billing Day (1–31)</label>
-                  <input
-                    inputMode="numeric"
-                    maxLength={2}
-                    value={cardForm.billingDay}
-                    onChange={(e) => setCardForm({ ...cardForm, billingDay: e.target.value.replace(/\D/g, '').slice(0, 2) })}
-                    placeholder="Optional"
-                    className="fv-input w-full px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">PDF Password (opt.)</label>
-                  <div className="relative">
-                    <input
-                      autoComplete="off"
-                      type={showPdfPw ? 'text' : 'password'}
-                      value={cardForm.customPassword}
-                      onChange={(e) => setCardForm({ ...cardForm, customPassword: e.target.value })}
-                      placeholder="Statement unlock"
-                      className="fv-input w-full py-2 pl-3 pr-9"
-                    />
-                    <button type="button" onClick={() => setShowPdfPw((v) => !v)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]">
-                      {showPdfPw ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 border-t border-[var(--fv-border)] pt-3">
-                <button
-                  type="button"
-                  disabled={cardSaving}
-                  onClick={() => { setCardModalOpen(false); setCardForm(null); }}
-                  className="fv-btn-secondary px-4 py-2 text-[12.5px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={cardSaving}
-                  className="fv-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-[12.5px]"
-                >
-                  {cardSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-3.5 w-3.5" />}
-                  {cardSaving ? 'Encrypting…' : 'Encrypt & Save Card'}
-                </button>
               </div>
             </form>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

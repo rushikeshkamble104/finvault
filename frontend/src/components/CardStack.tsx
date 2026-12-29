@@ -15,6 +15,7 @@ import {
   Plus,
   Trash2,
   Wifi,
+  X,
 } from 'lucide-react';
 import { api, formatINR, humanizeCode } from '../api/client';
 import { DetectedCard } from '../types/finance';
@@ -51,7 +52,7 @@ const FALLBACK_THEMES = [
   'from-[#1E1C2E] via-[#221522] to-[#140E14] border-amber-200/25',
 ];
 
-function getCardTheme(issuer: string, idx: number): string {
+export function getCardTheme(issuer: string, idx: number): string {
   return CARD_THEMES[issuer] ?? FALLBACK_THEMES[idx % FALLBACK_THEMES.length];
 }
 
@@ -78,24 +79,42 @@ export function CardStack({
   const [viewMode, setViewMode] = useState<'stack' | 'grid'>('stack');
   const [revealedSecretId, setRevealedSecretId] = useState<number | null>(null);
   const [revealedFields, setRevealedFields] = useState<Record<string, string> | null>(null);
+  const [revealedCardObj, setRevealedCardObj] = useState<{ card: DetectedCard; index: number } | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [unsavedHint, setUnsavedHint] = useState<string | null>(null);
   const remaskTimerRef = useRef<number | null>(null);
+  const countdownRef = useRef<number | null>(null);
 
   const clearRevealed = () => {
     setRevealedSecretId(null);
     setRevealedFields(null);
+    setRevealedCardObj(null);
+    setSecondsLeft(0);
     setCopiedKey(null);
     setUnsavedHint(null);
     if (remaskTimerRef.current != null) {
       window.clearTimeout(remaskTimerRef.current);
       remaskTimerRef.current = null;
     }
+    if (countdownRef.current != null) {
+      window.clearInterval(countdownRef.current);
+      countdownRef.current = null;
+    }
   };
 
   useEffect(() => {
-    clearRevealed();
-  }, [activeIdx, allowReveal]);
+    if (!allowReveal) clearRevealed();
+  }, [allowReveal]);
+
+  useEffect(() => {
+    if (revealedCardObj == null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') clearRevealed();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [revealedCardObj]);
 
   useEffect(() => {
     if (activeIdx >= cards.length && cards.length > 0) {
@@ -157,14 +176,24 @@ export function CardStack({
     }
   };
 
-  const handleToggleReveal = async (targetSecretId?: number, targetCard?: DetectedCard) => {
+  const handleToggleReveal = async (targetSecretId?: number, targetCard?: DetectedCard, targetIndex?: number) => {
     if (!allowReveal) return;
     const secId = targetSecretId ?? activeSecretId;
+    const cardObj = targetCard ?? active;
+    const idx = targetIndex ?? activeIdx;
     if (!secId) {
-      setUnsavedHint('No full card number, expiry, or CVV saved for this card yet — enter them below to store encrypted in your Vault.');
-      if (targetCard && onEditCard) {
-        onEditCard(targetCard, undefined);
-      }
+      // Always open the big metallic card showcase on Eye click (never jump unexpectedly into a form).
+      setUnsavedHint(null);
+      setRevealedSecretId(null);
+      setRevealedFields({});
+      setRevealedCardObj({ card: cardObj, index: idx });
+      setSecondsLeft(30);
+      if (remaskTimerRef.current != null) window.clearTimeout(remaskTimerRef.current);
+      if (countdownRef.current != null) window.clearInterval(countdownRef.current);
+      countdownRef.current = window.setInterval(() => {
+        setSecondsLeft((s) => (s > 1 ? s - 1 : 0));
+      }, 1000);
+      remaskTimerRef.current = window.setTimeout(clearRevealed, 30_000);
       return;
     }
     if (revealedSecretId === secId && revealedFields != null) {
@@ -176,7 +205,13 @@ export function CardStack({
       const res = await api.revealVaultSecret(secId);
       setRevealedFields(res.fields ?? {});
       setRevealedSecretId(secId);
+      setRevealedCardObj({ card: cardObj, index: idx });
+      setSecondsLeft(30);
       if (remaskTimerRef.current != null) window.clearTimeout(remaskTimerRef.current);
+      if (countdownRef.current != null) window.clearInterval(countdownRef.current);
+      countdownRef.current = window.setInterval(() => {
+        setSecondsLeft((s) => (s > 1 ? s - 1 : 0));
+      }, 1000);
       remaskTimerRef.current = window.setTimeout(clearRevealed, 30_000);
     } catch {
       clearRevealed();
@@ -219,10 +254,6 @@ export function CardStack({
   const limit = Number(active.creditLimit ?? 0);
   const due = Number(active.statementDue ?? 0);
   const util = Number(active.utilizationPct ?? (limit > 0 ? (due / limit) * 100 : 0));
-  const revealedCardNum = revealedFields?.cardNumber || '';
-  const displayCardNum = isShowingFull && revealedCardNum
-    ? formatCardNumber(revealedCardNum)
-    : `•••• •••• •••• ${active.last4 || '••••'}`;
 
   const renderCardActions = (card: DetectedCard, origIndex: number, compact = false) => {
     if (!allowReveal) return null;
@@ -235,7 +266,7 @@ export function CardStack({
           onClick={(e) => {
             e.stopPropagation();
             selectCard(origIndex);
-            void handleToggleReveal(cSecId, card);
+            void handleToggleReveal(cSecId, card, origIndex);
           }}
           title={cSecId ? (cShown ? 'Hide card details' : 'Reveal number, expiry & CVV (30s)') : 'No saved details yet — click to add'}
           aria-label={cShown ? 'Hide card details' : `Reveal details for ${card.cardName || card.issuer}`}
@@ -531,80 +562,26 @@ export function CardStack({
 
               {allowReveal && (
                 activeSecretId ? (
-                  <div className="fv-subcard space-y-2.5 p-3.5 text-[12px]">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-[0.06em] text-[var(--fv-gold)]">
-                        <Lock className="h-3 w-3" /> Encrypted Card Details
-                      </span>
-                      <span className="text-[var(--fv-ink-muted)]">{isShowingFull ? 'Auto-hides in 30s' : 'Click Reveal to view'}</span>
+                  <div className="fv-subcard flex flex-wrap items-center justify-between gap-3 p-3.5 text-[12px]">
+                    <div className="space-y-0.5">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--fv-gold)]">
+                        <Lock className="h-3 w-3" /> Encrypted Card Ready
+                      </div>
+                      <div className="text-[11.5px] text-[var(--fv-ink-secondary)]">
+                        {[
+                          active.hasFullCard ? 'Full #' : null,
+                          active.hasExpiry ? 'Expiry' : null,
+                          active.hasCvv ? 'CVV' : null,
+                        ].filter(Boolean).join(' · ') || 'Details stored'} protected inside your Vault. Click <strong>Reveal</strong> to view on a full-size card.
+                      </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div className="flex items-center justify-between rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-2.5 py-2 sm:col-span-2">
-                        <div className="min-w-0">
-                          <div className="text-[10px] uppercase tracking-wider text-[var(--fv-ink-muted)]">Card Number</div>
-                          <div className="truncate font-mono text-[12.5px] font-semibold text-[var(--fv-ink)]">{displayCardNum}</div>
-                        </div>
-                        {isShowingFull && revealedCardNum && (
-                          <button
-                            type="button"
-                            onClick={() => handleCopy('num', revealedCardNum.replace(/\D/g, ''))}
-                            className="fv-btn-secondary ml-2 inline-flex shrink-0 items-center gap-1 px-2 py-1 text-[10.5px]"
-                          >
-                            {copiedKey === 'num' ? <Check className="h-3 w-3 text-[var(--fv-gold)]" /> : <Copy className="h-3 w-3" />}
-                            {copiedKey === 'num' ? 'Copied' : 'Copy'}
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-2.5 py-2">
-                        <div>
-                          <div className="text-[10px] uppercase tracking-wider text-[var(--fv-ink-muted)]">Expiry</div>
-                          <div className="font-mono text-[12.5px] font-semibold">
-                            {isShowingFull ? (revealedFields?.expiry || 'Not saved') : (active.hasExpiry ? '••/••' : 'Not saved')}
-                          </div>
-                        </div>
-                        {isShowingFull && revealedFields?.expiry && (
-                          <button type="button" onClick={() => handleCopy('exp', revealedFields.expiry)} className="fv-btn-secondary p-1" aria-label="Copy expiry">
-                            {copiedKey === 'exp' ? <Check className="h-3 w-3 text-[var(--fv-gold)]" /> : <Copy className="h-3 w-3" />}
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-2.5 py-2">
-                        <div>
-                          <div className="text-[10px] uppercase tracking-wider text-[var(--fv-ink-muted)]">CVV</div>
-                          <div className="font-mono text-[12.5px] font-semibold">
-                            {isShowingFull ? (revealedFields?.cvv || 'Not saved') : (active.hasCvv ? '•••' : 'Not saved')}
-                          </div>
-                        </div>
-                        {isShowingFull && revealedFields?.cvv && (
-                          <button type="button" onClick={() => handleCopy('cvv', revealedFields.cvv)} className="fv-btn-secondary p-1" aria-label="Copy CVV">
-                            {copiedKey === 'cvv' ? <Check className="h-3 w-3 text-[var(--fv-gold)]" /> : <Copy className="h-3 w-3" />}
-                          </button>
-                        )}
-                      </div>
-                      {isShowingFull && revealedFields?.cardholderName && (
-                        <div className="rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-2.5 py-2">
-                          <div className="text-[10px] uppercase tracking-wider text-[var(--fv-ink-muted)]">Cardholder</div>
-                          <div className="truncate font-medium">{revealedFields.cardholderName}</div>
-                        </div>
-                      )}
-                      {isShowingFull && revealedFields?.pin && (
-                        <div className="rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-2.5 py-2">
-                          <div className="text-[10px] uppercase tracking-wider text-[var(--fv-ink-muted)]">Card PIN</div>
-                          <div className="font-mono font-semibold">{revealedFields.pin}</div>
-                        </div>
-                      )}
-                      {isShowingFull && revealedFields?.customPassword && (
-                        <div className="flex items-center justify-between rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-2.5 py-2 sm:col-span-2">
-                          <div className="min-w-0">
-                            <div className="text-[10px] uppercase tracking-wider text-[var(--fv-ink-muted)]">PDF Statement Password</div>
-                            <div className="truncate font-mono text-[12px] font-semibold">{revealedFields.customPassword}</div>
-                          </div>
-                          <button type="button" onClick={() => handleCopy('pdfpw', revealedFields.customPassword)} className="fv-btn-secondary p-1" aria-label="Copy PDF password">
-                            {copiedKey === 'pdfpw' ? <Check className="h-3 w-3 text-[var(--fv-gold)]" /> : <Copy className="h-3 w-3" />}
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleReveal(activeSecretId, active, activeIdx)}
+                      className="fv-btn-primary inline-flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-[11.5px]"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> View Full Card
+                    </button>
                   </div>
                 ) : (
                   <div className="rounded-xl border border-dashed border-[var(--fv-border-strong)] bg-[var(--fv-elevated)] p-3.5 text-[12px] text-[var(--fv-ink-secondary)]">
@@ -681,6 +658,222 @@ export function CardStack({
           </div>
         </div>
       )}
+
+      {/* Full-Size Realistic Card Reveal Modal (shown directly when clicking Eye / Reveal) */}
+      {allowReveal && revealedCardObj && revealedFields && (() => {
+        const mCard = revealedCardObj.card;
+        const mTheme = getCardTheme(mCard.issuer, revealedCardObj.index);
+        const mNumRaw = revealedFields.cardNumber || '';
+        const mNumFormatted = mNumRaw ? formatCardNumber(mNumRaw) : `•••• •••• •••• ${mCard.last4 || '••••'}`;
+        const mHolder = revealedFields.cardholderName || 'CARDHOLDER';
+        const mExpiry = revealedFields.expiry || '—';
+        const mCvv = revealedFields.cvv || '—';
+        const mPin = revealedFields.pin || '';
+        const mPdfPw = revealedFields.customPassword || '';
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${mCard.cardName || mCard.issuer} revealed card`}
+            onClick={clearRevealed}
+            className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="animate-modal-pop w-full max-w-[490px] space-y-4"
+            >
+              {/* Auto-hide & Close top bar */}
+              <div className="flex items-center justify-between px-1 text-[12px] text-amber-100/90">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-black/45 px-3 py-1 font-medium backdrop-blur-sm">
+                  <Lock className="h-3 w-3 text-amber-300" />
+                  Auto-hides in <strong className="tabular-nums text-amber-200">{secondsLeft}s</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={clearRevealed}
+                  aria-label="Hide and close card"
+                  className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-black/45 px-3 py-1 text-[11.5px] font-medium text-white backdrop-blur-sm transition hover:bg-black/70"
+                >
+                  <X className="h-3.5 w-3.5" /> Close
+                </button>
+              </div>
+
+              {/* Big Luxury Metal Card Showcase */}
+              <div
+                className={`relative aspect-[1.586/1] w-full overflow-hidden rounded-[26px] border bg-gradient-to-br ${mTheme} p-6 sm:p-7 text-white shadow-[0_28px_70px_rgba(0,0,0,0.72),0_0_40px_rgba(216,177,104,0.2)] ring-1 ring-amber-200/45`}
+              >
+                {/* Brushed diagonal metallic light sheen */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background:
+                      'linear-gradient(120deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.03) 30%, transparent 52%, rgba(216,177,104,0.12) 100%)',
+                  }}
+                />
+                {/* Soft inner watermark glow */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -right-14 -top-14 h-52 w-52 rounded-full bg-amber-300/10 blur-2xl"
+                />
+
+                <div className="relative flex h-full flex-col justify-between">
+                  {/* Top Row: Bank, Card Name & Contactless / Network */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-amber-200/80">
+                        {humanizeCode(mCard.issuer)}
+                      </div>
+                      <div className="mt-0.5 truncate text-[18px] font-semibold tracking-tight text-[#FBF6EF] sm:text-[20px]">
+                        {mCard.cardName || `Card **${mCard.last4 || '••••'}`}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Wifi className="h-5 w-5 rotate-90 text-amber-100/65" />
+                      {mCard.network && (
+                        <span className="rounded-md border border-amber-200/35 bg-black/25 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-100">
+                          {mCard.network}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Middle Row: Brushed Gold EMV Chip + Full Formatted Card Number */}
+                  <div className="space-y-3 sm:space-y-4">
+                    <div className="h-9 w-12 rounded-lg border border-amber-200/60 bg-gradient-to-br from-[#F4DC9F] via-[#D8B168] to-[#987028] shadow-inner" />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="select-all font-mono text-[19px] font-semibold tracking-[0.15em] text-[#FBF6EF] drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] sm:text-[23px]">
+                        {mNumFormatted}
+                      </span>
+                      {mNumRaw && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy('modal_num', mNumRaw.replace(/\D/g, ''))}
+                          aria-label="Copy card number"
+                          title="Copy card number"
+                          className="shrink-0 rounded-lg border border-white/20 bg-black/30 p-2 text-amber-100 backdrop-blur-sm transition hover:border-amber-300/60 hover:bg-black/55"
+                        >
+                          {copiedKey === 'modal_num' ? <Check className="h-4 w-4 text-[#3CC38C]" /> : <Copy className="h-4 w-4" />}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Bottom Row: Cardholder Name, Valid Thru (Expiry) & CVV right on the card */}
+                  <div className="flex items-end justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-[9px] uppercase tracking-[0.18em] text-amber-100/60">Cardholder</div>
+                      <div className="mt-0.5 truncate font-mono text-[13px] font-semibold uppercase tracking-[0.12em] text-amber-50 sm:text-[14px]">
+                        {mHolder}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-end gap-5">
+                      <div>
+                        <div className="text-[9px] uppercase tracking-[0.16em] text-amber-100/60">Valid Thru</div>
+                        <div className="mt-0.5 flex items-center gap-1.5">
+                          <span className="select-all font-mono text-[15px] font-semibold tracking-wider text-amber-50 sm:text-[16px]">
+                            {mExpiry}
+                          </span>
+                          {revealedFields.expiry && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy('modal_exp', revealedFields.expiry)}
+                              aria-label="Copy expiry"
+                              title="Copy expiry"
+                              className="rounded p-1 text-amber-100/75 transition hover:bg-black/40 hover:text-white"
+                            >
+                              {copiedKey === 'modal_exp' ? <Check className="h-3.5 w-3.5 text-[#3CC38C]" /> : <Copy className="h-3 w-3" />}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[9px] uppercase tracking-[0.16em] text-amber-100/60">CVV</div>
+                        <div className="mt-0.5 flex items-center gap-1.5">
+                          <span className="select-all font-mono text-[15px] font-semibold tracking-widest text-amber-50 sm:text-[16px]">
+                            {mCvv}
+                          </span>
+                          {revealedFields.cvv && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy('modal_cvv', revealedFields.cvv)}
+                              aria-label="Copy CVV"
+                              title="Copy CVV"
+                              className="rounded p-1 text-amber-100/75 transition hover:bg-black/40 hover:text-white"
+                            >
+                              {copiedKey === 'modal_cvv' ? <Check className="h-3.5 w-3.5 text-[#3CC38C]" /> : <Copy className="h-3 w-3" />}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Optional secondary chips + quick actions below the card (NO form layout) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                  {!revealedSecretId && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-black/50 px-3 py-1.5 text-amber-200 backdrop-blur-sm">
+                      <Lock className="h-3 w-3" /> Number, Expiry &amp; CVV not saved yet — click Edit Card to encrypt them
+                    </span>
+                  )}
+                  {mPin && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy('modal_pin', mPin)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 font-mono text-amber-100 backdrop-blur-sm hover:border-amber-300/50"
+                    >
+                      <span className="text-amber-100/65">PIN</span>
+                      <strong>{mPin}</strong>
+                      {copiedKey === 'modal_pin' ? <Check className="h-3 w-3 text-[#3CC38C]" /> : <Copy className="h-3 w-3 opacity-75" />}
+                    </button>
+                  )}
+                  {mPdfPw && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy('modal_pdfpw', mPdfPw)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 font-mono text-amber-100 backdrop-blur-sm hover:border-amber-300/50"
+                    >
+                      <span className="text-amber-100/65">PDF PW</span>
+                      <strong>{mPdfPw}</strong>
+                      {copiedKey === 'modal_pdfpw' ? <Check className="h-3 w-3 text-[#3CC38C]" /> : <Copy className="h-3 w-3 opacity-75" />}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {onEditCard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sid = revealedSecretId;
+                        const fieldsSnap = { ...revealedFields };
+                        clearRevealed();
+                        onEditCard(mCard, sid ?? undefined, fieldsSnap);
+                      }}
+                      className="fv-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Edit Card
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearRevealed}
+                    className="fv-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px]"
+                  >
+                    <EyeOff className="h-3.5 w-3.5" /> Hide Card
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

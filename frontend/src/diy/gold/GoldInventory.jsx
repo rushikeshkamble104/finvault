@@ -352,6 +352,9 @@ export default function GoldInventory() {
   const [priceNotice, setPriceNotice] = useState('');
   const [priceNoticeType, setPriceNoticeType] = useState('info');
   const [expandedReceipts, setExpandedReceipts] = useState({});
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleteNotice, setDeleteNotice] = useState({ type: '', message: '' });
   const [holdingsSearch, setHoldingsSearch] = useState('');
   const [txnFilter, setTxnFilter] = useState('all');
   const [purityFilter, setPurityFilter] = useState('all');
@@ -944,14 +947,43 @@ export default function GoldInventory() {
     }
   };
 
+  const handleDeleteHolding = async (holding) => {
+    if (!holding?.id) return;
+    setDeletingId(holding.id);
+    setDeleteNotice({ type: '', message: '' });
+    try {
+      const response = await apiRequest(`${API_BASE_URL}/gold/${holding.id}`, { method: 'DELETE' });
+      if (!response.ok && response.status !== 204) {
+        throw new Error(await responseError(response));
+      }
+      setExpandedReceipts((current) => {
+        const next = { ...current };
+        delete next[holding.id];
+        return next;
+      });
+      setConfirmDeleteId(null);
+      setDeleteNotice({
+        type: 'success',
+        message: `Deleted ${holding.transactionType || 'BUY'} entry${holding.receiptNumber ? ` (${holding.receiptNumber})` : ''}.`,
+      });
+      await loadHoldings();
+    } catch (error) {
+      setDeleteNotice({ type: 'error', message: error.message || 'Could not delete this holding.' });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const totals = useMemo(() => {
     const netByPurity = new Map();
+    const boughtByPurity = new Map();
     const sum = valuedHoldings.reduce(
       (result, holding) => {
         const isSell = String(holding.transactionType || 'BUY').toUpperCase() === 'SELL';
         const weight = Number(holding.purchaseWeightGrams) || 0;
         const gross = Number(holding.grossWeightGrams) || 0;
         const sign = isSell ? -1 : 1;
+        const pKey = purityRateKey(holding.purity);
 
         result.netWeight += sign * weight;
         if (isSell) {
@@ -960,9 +992,13 @@ export default function GoldInventory() {
           result.boughtWeight += weight;
           result.grossWeight += gross;
           result.making += Number(holding.makingCharges) || 0;
+          result.buyCount += 1;
+          boughtByPurity.set(pKey, (boughtByPurity.get(pKey) || 0) + weight);
+          if (ratesAvailable && holding.currentGoldRate != null) {
+            result.buyValued += 1;
+          }
         }
 
-        const pKey = purityRateKey(holding.purity);
         netByPurity.set(pKey, (netByPurity.get(pKey) || 0) + sign * weight);
         const factor = PURITY_FACTORS[pKey] ?? 0;
         if (factor > 0) {
@@ -973,7 +1009,7 @@ export default function GoldInventory() {
         }
         return result;
       },
-      { netWeight: 0, boughtWeight: 0, soldWeight: 0, grossWeight: 0, pure24kEquivalent: 0, current: 0, making: 0, gst: 0, valued: 0 }
+      { netWeight: 0, boughtWeight: 0, soldWeight: 0, grossWeight: 0, pure24kEquivalent: 0, current: 0, making: 0, gst: 0, valued: 0, buyCount: 0, buyValued: 0 }
     );
 
     if (ratesAvailable) {
@@ -997,23 +1033,35 @@ export default function GoldInventory() {
 
     let purchase = 0;
     let sellProceeds = 0;
+    let matchedSellProceeds = 0;
     let gst = 0;
     let gstComplete = true;
     const purchaseBasisComplete = valuedHoldings.every((holding) => {
+      const isSell = String(holding.transactionType || 'BUY').toUpperCase() === 'SELL';
+      if (isSell) return true;
       const value = holding.purchaseAmount;
       return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
     });
-    if (purchaseBasisComplete) {
-      valuedHoldings.forEach((holding) => {
-        const isSell = String(holding.transactionType || 'BUY').toUpperCase() === 'SELL';
-        if (isSell) sellProceeds += Number(holding.purchaseAmount);
-        else purchase += Number(holding.purchaseAmount);
-      });
-    }
+    valuedHoldings.forEach((holding) => {
+      const isSell = String(holding.transactionType || 'BUY').toUpperCase() === 'SELL';
+      const val = Number(holding.purchaseAmount);
+      if (!Number.isFinite(val)) return;
+      if (isSell) {
+        sellProceeds += val;
+        const pKey = purityRateKey(holding.purity);
+        if ((boughtByPurity.get(pKey) || 0) > 0) {
+          matchedSellProceeds += val;
+        }
+      } else if (purchaseBasisComplete) {
+        purchase += val;
+      }
+    });
     receipts.forEach((receipt) => {
+      const isAllSell = receipt.every((holding) => String(holding.transactionType || 'BUY').toUpperCase() === 'SELL');
       if (receipt.every((holding) => holding.gstAmount !== null && holding.gstAmount !== undefined && holding.gstAmount !== '')) {
         gst += receipt.reduce((receiptTotal, holding) => receiptTotal + Number(holding.gstAmount), 0);
       } else if (receipt.every((holding) => holding.gstAmount === null || holding.gstAmount === undefined || holding.gstAmount === '')) {
+        if (isAllSell) return; // Old gold purchase/exchange receipts carry no GST
         const details = receipt.map(parseReceiptJson);
         const invoiceGstValues = details
           .map((json) => {
@@ -1025,22 +1073,23 @@ export default function GoldInventory() {
           .filter((value) => value !== null);
         if (invoiceGstValues.length && invoiceGstValues.every((value) => value === invoiceGstValues[0])) gst += invoiceGstValues[0];
         else gstComplete = false;
-      } else {
+      } else if (!isAllSell) {
         gstComplete = false;
       }
     });
 
-    const completeValuation = ratesAvailable && valuedHoldings.length > 0 && sum.valued === valuedHoldings.length;
+    const completeValuation = ratesAvailable && sum.buyCount > 0 && sum.buyValued === sum.buyCount;
     const completeFinancialSummary = completeValuation && purchaseBasisComplete;
     const overhead = (sum.making || 0) + (gstComplete ? gst : 0);
     const allInOutlay = purchaseBasisComplete ? purchase + overhead : null;
-    const netTotalReturn = completeFinancialSummary ? (sum.current + sellProceeds) - purchase : null;
-    const allInPnl = completeFinancialSummary && allInOutlay !== null ? (sum.current + sellProceeds) - allInOutlay : null;
+    const netTotalReturn = completeFinancialSummary ? (sum.current + matchedSellProceeds) - purchase : null;
+    const allInPnl = completeFinancialSummary && allInOutlay !== null ? (sum.current + matchedSellProceeds) - allInOutlay : null;
 
     return {
       ...sum,
       purchase: purchaseBasisComplete ? purchase : null,
       sellProceeds,
+      matchedSellProceeds,
       gst: gstComplete ? gst : null,
       overhead,
       allInOutlay,
@@ -1320,7 +1369,13 @@ export default function GoldInventory() {
         <div className="gold-summary-card">
           <span>Current Melt Value</span>
           <strong>{totals.completeValuation ? money(totals.current) : '—'}</strong>
-          <small>{totals.valued < holdings.length ? `${totals.valued} of ${holdings.length} priced` : 'Live mark-to-market value'}</small>
+          <small>
+            {totals.buyValued < totals.buyCount
+              ? `${totals.buyValued} of ${totals.buyCount} held priced`
+              : totals.soldWeight > 0
+                ? 'Live melt value of held gold'
+                : 'Live mark-to-market value'}
+          </small>
         </div>
         <div className={`gold-summary-card ${totals.profitLoss !== null && totals.profitLoss >= 0 ? 'positive' : 'negative'}`}>
           <span>Gold-Only P&amp;L</span>
@@ -1658,6 +1713,22 @@ export default function GoldInventory() {
       )}
 
       {/* Holdings Section */}
+      {deleteNotice.message && (
+        <div
+          role={deleteNotice.type === 'error' ? 'alert' : 'status'}
+          style={{
+            marginBottom: '0.75rem',
+            padding: '0.6rem 0.9rem',
+            borderRadius: '0.65rem',
+            fontSize: '0.82rem',
+            border: `1px solid ${deleteNotice.type === 'error' ? 'var(--gold-negative)' : 'var(--gold-positive)'}`,
+            background: deleteNotice.type === 'error' ? 'var(--gold-negative-bg)' : 'var(--gold-positive-bg)',
+            color: deleteNotice.type === 'error' ? 'var(--gold-negative)' : 'var(--gold-positive)',
+          }}
+        >
+          {deleteNotice.message}
+        </div>
+      )}
       <div className="gold-inventory-list-heading">
         <div>
           <h3>Saved holdings</h3>
@@ -1806,10 +1877,61 @@ export default function GoldInventory() {
                       {expandedReceipts[holding.id] && (
                         <tr className="gold-receipt-expanded-row" key={`${holding.id}-receipt`}>
                           <td colSpan="17">
-                            <h4>
-                              {holding.receiptNumber ? `Receipt ${holding.receiptNumber}` : 'Receipt details'}
-                              {holding.itemDescription ? ` · ${holding.itemDescription}` : ''}
-                            </h4>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                              <h4 style={{ margin: 0 }}>
+                                {holding.receiptNumber ? `Receipt ${holding.receiptNumber}` : 'Receipt details'}
+                                {holding.itemDescription ? ` · ${holding.itemDescription}` : ''}
+                              </h4>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                {confirmDeleteId === holding.id ? (
+                                  <>
+                                    <span style={{ fontSize: '0.8rem', color: 'var(--gold-negative)' }}>Delete this entry?</span>
+                                    <button
+                                      type="button"
+                                      disabled={deletingId === holding.id}
+                                      onClick={() => handleDeleteHolding(holding)}
+                                      style={{
+                                        background: 'var(--gold-negative)',
+                                        color: '#fff',
+                                        border: 'none',
+                                        borderRadius: '0.5rem',
+                                        padding: '0.35rem 0.75rem',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      {deletingId === holding.id ? 'Deleting…' : 'Confirm delete'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingId === holding.id}
+                                      onClick={() => setConfirmDeleteId(null)}
+                                      className="gold-detail-toggle"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(holding.id)}
+                                    style={{
+                                      background: 'var(--gold-negative-bg)',
+                                      color: 'var(--gold-negative)',
+                                      border: '1px solid var(--gold-negative)',
+                                      borderRadius: '0.5rem',
+                                      padding: '0.35rem 0.75rem',
+                                      fontSize: '0.78rem',
+                                      fontWeight: 600,
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    Delete entry
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                             {groups.length ? (
                               <div className="gold-receipt-groups">
                                 {groups.map((group) => (
@@ -1903,7 +2025,30 @@ export default function GoldInventory() {
                   </button>
                   {expandedReceipts[holding.id] && (
                     <section className="mt-3 pt-3" style={{ borderTop: '1px solid var(--gold-border)' }}>
-                      <h4 className="mb-2 text-sm font-bold">{holding.receiptNumber ? `Receipt ${holding.receiptNumber}` : 'Receipt details'}</h4>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                        <h4 className="text-sm font-bold" style={{ margin: 0 }}>{holding.receiptNumber ? `Receipt ${holding.receiptNumber}` : 'Receipt details'}</h4>
+                        {confirmDeleteId === holding.id ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <button
+                              type="button"
+                              disabled={deletingId === holding.id}
+                              onClick={() => handleDeleteHolding(holding)}
+                              style={{ background: 'var(--gold-negative)', color: '#fff', border: 'none', borderRadius: '0.45rem', padding: '0.28rem 0.65rem', fontSize: '0.75rem', fontWeight: 600 }}
+                            >
+                              {deletingId === holding.id ? 'Deleting…' : 'Confirm'}
+                            </button>
+                            <button type="button" onClick={() => setConfirmDeleteId(null)} className="gold-detail-toggle">Cancel</button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(holding.id)}
+                            style={{ background: 'var(--gold-negative-bg)', color: 'var(--gold-negative)', border: '1px solid var(--gold-negative)', borderRadius: '0.45rem', padding: '0.28rem 0.65rem', fontSize: '0.75rem', fontWeight: 600 }}
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
                       {detailPairs.length ? (
                         detailPairs.map(([key, value]) => (
                           <div className="gold-receipt-kv" key={key}>
