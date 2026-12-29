@@ -94,48 +94,50 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Accounts &amp; Holdings</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Bank balances, FDs, RDs, Stocks, and Mutual Funds from CAS/bank PDFs and manual entries.
-          </p>
-        </div>
-        <button
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
-        >
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <h1 className="text-[26px] font-semibold tracking-tight text-[var(--fv-ink)]">
+          Accounts &amp; Holdings
+        </h1>
+        <button onClick={openCreate} className="fv-btn-primary inline-flex items-center gap-2 px-4 py-2 text-[13px]">
           <Plus className="h-4 w-4" />
           Add Holding
         </button>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+      <div className="fv-card p-5">
+        <h2 className="mb-3 text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">
           Holdings by Category
         </h2>
         <div className="h-52">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
-              <XAxis dataKey="type" />
-              <YAxis tickFormatter={formatCompactINR} width={64} />
-              <Tooltip formatter={(val: number) => formatINR(val)} />
-              <Bar dataKey="value" name="Value" fill="#10b981" radius={[6, 6, 0, 0]} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
+              <XAxis dataKey="type" tick={{ fill: 'var(--fv-axis)', fontSize: 12 }} />
+              <YAxis tickFormatter={formatCompactINR} width={64} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
+              <Tooltip
+                formatter={(val: number) => formatINR(val)}
+                contentStyle={{ backgroundColor: 'var(--fv-tooltip-bg)', borderColor: 'var(--fv-tooltip-border)', borderRadius: 10 }}
+              />
+              <Bar dataKey="value" name="Value" fill="#9E2A47" radius={[6, 6, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-1.5 border-b border-[var(--fv-border)] pb-3">
         {ASSET_TABS.map((tab) => (
           <button
             key={tab.id}
             onClick={() => setFilter(tab.id)}
-            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            style={
               filter === tab.id
-                ? 'bg-slate-900 text-white dark:bg-emerald-600'
-                : 'bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                ? { backgroundColor: 'var(--fv-accent-soft)', color: 'var(--fv-accent)', borderColor: 'var(--fv-accent)' }
+                : undefined
+            }
+            className={`rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors ${
+              filter === tab.id
+                ? ''
+                : 'border-transparent text-[var(--fv-ink-secondary)] hover:bg-[var(--fv-elevated)] hover:text-[var(--fv-ink)]'
             }`}
           >
             {tab.label}
@@ -143,50 +145,54 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
         ))}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+      <div className="fv-card overflow-x-auto">
+        <table className="w-full text-left text-[12.5px]">
+          <thead className="bg-[var(--fv-elevated)] text-[10.5px] uppercase tracking-wider text-[var(--fv-ink-muted)]">
             <tr>
-              <th className="px-3 py-2.5">Type</th>
-              <th className="px-3 py-2.5">Institution</th>
-              <th className="px-3 py-2.5">Account / Security</th>
-              <th className="px-3 py-2.5 text-right">Invested</th>
-              <th className="px-3 py-2.5 text-right">Current Value</th>
-              <th className="px-3 py-2.5 text-right">Rate / Maturity</th>
-              <th className="px-3 py-2.5">Source</th>
-              <th className="px-3 py-2.5 text-right">Actions</th>
+              <th className="px-4 py-3 font-medium">Type</th>
+              <th className="px-4 py-3 font-medium">Institution</th>
+              <th className="px-4 py-3 font-medium">Account / Security</th>
+              <th className="px-4 py-3 text-right font-medium">Invested</th>
+              <th className="px-4 py-3 text-right font-medium">Current Value</th>
+              <th className="px-4 py-3 text-right font-medium">Rate / Maturity</th>
+              <th className="px-4 py-3 text-right font-medium">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+          <tbody className="divide-y divide-[var(--fv-border)] tabular-nums">
             {visible.length === 0 ? (
               <tr>
-                <td colSpan={8} className="px-3 py-8 text-center text-slate-500">
+                <td colSpan={7} className="px-4 py-10 text-center text-[var(--fv-ink-muted)]">
                   No holdings found for this filter.
                 </td>
               </tr>
             ) : (
               visible.map((h) => (
-                <tr key={h.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                  <td className="px-3 py-2.5 font-semibold">{h.assetType}</td>
-                  <td className="px-3 py-2.5">{h.institution}</td>
-                  <td className="px-3 py-2.5 max-w-[200px] truncate">
-                    <div className="font-medium truncate">{h.name}</div>
-                    {h.accountRef && <div className="text-[11px] text-slate-500 truncate">{h.accountRef}</div>}
+                <tr key={h.id} className="hover:bg-[var(--fv-elevated)]/60">
+                  <td className="px-4 py-2.5 font-semibold text-[var(--fv-ink)]">{h.assetType}</td>
+                  <td className="px-4 py-2.5 text-[var(--fv-ink-secondary)]">{h.institution}</td>
+                  <td className="max-w-[220px] truncate px-4 py-2.5">
+                    <div className="truncate font-medium text-[var(--fv-ink)]">{h.name}</div>
+                    {h.accountRef && <div className="truncate text-[11px] text-[var(--fv-ink-muted)]">{h.accountRef}</div>}
                   </td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(h.investedValue)}</td>
-                  <td className="px-3 py-2.5 text-right font-semibold">{formatINR(h.currentValue)}</td>
-                  <td className="px-3 py-2.5 text-right text-[11px] text-slate-500">
+                  <td className="px-4 py-2.5 text-right text-[var(--fv-ink-secondary)]">{formatINR(h.investedValue)}</td>
+                  <td className="px-4 py-2.5 text-right font-semibold text-[var(--fv-ink)]">{formatINR(h.currentValue)}</td>
+                  <td className="px-4 py-2.5 text-right text-[11px] text-[var(--fv-ink-muted)]">
                     {h.interestRate ? `${h.interestRate}%` : '—'}
                     {h.maturityDate ? ` · ${h.maturityDate}` : ''}
                   </td>
-                  <td className="px-3 py-2.5 text-[11px]">{h.source}</td>
-                  <td className="px-3 py-2.5 text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <button onClick={() => openEdit(h)} className="text-slate-500 hover:text-emerald-600">
-                        <Pencil className="h-4 w-4" />
+                  <td className="px-4 py-2.5 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        onClick={() => openEdit(h)}
+                        className="rounded p-1.5 text-[var(--fv-ink-muted)] hover:bg-[var(--fv-elevated)] hover:text-[var(--fv-accent)]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
                       </button>
-                      <button onClick={() => handleDelete(h.id)} className="text-slate-500 hover:text-rose-600">
-                        <Trash2 className="h-4 w-4" />
+                      <button
+                        onClick={() => handleDelete(h.id)}
+                        className="rounded p-1.5 text-[var(--fv-ink-muted)] hover:bg-[var(--fv-danger-soft)] hover:text-[var(--fv-danger)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </td>
@@ -198,19 +204,18 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={handleSave}
-            className="w-full max-w-md space-y-4 rounded-xl bg-white p-6 shadow-xl dark:bg-slate-900"
-          >
-            <h3 className="text-lg font-semibold">{editing ? 'Edit Holding' : 'Add Holding'}</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <form onSubmit={handleSave} className="fv-card animate-modal-pop w-full max-w-md space-y-4 p-6">
+            <h3 className="text-[17px] font-semibold text-[var(--fv-ink)]">
+              {editing ? 'Edit Holding' : 'Add Holding'}
+            </h3>
             <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs font-medium">
+              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
                 Type
                 <select
                   value={form.assetType}
                   onChange={(e) => setForm({ ...form, assetType: e.target.value as AssetType })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="fv-input mt-1 w-full px-3 py-2 text-[13px]"
                 >
                   <option value="BANK">Bank Balance</option>
                   <option value="FD">Fixed Deposit (FD)</option>
@@ -219,28 +224,28 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                   <option value="MF">Mutual Fund</option>
                 </select>
               </label>
-              <label className="text-xs font-medium">
+              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
                 Institution
                 <input
                   required
                   value={form.institution}
                   onChange={(e) => setForm({ ...form, institution: e.target.value })}
                   placeholder="HDFC / Zerodha / SBI"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="fv-input mt-1 w-full px-3 py-2 text-[13px]"
                 />
               </label>
             </div>
-            <label className="block text-xs font-medium">
+            <label className="block text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
               Account / Fund / Stock Name
               <input
                 required
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                className="fv-input mt-1 w-full px-3 py-2 text-[13px]"
               />
             </label>
             <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs font-medium">
+              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
                 Invested Value (₹)
                 <input
                   type="number"
@@ -248,10 +253,10 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                   required
                   value={form.investedValue ?? 0}
                   onChange={(e) => setForm({ ...form, investedValue: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
                 />
               </label>
-              <label className="text-xs font-medium">
+              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
                 Current Value (₹)
                 <input
                   type="number"
@@ -259,12 +264,12 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                   required
                   value={form.currentValue}
                   onChange={(e) => setForm({ ...form, currentValue: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
                 />
               </label>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs font-medium">
+              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
                 Interest Rate (%)
                 <input
                   type="number"
@@ -273,32 +278,25 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                   onChange={(e) =>
                     setForm({ ...form, interestRate: e.target.value ? Number(e.target.value) : null })
                   }
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
                 />
               </label>
-              <label className="text-xs font-medium">
+              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
                 Maturity Date
                 <input
                   type="date"
                   value={form.maturityDate ?? ''}
                   onChange={(e) => setForm({ ...form, maturityDate: e.target.value || null })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="fv-input mt-1 w-full px-3 py-2 text-[13px]"
                 />
               </label>
             </div>
-            {error && <p className="text-xs text-rose-500">{error}</p>}
+            {error && <p className="text-[12px] text-[var(--fv-danger)]">{error}</p>}
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowForm(false)}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm dark:border-slate-700"
-              >
+              <button type="button" onClick={() => setShowForm(false)} className="fv-btn-secondary px-4 py-2 text-[13px]">
                 Cancel
               </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
-              >
+              <button type="submit" className="fv-btn-primary px-4 py-2 text-[13px]">
                 Save
               </button>
             </div>

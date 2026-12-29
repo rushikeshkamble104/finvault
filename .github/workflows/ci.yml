@@ -1,0 +1,140 @@
+name: FinVault Cross-Platform CI
+
+on:
+  push:
+    branches: [main, feature/mailcraft-integration]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  backend:
+    name: Spring Boot Backend (Tests & JAR)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: chmod +x backend/mvnw
+      - run: ./backend/mvnw -f backend/pom.xml test package -DskipTests=false
+
+  python-services:
+    name: Worker & Vault Service (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test vault-service
+        shell: bash
+        run: |
+          python -m pip install -r vault-service/requirements.txt
+          PYTHONPATH=vault-service python vault-service/tests/test_vault_engine.py
+      - name: Test worker
+        shell: bash
+        run: |
+          python -m pip install -r worker/requirements.txt
+          PYTHONPATH=worker python worker/tests/test_mailbox_service.py
+          PYTHONPATH=worker python worker/tests/test_pdf_service.py
+          PYTHONPATH=worker python worker/tests/test_imap_service.py
+          PYTHONPATH=worker python worker/tests/test_mailcraft_bridge.py
+
+  desktop:
+    name: Desktop App (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-latest
+            cmd: npm run dist:mac
+          - platform: windows
+            os: windows-latest
+            cmd: npm run dist:win
+    runs-on: ${{ matrix.os }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python desktop/scripts/generate-icons.py
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+      - name: Package desktop app
+        working-directory: desktop
+        run: ${{ matrix.cmd }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finvault-desktop-${{ matrix.platform }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.exe
+
+  android:
+    name: Android App (Unit Tests & APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python desktop/scripts/generate-icons.py
+      - run: chmod +x android/gradlew
+      - run: ./android/gradlew -p android testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finvault-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+
+  release:
+    name: Publish GitHub Release
+    needs: [backend, desktop, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect release binaries
+        run: |
+          mkdir -p release-files
+          find artifacts -type f \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.apk' \) -exec cp {} release-files/ \;
+          ls -lh release-files/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          generate_release_notes: true

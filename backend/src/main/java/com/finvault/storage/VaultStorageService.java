@@ -21,9 +21,19 @@ public class VaultStorageService {
         return rootPath;
     }
 
-    /**
-     * Resolves deterministic cross-platform path: <root>/<Bank_Name>/<Product_Name>/<YYYY_MM>.
-     */
+    public Path assertInsideRoot(Path candidate) throws IOException {
+        if (candidate == null) {
+            throw new IllegalArgumentException("File path is missing");
+        }
+        Path root = getRootPath().toRealPath();
+        Path normalized = candidate.toAbsolutePath().normalize();
+        Path resolved = Files.exists(normalized) ? normalized.toRealPath() : normalized;
+        if (!resolved.startsWith(root)) {
+            throw new IllegalArgumentException("Path escapes FinVault storage root");
+        }
+        return resolved;
+    }
+
     public Path resolveStatementDir(String bankName, String productName, String periodYm) throws IOException {
         Path target = getRootPath()
                 .resolve(sanitizeSegment(bankName))

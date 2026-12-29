@@ -1,0 +1,50 @@
+appId: com.finvault.desktop
+productName: FinVault
+copyright: Copyright © 2026 FinVault Contributors
+directories:
+  output: release
+  buildResources: build
+files:
+  - main.js
+  - preload.js
+  - renderer/**/*
+  - build/icon.png
+  - build/icon.ico
+mac:
+  category: public.app-category.finance
+  icon: build/icon.icns
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  darkModeSupport: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+linux:
+  icon: build/icon.png
+  category: Finance
+  target:
+    - AppImage
+    - deb

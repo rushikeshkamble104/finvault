@@ -11,6 +11,7 @@ desktop.ini
 # Environment & Secrets
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.p12
@@ -46,3 +47,31 @@ frontend/node_modules/
 frontend/dist/
 frontend/tsconfig.tsbuildinfo
 *.log
+
+# Desktop (Electron macOS / Windows / Linux)
+desktop/node_modules/
+desktop/renderer/
+desktop/release/
+*.dmg
+*.exe
+*.AppImage
+*.deb
+
+# Android (Kotlin + Jetpack Compose)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Encrypted portable vault backups
+*.fvault
+
+# Playwright E2E artifacts
+e2e/node_modules/
+e2e/playwright-report/
+e2e/test-results/

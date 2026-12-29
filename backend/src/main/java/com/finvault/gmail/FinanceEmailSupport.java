@@ -29,6 +29,20 @@ public class FinanceEmailSupport {
             String bankName,
             String category
     ) {
+        archiveFinanceEmail(accountId, null, msgId, sender, subject, rawBody, receivedAt, bankName, category);
+    }
+
+    public void archiveFinanceEmail(
+            Long accountId,
+            Long userId,
+            String msgId,
+            String sender,
+            String subject,
+            String rawBody,
+            Instant receivedAt,
+            String bankName,
+            String category
+    ) {
         if (msgId == null || msgId.isBlank()) return;
         String cleanBody = stripHtmlAndCss(rawBody);
         if (cleanBody.length() > 15000) {
@@ -36,15 +50,15 @@ public class FinanceEmailSupport {
         }
         jdbc.update(
                 """
-                INSERT INTO finance_emails (account_id, gmail_message_id, sender, subject, body_text, received_at, bank_name, category)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO finance_emails (account_id, user_id, gmail_message_id, sender, subject, body_text, received_at, bank_name, category)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (gmail_message_id) DO UPDATE SET
                     sender = EXCLUDED.sender,
                     subject = EXCLUDED.subject,
                     body_text = EXCLUDED.body_text,
                     bank_name = EXCLUDED.bank_name
                 """,
-                accountId, msgId, sender, subject, cleanBody,
+                accountId, userId, msgId, sender, subject, cleanBody,
                 receivedAt != null ? Timestamp.from(receivedAt) : null,
                 bankName, category
         );
@@ -67,8 +81,19 @@ public class FinanceEmailSupport {
         Matcher m = NUMERIC_ENTITY.matcher(noHtml);
         StringBuilder sb = new StringBuilder();
         while (m.find()) {
-            int code = Integer.parseInt(m.group(1));
-            String rep = (code == 8202 || code == 8203 || code == 160) ? " " : String.valueOf((char) code);
+            String rep;
+            try {
+                int code = Integer.parseInt(m.group(1));
+                if (code == 8202 || code == 8203 || code == 160) {
+                    rep = " ";
+                } else if (code >= 0 && code <= Character.MAX_CODE_POINT) {
+                    rep = new String(Character.toChars(code));
+                } else {
+                    rep = " ";
+                }
+            } catch (IllegalArgumentException ex) {
+                rep = " ";
+            }
             m.appendReplacement(sb, Matcher.quoteReplacement(rep));
         }
         m.appendTail(sb);

@@ -1,0 +1,20 @@
+{
+  "name": "e2e",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "playwright test",
+    "test:security": "playwright test tests/01-security-api.spec.ts",
+    "test:auth": "playwright test tests/02-auth-gate.spec.ts",
+    "test:app": "playwright test tests/03-portfolio-and-ai.spec.ts tests/04-trends-budget-gold.spec.ts tests/05-vault-and-settings.spec.ts tests/06-theme-and-layout.spec.ts",
+    "report": "playwright show-report"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  }
+}

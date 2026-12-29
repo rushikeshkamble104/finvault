@@ -132,7 +132,7 @@ public class GenericBankStatementParserStrategy implements StatementParserStrate
     private List<ParsedHolding> extractBalances(String text, String fallbackBank) {
         List<ParsedHolding> out = new ArrayList<>();
 
-        // 1. IDFC FIRST Consolidated Statement (Savings + FD + RD)
+        // 1. IDFC FIRST Statement: Savings account only (never create consolidated FD/RD summary rows)
         if (text.contains("SUMMARY OF YOUR RELATIONSHIP WITH US")) {
             Matcher acRefMatcher = Pattern.compile("SAVINGS\\s+ACCOUNT\\s+DETAILS\\s+FOR\\s+A/C\\s*:\\s*(\\d+)", Pattern.CASE_INSENSITIVE).matcher(text);
             String acRef = acRefMatcher.find() ? acRefMatcher.group(1) : "IDFC_MAIN";
@@ -141,13 +141,18 @@ public class GenericBankStatementParserStrategy implements StatementParserStrate
             if (sav != null) {
                 out.add(new ParsedHolding("BANK", "IDFC FIRST Bank", "Savings Account", acRef, sav, sav));
             }
-            BigDecimal fd = ParserSupport.findLabeledAmount(text, Pattern.compile("(?i)Fixed\\s+Deposit\\s+INR\\s+([0-9,]+\\.\\d{2})\\s+CR"));
-            if (fd != null) {
-                out.add(new ParsedHolding("FD", "IDFC FIRST Bank", "Fixed Deposit (Consolidated)", acRef + "_FD", fd, fd));
-            }
-            BigDecimal rd = ParserSupport.findLabeledAmount(text, Pattern.compile("(?i)Recurring\\s+Deposit\\s+INR\\s+([0-9,]+\\.\\d{2})\\s+CR"));
-            if (rd != null) {
-                out.add(new ParsedHolding("RD", "IDFC FIRST Bank", "Recurring Deposit (Consolidated)", acRef + "_RD", rd, rd));
+            // Extract individual FD / RD accounts if the statement lists per-deposit account numbers and balances
+            Matcher individualDeposit = Pattern.compile(
+                    "(?i)(Fixed\\s+Deposit|Recurring\\s+Deposit)\\s+(?:A/c|Account|No\\.?)\\s*[:#-]?\\s*([A-Z0-9*X]{6,20}).{0,40}?(?:INR|Rs\\.?|₹)\\s*([0-9,]+\\.\\d{2})"
+            ).matcher(text);
+            while (individualDeposit.find()) {
+                String kind = individualDeposit.group(1).toLowerCase().contains("recurring") ? "RD" : "FD";
+                String ref = individualDeposit.group(2).trim();
+                BigDecimal val = ParserSupport.parseAmount(individualDeposit.group(3));
+                if (val != null && val.compareTo(BigDecimal.ZERO) > 0) {
+                    String label = (kind.equals("RD") ? "Recurring Deposit " : "Fixed Deposit ") + ref;
+                    out.add(new ParsedHolding(kind, "IDFC FIRST Bank", label, ref, val, val));
+                }
             }
             return out;
         }

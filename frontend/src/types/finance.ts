@@ -1,4 +1,298 @@
-export type NavSection = 'portfolio' | 'holdings' | 'trends' | 'agent';
+export type NavSection =
+  | 'portfolio'
+  | 'holdings'
+  | 'budget'
+  | 'gold'
+  | 'trends'
+  | 'vault'
+  | 'sync'
+  | 'agent'
+  | 'reports'
+  | 'settings';
+
+export type BudgetBucket = 'NEEDS' | 'WANTS' | 'INVESTMENTS';
+
+export interface BudgetLineItem {
+  id?: number;
+  bucket: BudgetBucket;
+  itemKey: string;
+  label: string;
+  plannedAmount: number;
+  actualAmount: number;
+  paid: boolean;
+  detectedFromMail: boolean;
+  userVerified: boolean;
+  matchedTxnCount: number;
+  sourceNote?: string | null;
+}
+
+export interface BudgetPlan {
+  id: number | null;
+  monthKey: string;
+  saved: boolean;
+  monthlyIncome: number;
+  needsPct: number;
+  wantsPct: number;
+  investmentsPct: number;
+  needsTarget: number;
+  wantsTarget: number;
+  investmentsTarget: number;
+  needsSpent: number;
+  wantsSpent: number;
+  investmentsSpent: number;
+  detectedIncome: number;
+  detectedNeeds: number;
+  detectedWants: number;
+  detectedUncategorized?: number;
+  detectedInvestments: number;
+  categorizedCoveragePct?: number;
+  staleWantsOverrideIgnored?: boolean;
+  totalExpenses: number;
+  totalOutflow: number;
+  cashBalance: number;
+  percentageSpent: number;
+  savingsRate: number;
+  userVerified: boolean;
+  source: 'MAIL_AUTO' | 'MANUAL' | 'EXCEL' | 'HYBRID';
+  notes?: string | null;
+  updatedAt?: string | null;
+  lineItems: BudgetLineItem[];
+}
+
+export interface SalaryCheckEntry {
+  monthKey: string;
+  checkDate: string;
+  detected: boolean;
+  salaryAmount?: number | null;
+  salaryDate?: string | null;
+  merchant?: string | null;
+  source?: string | null;
+  matchReason?: 'SALARY_MAIL' | 'MONTH_END_CREDIT' | null;
+  status: 'CREDITED' | 'PENDING_MONTH_END' | 'NOT_DETECTED';
+  expectedSalary?: number | null;
+  varianceVsAvg?: number | null;
+  hasPlan?: boolean;
+}
+
+export interface BudgetCategoryRow {
+  category: string;
+  txn_count: number;
+  total: number;
+}
+
+export interface BudgetMonthlyHistoryRow {
+  monthKey: string;
+  salary: number;
+  income: number;
+  needs: number;
+  wants: number;
+  investments: number;
+  expenses: number;
+  outflow: number;
+  savings: number;
+}
+
+export interface DetectedRecurringBudgetItem {
+  category: string;
+  label: string;
+  txn_count: number;
+  amount: number;
+  bucket: 'NEEDS' | 'WANTS' | 'INVESTMENTS';
+}
+
+export interface BudgetSummary {
+  currentBudget: BudgetPlan & { cardPaymentsAndTransfers?: number };
+  allBudgets: BudgetPlan[];
+  availableMonths: Array<{ month_key: string; txn_count: number; has_plan: boolean }>;
+  salaryCheck?: SalaryCheckEntry;
+  salaryHistory?: SalaryCheckEntry[];
+  avgSalary?: number;
+  latestSalary?: SalaryCheckEntry | null;
+  categoryBreakdown?: BudgetCategoryRow[];
+  detectedRecurring?: DetectedRecurringBudgetItem[];
+  monthlyHistory?: BudgetMonthlyHistoryRow[];
+  holdingsSnapshot: {
+    bank: number;
+    fd: number;
+    rd: number;
+    stocks: number;
+    mutualFunds: number;
+    total: number;
+  };
+  uncategorizedTxnCount: number;
+  insights: string[];
+}
+
+export interface GoldHolding {
+  id: number;
+  personName: string;
+  purchaseDate: string;
+  purchaseWeightGrams: number;
+  purchasePricePerGram?: number | null;
+  purchaseLocation?: string | null;
+  purity: string;
+  goldType?: string | null;
+  transactionType: 'BUY' | 'SELL';
+  itemDescription?: string | null;
+  receiptNumber?: string | null;
+  sellerGstin?: string | null;
+  grossWeightGrams?: number | null;
+  makingCharges?: number | null;
+  gstAmount?: number | null;
+  invoiceTotal?: number | null;
+  receiptDetailsJson?: string | null;
+  sourcePageNumber?: number | null;
+  sourceLineNumber?: number | null;
+  purchaseAmount?: number | null;
+  currentGoldRate?: number | null;
+  currentValue?: number | null;
+  profitLoss?: number | null;
+  profitLossPercentage?: number | null;
+  valuationError?: string | null;
+  profitLossError?: string | null;
+  entryMethod: string;
+  source: 'MANUAL' | 'EXCEL' | 'MAIL_EMAIL' | 'MAIL_PDF';
+  sourceEmailId?: number | null;
+  userVerified: boolean;
+  notes?: string | null;
+}
+
+export interface GoldPriceSnapshot {
+  available: boolean;
+  rates: Record<string, number>;
+  source?: string | null;
+  sourceUpdatedAt?: string | null;
+  fetchedAt?: string | null;
+  lastCheckedAt?: string | null;
+  stale: boolean;
+  message?: string | null;
+  fetchError?: string | null;
+}
+
+export interface GoldSummary {
+  holdingsCount: number;
+  unverifiedCount: number;
+  boughtWeightGrams: number;
+  soldWeightGrams: number;
+  netWeightGrams: number;
+  goldOnlyCostBasis: number;
+  sellProceeds: number;
+  matchedSellProceeds?: number;
+  allInOutlay: number;
+  totalMakingCharges: number;
+  totalGst: number;
+  currentValue?: number | null;
+  profitLoss?: number | null;
+  profitLossPercentage?: number | null;
+  allInProfitLoss?: number | null;
+  completeValuation: boolean;
+  completeCostBasis: boolean;
+  purityBreakdown: Array<{ purity: string; netGrams: number; currentValue: number }>;
+  ratesSnapshot: GoldPriceSnapshot;
+}
+
+export interface GoldAnalytics {
+  available: boolean;
+  message?: string;
+  currentPrice?: number;
+  observations?: number;
+  buyScore?: number;
+  sellScore?: number;
+  buyLabel?: string;
+  sellLabel?: string;
+  ma7?: number | null;
+  ma30?: number | null;
+  momentum?: number | null;
+  nearestSupport?: number | null;
+  nearestResistance?: number | null;
+  atSupport?: boolean;
+  atResistance?: boolean;
+  marketSession?: string;
+  marketReason?: string;
+  note?: string;
+  contributions?: Array<{
+    name: string;
+    weight: number;
+    rawValue: string;
+    score: number;
+    influence: string;
+    reason: string;
+  }>;
+}
+
+export interface GoldPriceHistory {
+  days: number;
+  points: Array<{ timestamp: string; marketDate: string; rates: Record<string, number> }>;
+}
+
+export interface ReportImportResult {
+  type: 'gold' | 'budget' | 'assets';
+  mode?: 'preview' | 'commit';
+  duplicatePolicy?: string;
+  totalValidRows?: number;
+  importedCount?: number;
+  updatedCount?: number;
+  upgradedMailCount?: number;
+  skippedCount?: number;
+  duplicateMatches?: number;
+  importedPlans?: number;
+  importedItems?: number;
+  errorCount: number;
+  blockingErrors?: string[];
+  rows: Array<{
+    rowNumber: number;
+    sheet?: string;
+    status: string;
+    id?: number;
+    name?: string;
+    monthKey?: string;
+    purchaseDate?: string;
+    transactionType?: string;
+    weightGrams?: number;
+    purity?: string;
+    purchaseAmount?: number;
+    receiptNumber?: string;
+    seller?: string;
+    matchType?: string;
+    existingId?: number;
+    existingSource?: string;
+    existingWeight?: number;
+    existingAmount?: number;
+    existingDate?: string;
+    error?: string;
+  }>;
+}
+
+export interface GoldDuplicatePair {
+  reason: string;
+  recommendedKeep: GoldHolding;
+  recommendedRemove: GoldHolding;
+}
+
+export interface GoldSkillPack {
+  skillName: string;
+  version: string;
+  skillMd: string;
+  geminiInstructions: string;
+  chatGptInstructions: string;
+  openAiYaml: string;
+}
+
+export interface GoldPdfAnalysisResult {
+  filename: string;
+  pageCount: number;
+  scannedPageCount: number;
+  pages: Array<{ pageNumber: number; charCount: number; lineCount: number; likelyScanned: boolean; text: string }>;
+  promptForExternalAi: string;
+  geminiConfigured: boolean;
+  aiProviderUsed?: string | null;
+  aiError?: string;
+  rawAiJson?: string;
+  rows: Array<Record<string, unknown>>;
+  blockingErrors: string[];
+  warnings: string[];
+  excelReady: boolean;
+}
 
 export type AssetType = 'BANK' | 'FD' | 'RD' | 'STOCK' | 'MF';
 
@@ -196,10 +490,23 @@ export interface VaultSecretLabel {
     mobileMasked?: string;
     cardLast4?: string;
     cardName?: string;
+    cardholderName?: string;
+    network?: string;
     hasFullCard?: boolean;
+    hasExpiry?: boolean;
+    expiryMasked?: string;
+    hasCvv?: boolean;
+    cvvMasked?: string;
+    creditLimit?: number;
+    billingDay?: number;
     accountLast4?: string;
+    accountType?: string;
     hasAccountNumber?: boolean;
     hasCustomerId?: boolean;
+    hasIfsc?: boolean;
+    ifsc?: string;
+    hasUpi?: boolean;
+    hasPin?: boolean;
     hasCustomPassword?: boolean;
   };
 }
@@ -229,8 +536,62 @@ export interface DetectedCard {
   creditLimit?: number;
   statementDue?: number;
   utilizationPct?: number;
+  hasFullCard?: boolean;
+  hasExpiry?: boolean;
+  hasCvv?: boolean;
+  network?: string;
   autoSaved?: boolean;
   source?: string;
+  docCount?: number;
+  lockedCount?: number;
+  parsedCount?: number;
+  minimumDue?: number;
+  dueDate?: string | null;
+}
+
+export interface DetectedBank {
+  bankName: string;
+  accountName: string;
+  accountLast4?: string;
+  accountType?: string;
+  ifsc?: string;
+  balance?: number;
+  latestPeriod?: string;
+  docCount?: number;
+  source?: string;
+}
+
+export interface VaultDocumentRow {
+  id: number;
+  external_doc_id: number;
+  bank_name: string;
+  product_name: string;
+  period_ym: string;
+  file_name?: string;
+  file_path_locked?: string | null;
+  file_path_unlocked?: string | null;
+  status: string;
+  source_subject?: string | null;
+  password_hint?: string | null;
+  updated_at?: string;
+}
+
+export interface SyncedEmailRow {
+  id: number;
+  gmail_message_id: string;
+  sender?: string;
+  subject?: string;
+  snippet?: string;
+  received_at?: string;
+  bank_name?: string;
+  category?: string;
+}
+
+export interface BudgetAssistantResponse {
+  monthKey: string;
+  answer: string;
+  recommendations: string[];
+  reminders: string[];
 }
 
 export interface AskedField {
@@ -294,6 +655,7 @@ export interface AnalysisStatus {
   current_step?: string;
   total_files?: number;
   processed_files?: number;
+  progress_pct?: number;
   newly_unlocked?: number;
   still_locked?: number;
   txns_inserted?: number;
@@ -304,14 +666,86 @@ export interface SyncJobRow {
   id: number;
   email: string;
   sync_mode: string;
-  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | 'TIMED_OUT';
   current_stage?: string | null;
   last_item?: string | null;
   messages_scanned: number;
+  total_messages?: number;
+  progress_pct?: number;
   pdfs_saved: number;
   emails_parsed: number;
   txns_inserted: number;
   error_message?: string | null;
   started_at: string;
   finished_at?: string | null;
+}
+
+export type RetentionMode = 'MINIMAL' | 'BALANCED' | 'FULL_ARCHIVE';
+
+export interface ImapProvider {
+  provider: string;
+  host: string;
+  port: number;
+  note: string;
+}
+
+export interface ImapAccountRow {
+  id: number;
+  email: string;
+  imap_host: string;
+  imap_port: number;
+  folder: string;
+  auth_method?: 'APP_PASSWORD' | 'XOAUTH2_GOOGLE' | 'XOAUTH2_MICROSOFT';
+  has_saved_password: boolean;
+  last_uid: number;
+  last_synced_at?: string | null;
+  sync_status: string;
+  retention_mode: RetentionMode;
+}
+
+export interface MailCraftInstallState {
+  status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  stage: string;
+  assetName: string;
+  version: string;
+  installedPath: string;
+  error?: string | null;
+}
+
+export interface MailCraftStatus {
+  osKey: 'macos' | 'windows' | 'linux';
+  osLabel: string;
+  arch: string;
+  canLaunchGui: boolean;
+  isHeadless: boolean;
+  installed: boolean;
+  appPath?: string | null;
+  cliInstalled: boolean;
+  cliPath?: string | null;
+  version?: string | null;
+  latestVersion: string;
+  releaseTag: string;
+  recommendedAsset: string;
+  downloadUrl: string;
+  cliAsset?: string | null;
+  cliDownloadUrl?: string | null;
+  missingPackages: string[];
+  systemInstallCommand?: string | null;
+  mailboxFound: boolean;
+  mailboxPath?: string | null;
+  mailboxName?: string | null;
+  mailboxNote?: string | null;
+  installState: MailCraftInstallState;
+}
+
+export interface StorageStats {
+  retentionMode: RetentionMode;
+  total_docs: number;
+  parsed_docs: number;
+  locked_docs: number;
+  raw_json_bytes: number;
+  archived_emails: number;
+  email_body_bytes: number;
+  total_transactions: number;
+  total_holdings: number;
 }

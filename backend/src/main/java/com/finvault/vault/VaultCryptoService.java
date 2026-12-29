@@ -1,5 +1,6 @@
 package com.finvault.vault;
 
+import com.finvault.config.AppProperties;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -13,41 +14,70 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Manages the in-memory AES-256-GCM vault key derived from the user's master passphrase.
- * The derived key never touches disk.
+ * The derived key never touches disk and auto-locks after inactivity.
  */
 @Service
 public class VaultCryptoService {
 
     private static final String KDF_ALGO = "PBKDF2WithHmacSHA256";
-    private static final int KDF_ITERATIONS = 310_000;
+    private static final int KDF_ITERATIONS = 600_000;
+    private static final int MIN_KDF_ITERATIONS = 100_000;
+    private static final int MAX_KDF_ITERATIONS = 2_000_000;
     private static final int KEY_BITS = 256;
     private static final int GCM_IV_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
     private static final String VERIFIER_PLAINTEXT = "FINVAULT_VERIFIED_V1";
+    private static final long HEALTH_CACHE_TTL_MS = 5_000L;
+    private static final int MAX_FAILED_BEFORE_LOCKOUT = 5;
+    private static final long BASE_LOCKOUT_MS = 5_000L;
+    private static final long MAX_LOCKOUT_MS = 300_000L;
 
     private final JdbcTemplate jdbc;
     private final VaultServiceClient remoteClient;
+    private final long idleTimeoutMs;
     private final SecureRandom secureRandom = new SecureRandom();
     private volatile SecretKey activeKey;
+    private volatile long lastActivityMs;
+    private volatile int failedAttempts;
+    private volatile long lockoutUntilMs;
+    private volatile long lastHealthCheckMs;
+    private volatile boolean lastRemoteAvailable;
 
     public VaultCryptoService(JdbcTemplate jdbc) {
-        this(jdbc, null);
+        this(jdbc, null, 900_000L);
+    }
+
+    public VaultCryptoService(JdbcTemplate jdbc, VaultServiceClient remoteClient) {
+        this(jdbc, remoteClient, 900_000L);
     }
 
     @Autowired
-    public VaultCryptoService(JdbcTemplate jdbc, VaultServiceClient remoteClient) {
+    public VaultCryptoService(JdbcTemplate jdbc, VaultServiceClient remoteClient, AppProperties properties) {
+        this(jdbc, remoteClient, properties != null ? properties.effectiveVaultIdleTimeoutSeconds() * 1000L : 900_000L);
+    }
+
+    public VaultCryptoService(JdbcTemplate jdbc, VaultServiceClient remoteClient, long idleTimeoutMs) {
         this.jdbc = jdbc;
         this.remoteClient = remoteClient;
+        this.idleTimeoutMs = Math.max(0L, idleTimeoutMs);
     }
 
     public boolean usingRemoteService() {
-        return remoteClient != null && remoteClient.isAvailable();
+        if (remoteClient == null) return false;
+        long now = System.currentTimeMillis();
+        if (now - lastHealthCheckMs > HEALTH_CACHE_TTL_MS) {
+            lastRemoteAvailable = remoteClient.isAvailable();
+            lastHealthCheckMs = now;
+        }
+        return lastRemoteAvailable;
     }
 
     private void ensureLegacyMigratedToRemote() {
@@ -89,7 +119,16 @@ public class VaultCryptoService {
             Map<String, Object> st = remoteClient.status();
             return st != null && Boolean.TRUE.equals(st.get("unlocked"));
         }
+        checkIdleExpiry();
         return activeKey != null;
+    }
+
+    private void checkIdleExpiry() {
+        if (activeKey != null && idleTimeoutMs > 0 && lastActivityMs > 0
+                && (System.currentTimeMillis() - lastActivityMs) >= idleTimeoutMs) {
+            this.activeKey = null;
+            this.lastActivityMs = 0L;
+        }
     }
 
     public synchronized void initializeVault(String masterPassphrase) {
@@ -121,6 +160,9 @@ public class VaultCryptoService {
                 verifier.ivB64()
         );
         this.activeKey = key;
+        this.lastActivityMs = System.currentTimeMillis();
+        this.failedAttempts = 0;
+        this.lockoutUntilMs = 0L;
     }
 
     public synchronized boolean unlockVault(String masterPassphrase) {
@@ -130,9 +172,16 @@ public class VaultCryptoService {
                 return remoteClient.unlock(masterPassphrase);
             } catch (org.springframework.web.client.HttpClientErrorException.Unauthorized e) {
                 return false;
+            } catch (org.springframework.web.client.HttpClientErrorException.TooManyRequests e) {
+                throw new IllegalStateException("Too many failed attempts. Please wait before trying again.");
             } catch (org.springframework.web.client.HttpClientErrorException.BadRequest e) {
                 throw new IllegalStateException("Vault is not initialized yet");
             }
+        }
+        long now = System.currentTimeMillis();
+        if (now < lockoutUntilMs) {
+            long waitSec = Math.max(1L, (lockoutUntilMs - now) / 1000L);
+            throw new IllegalStateException("Too many failed attempts. Try again in " + waitSec + " seconds.");
         }
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT kdf_iterations, salt_b64, verifier_cipher_b64, verifier_iv_b64 FROM vault_config WHERE id = 1"
@@ -142,6 +191,9 @@ public class VaultCryptoService {
         }
         Map<String, Object> cfg = rows.get(0);
         int iterations = ((Number) cfg.get("kdf_iterations")).intValue();
+        if (iterations < MIN_KDF_ITERATIONS || iterations > MAX_KDF_ITERATIONS) {
+            throw new IllegalStateException("Stored KDF iteration count is outside allowed bounds");
+        }
         byte[] salt = Base64.getDecoder().decode((String) cfg.get("salt_b64"));
         String cipherB64 = (String) cfg.get("verifier_cipher_b64");
         String ivB64 = (String) cfg.get("verifier_iv_b64");
@@ -150,12 +202,26 @@ public class VaultCryptoService {
         try {
             String decrypted = decryptWithKey(candidate, cipherB64, ivB64);
             if (!VERIFIER_PLAINTEXT.equals(decrypted)) {
+                recordFailedAttempt();
                 return false;
             }
             this.activeKey = candidate;
+            this.lastActivityMs = System.currentTimeMillis();
+            this.failedAttempts = 0;
+            this.lockoutUntilMs = 0L;
             return true;
         } catch (IllegalStateException ex) {
+            recordFailedAttempt();
             return false;
+        }
+    }
+
+    private void recordFailedAttempt() {
+        this.failedAttempts++;
+        if (this.failedAttempts >= MAX_FAILED_BEFORE_LOCKOUT) {
+            int exp = Math.min(6, this.failedAttempts - MAX_FAILED_BEFORE_LOCKOUT);
+            long delay = Math.min(MAX_LOCKOUT_MS, BASE_LOCKOUT_MS * (1L << exp));
+            this.lockoutUntilMs = System.currentTimeMillis() + delay;
         }
     }
 
@@ -164,6 +230,50 @@ public class VaultCryptoService {
             remoteClient.lock();
         }
         this.activeKey = null;
+        this.lastActivityMs = 0L;
+    }
+
+    public synchronized boolean wipeVault() {
+        this.activeKey = null;
+        this.lastActivityMs = 0L;
+        this.failedAttempts = 0;
+        this.lockoutUntilMs = 0L;
+        jdbc.update("DELETE FROM vault_secrets");
+        jdbc.update("DELETE FROM vault_config");
+        if (usingRemoteService()) {
+            try {
+                remoteClient.wipe();
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public Map<String, Object> exportEncryptedBundle() {
+        if (usingRemoteService()) {
+            return remoteClient.exportEncryptedBundle();
+        }
+        List<Map<String, Object>> cfgRows = jdbc.queryForList(
+                "SELECT kdf_algorithm, kdf_iterations, salt_b64, verifier_cipher_b64, verifier_iv_b64 FROM vault_config WHERE id = 1"
+        );
+        if (cfgRows.isEmpty()) {
+            throw new IllegalStateException("Vault is not initialized yet");
+        }
+        Map<String, Object> cfg = cfgRows.get(0);
+        List<Map<String, Object>> secrets = jdbc.queryForList(
+                "SELECT label, bank_name, product_name, encrypted_payload, iv_b64 FROM vault_secrets ORDER BY label"
+        );
+        Map<String, Object> bundle = new LinkedHashMap<>();
+        bundle.put("format", "fvault-v1");
+        bundle.put("kdf_algorithm", cfg.get("kdf_algorithm"));
+        bundle.put("kdf_iterations", cfg.get("kdf_iterations"));
+        bundle.put("salt_b64", cfg.get("salt_b64"));
+        bundle.put("verifier_cipher_b64", cfg.get("verifier_cipher_b64"));
+        bundle.put("verifier_iv_b64", cfg.get("verifier_iv_b64"));
+        bundle.put("secrets", secrets);
+        return bundle;
     }
 
     public EncryptedPayload encrypt(String plaintext) {
@@ -184,22 +294,31 @@ public class VaultCryptoService {
     }
 
     private SecretKey requireKey() {
+        checkIdleExpiry();
         SecretKey key = this.activeKey;
         if (key == null) {
             throw new IllegalStateException("Vault is locked. Unlock with your master passphrase first.");
         }
+        this.lastActivityMs = System.currentTimeMillis();
         return key;
     }
 
     private SecretKey deriveKey(String passphrase, byte[] salt, int iterations) {
+        char[] chars = passphrase.toCharArray();
+        PBEKeySpec spec = new PBEKeySpec(chars, salt, iterations, KEY_BITS);
+        byte[] encoded = null;
         try {
-            PBEKeySpec spec = new PBEKeySpec(passphrase.toCharArray(), salt, iterations, KEY_BITS);
             SecretKeyFactory factory = SecretKeyFactory.getInstance(KDF_ALGO);
-            byte[] encoded = factory.generateSecret(spec).getEncoded();
-            spec.clearPassword();
+            encoded = factory.generateSecret(spec).getEncoded();
             return new SecretKeySpec(encoded, "AES");
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Failed to derive vault key", e);
+        } finally {
+            spec.clearPassword();
+            Arrays.fill(chars, '\0');
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
         }
     }
 

@@ -115,19 +115,29 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
     }
 
     private String resolveCardName(String text, String fallback) {
-        String headerSection = text.substring(0, Math.min(text.length(), 1200));
+        String headerSection = text.substring(0, Math.min(text.length(), 1500));
         String upper = headerSection.toUpperCase();
         String prefix = "";
         if (upper.contains("TATA NEU")) prefix = "Tata Neu";
+        else if (upper.contains("INDIANOIL")) prefix = "IndianOil Axis RuPay";
+        else if (upper.contains("MY ZONE")) prefix = "Axis My Zone RuPay";
         else if (upper.contains("NEO CREDIT CARD")) prefix = "Axis Neo";
         else if (upper.contains("AMAZON PAY")) prefix = "Amazon Pay";
         else if (upper.contains("SWIGGY")) prefix = "HDFC Swiggy";
+        else if (upper.contains("UPI RUPAY")) prefix = "HDFC UPI RuPay";
         else if (upper.contains("HPCL")) prefix = "ICICI HPCL";
-        else if (upper.contains("MAKEMYTRIP") || upper.contains("MMT")) prefix = "ICICI MakeMyTrip";
-        else if (upper.contains("EDGE CSB")) prefix = "Jupiter Edge CSB";
+        else if (upper.contains("MAKEMYTRIP") || upper.contains("MMT")) prefix = "MakeMyTrip ICICI";
+        else if (upper.contains("LIC CLASSIC")) prefix = "IDFC LIC Classic";
+        else if (upper.contains("POWER PLUS")) prefix = "IDFC FIRST Power Plus";
+        else if (upper.contains("SCAPIA")) prefix = "Scapia Federal";
+        else if (upper.contains("INSTAPAY")) prefix = "AU InstaPay";
+        else if (upper.contains("LIT CREDIT CARD")) prefix = "AU LIT";
+        else if (upper.contains("SALARYSE") || upper.contains("LEVELUP")) prefix = "CUB SalarySe LevelUP";
+        else if (upper.contains("EDGE CSB")) prefix = "Edge CSB RuPay";
+        else if (upper.contains("KOTAK")) prefix = "Kotak";
         else if (upper.contains("HSBC")) prefix = "HSBC";
 
-        Matcher endingWith = Pattern.compile("(?i)ending\\s+with\\s+(\\d{4})\\b").matcher(headerSection);
+        Matcher endingWith = Pattern.compile("(?i)ending\\s+(?:with\\s+)?[x*]*(\\d{2,4})\\b").matcher(headerSection);
         if (endingWith.find()) {
             String last4 = endingWith.group(1);
             if ("2361".equals(last4) && prefix.isEmpty()) prefix = "AU LIT";
@@ -138,9 +148,9 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
             String masked = m.group(1);
             String last4 = masked.substring(masked.length() - 4);
             if ("6000".equals(last4) && prefix.isEmpty()) prefix = "ICICI HPCL";
-            if ("3000".equals(last4) && prefix.isEmpty()) prefix = "ICICI MakeMyTrip";
-            if ("8015".equals(last4) && prefix.isEmpty()) prefix = "Amazon Pay";
-            if ("1659".equals(last4) && prefix.isEmpty()) prefix = "ICICI MakeMyTrip";
+            if ("3000".equals(last4) && prefix.isEmpty()) prefix = "MakeMyTrip ICICI";
+            if ("8015".equals(last4) && prefix.isEmpty()) prefix = "Amazon Pay ICICI";
+            if ("1659".equals(last4) && prefix.isEmpty()) prefix = "MakeMyTrip ICICI";
             return (prefix + " Card **" + last4).trim();
         }
         Matcher spacedCard = Pattern.compile("\\b([3456]\\d{3})\\s+[X*]{4}\\s+[X*]{4}\\s+(\\d{4})\\b").matcher(headerSection);
@@ -153,25 +163,25 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
 
     private ParsedCreditCycle extractCreditCycle(String text) {
         // HDFC Tata Neu / Swiggy layout:
-        // AVAILABLE CASH LIMIT MINIMUM DUE DUE DATE
-        // C600.00 21 Aug, 2026
-        // C50,000 C38,025 C20,000
         Matcher hdfcLimitRow = Pattern.compile(
-                "(?is)DUE\\s+DATE\\s*\\r?\\n\\s*[C₹`]\\s*([0-9,]+(?:\\.\\d{1,2})?)\\s+\\d{2}\\s+[A-Za-z]{3},?\\s+\\d{4}\\s*\\r?\\n\\s*[C₹`]\\s*([0-9,]+)"
+                "(?is)DUE\\s+DATE\\s*\\r?\\n\\s*[C₹`]\\s*([0-9,]+(?:\\.\\d{1,2})?)\\s+(\\d{2}\\s+[A-Za-z]{3},?\\s+\\d{4})\\s*\\r?\\n\\s*[C₹`]\\s*([0-9,]+)"
         ).matcher(text);
 
         BigDecimal limit = null;
         BigDecimal minDue = null;
+        LocalDate dueDate = null;
         if (hdfcLimitRow.find()) {
             minDue = ParserSupport.parseAmount(hdfcLimitRow.group(1));
-            limit = ParserSupport.parseAmount(hdfcLimitRow.group(2));
+            dueDate = ParserSupport.parseFlexibleDate(hdfcLimitRow.group(2).replace(",", ""));
+            limit = ParserSupport.parseAmount(hdfcLimitRow.group(3));
         }
 
         if (limit == null) {
             limit = findAmountAcrossLines(text,
                     "(?is)Credit\\s+Limit\\s+Available\\s+Credit\\s+Limit.*?\\b\\d{4,6}[X*]+\\d{4}\\s+([0-9,]+\\.\\d{2})",
-                    "(?is)Credit\\s+Limit\\s*\\(Including\\s+cash\\).*?`\\s*([0-9,]+\\.\\d{2})",
-                    "(?i)(?:Total\\s+Credit\\s+Limit|Credit\\s+Limit)\\s*[:\\-]?\\s*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)"
+                    "(?is)Credit\\s+Limit\\s*\\(Including\\s+cash\\)\\s*[\\r\\n\\s]*[₹`C]?\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+                    "(?is)Total\\s+Credit\\s+Limit\\s*[:\\-]?\\s*[\\r\\n\\s]*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+                    "(?is)Credit\\s+Limit\\s*[:\\-]?\\s*[\\r\\n\\s]*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)"
             );
         }
 
@@ -180,24 +190,40 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
                 "(?is)Total\\s+Amount\\s+due\\s*\\r?\\n\\s*[`₹C]?\\s*([0-9,]+\\.\\d{2})",
                 "(?is)TOTAL\\s+AMOUNT\\s+DUE.*?_\\s*[C₹`]\\s*([0-9,]+\\.\\d{2})",
                 "(?is)TOTAL\\s+AMOUNT\\s+DUE.*?C[0-9,.]+\\s*\\+\\s*C[0-9,.]+\\s*\\+\\s*C[0-9,.]+\\s*=\\s*[C₹`]?\\s*([0-9,]+\\.\\d{2})",
-                "(?i)(?:Total\\s+Amount\\s+Due|Total\\s+Payment\\s+Due|Total\\s+Dues)\\s*[:\\-]?\\s*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)"
+                "(?is)(?:Total\\s+Amount\\s+Due|Total\\s+Payment\\s+Due|Total\\s+Dues)\\s*[:\\-]?\\s*[\\r\\n\\s]*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)"
         );
 
         if (minDue == null) {
             minDue = findAmountAcrossLines(text,
+                    "(?is)Total\\s+Payment\\s+Due\\s+Minimum\\s+Payment\\s+Due.*?\\r?\\n\\s*[0-9,]+\\.\\d{2}\\s*(?:Dr|Cr)?\\s+([0-9,]+\\.\\d{2})",
                     "(?is)Minimum\\s+Amount\\s+due\\s*\\r?\\n\\s*[`₹C]?\\s*([0-9,]+\\.\\d{2})",
                     "(?i)(?:Minimum\\s+Amount\\s+Due|Minimum\\s+Payment\\s+Due)\\s*[:\\-]?\\s*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)"
             );
         }
 
+        if (dueDate == null) {
+            Matcher dm = Pattern.compile(
+                    "(?i)(?:Payment\\s+Due\\s+Date|Due\\s+Date)\\s*[:\\-]?\\s*(\\d{2}[/-]\\d{2}[/-]\\d{4}|\\d{2}\\s+[A-Za-z]{3},?\\s+\\d{4}|\\d{2}-[A-Za-z]{3}-\\d{4})"
+            ).matcher(text);
+            if (dm.find()) {
+                dueDate = ParserSupport.parseFlexibleDate(dm.group(1).replace(",", ""));
+            }
+        }
+
         if (limit == null && totalDue == null) {
             return null;
         }
+        BigDecimal safeDue = totalDue != null ? totalDue : BigDecimal.ZERO;
+        BigDecimal safeMin = minDue != null ? minDue : BigDecimal.ZERO;
+        // Sanity check: avoid stray MITC/fee numbers exceeding total statement due
+        if (safeDue.compareTo(BigDecimal.ZERO) == 0 || safeMin.compareTo(safeDue) > 0) {
+            safeMin = BigDecimal.ZERO;
+        }
         return new ParsedCreditCycle(
                 limit != null ? limit : BigDecimal.ZERO,
-                totalDue != null ? totalDue : BigDecimal.ZERO,
-                minDue != null ? minDue : BigDecimal.ZERO,
-                null
+                safeDue,
+                safeMin,
+                dueDate
         );
     }
 

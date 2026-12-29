@@ -13,6 +13,9 @@ public class HoldingEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "user_id")
+    private Long userId;
+
     @Column(name = "asset_type", nullable = false, length = 16)
     private String assetType;
 
@@ -52,6 +55,8 @@ public class HoldingEntity {
     }
 
     public Long getId() { return id; }
+    public Long getUserId() { return userId; }
+    public void setUserId(Long userId) { this.userId = userId; }
     public String getAssetType() { return assetType; }
     public void setAssetType(String assetType) { this.assetType = assetType; }
     public String getInstitution() { return institution; }

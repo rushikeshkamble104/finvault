@@ -22,7 +22,7 @@ public class EmailAlertParserService {
             "failed", "unsuccessful", "declined", "vip entry", "gdp growth",
             "gst collection", "borrow rs", "you could earn", "wisor insights",
             "bill is here", "newsletter", "rrn update", "update or cancellation",
-            "await", "apply now", "eligible for", "rocket blow-up"
+            "upcoming payment notification", "await", "apply now", "eligible for", "rocket blow-up"
     );
 
     private static final Pattern REAL_ALERT_SUBJECT_OR_BODY = Pattern.compile(
@@ -32,8 +32,21 @@ public class EmailAlertParserService {
     private static final Pattern AMOUNT_PAT = Pattern.compile(
             "(?i)(?:Rs\\.?|INR|₹)\\s*([0-9,]+(?:\\.\\d{1,2})?)"
     );
+    private static final Pattern SUBJECT_PAYMENT_FOR_PAT = Pattern.compile(
+            "(?i)(?:payment successful for|paid to|debited towards|purchase at)\\s+([A-Za-z0-9@._&\\-\\s]{2,55}?)(?:\\s+(?:on|via|using|for\\s+(?:rs|inr)|from|ref|utr)|[.,;\\r\\n]|$)"
+    );
+    private static final Pattern FOR_MERCHANT_PAT = Pattern.compile(
+            "(?i)(?:payment successful for|paid to|purchase at|spent on[^\\r\\n.,;]{0,60}?\\bat\\b|for payment to|to VPA|towards|debited towards|info:)\\s+([A-Za-z0-9@._&\\-\\s]{2,55}?)(?:\\s+(?:on|via|using|with|for\\s+(?:rs|inr)|from|ref|utr|avl|available|if\\s+not)|[.,;\\r\\n]|$)"
+    );
     private static final Pattern VPA_OR_AT_PAT = Pattern.compile(
-            "(?i)(?:for payment to|to VPA|at|towards)\\s+([A-Za-z0-9@._\\-\\s]{2,50}?)(?:\\s+(?:on|via|using|with|Ref|UTR|Avl|available)|[.,;\\r\\n]|$)"
+            "(?i)(?:at|towards)\\s+([A-Za-z0-9@._&\\-\\s]{2,50}?)(?:\\s+(?:on|via|using|with|from|ref|utr|avl|available|if\\s+not)|[.,;\\r\\n]|$)"
+    );
+    private static final Pattern SUBJECT_FUND_PAT = Pattern.compile(
+            "(?i)^\\s*([A-Za-z0-9&\\s]{3,45}?)\\s*-\\s*(?:purchase|redemption|sip|switch|systematic|transaction)"
+    );
+    private static final Pattern PURE_DATE_PAT = Pattern.compile("^\\d{1,4}[/-]\\d{1,2}[/-]\\d{1,4}$");
+    private static final Pattern NOISE_MERCHANT_PAT = Pattern.compile(
+            "(?i)^(?:customer|dear\\s+customer|valued\\s+customer|cardmember|cardholder|user|sir|madam|you|us|me|bank|this|the|a|an|info|every\\s+step.*|our\\s+toll[-\\s]?free.*|toll[-\\s]?free.*|nav\\s+of.*|the\\s+nav.*|check\\s+details.*|view\\s+details.*|please.*|click.*|visit.*|call.*|know\\s+.*|report.*|dispute.*|login.*|alert|https?://.*|www\\..*)$"
     );
     private static final Pattern DATE_PAT = Pattern.compile(
             "(\\d{2}[/-]\\d{2}[/-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2}|\\d{2}\\s+[A-Za-z]{3}\\s+\\d{4})"
@@ -93,24 +106,77 @@ public class EmailAlertParserService {
     }
 
     private String inferMerchant(String subject, String plain) {
-        Matcher mMatcher = VPA_OR_AT_PAT.matcher(plain);
-        while (mMatcher.find()) {
-            String candidate = mMatcher.group(1).trim();
-            String lower = candidate.toLowerCase();
-            if (!lower.equals("us") && !lower.startsWith("know ") && !lower.contains("generated e-mail")
-                    && !lower.contains("your ") && candidate.length() >= 3) {
+        String sClean = subject == null ? "" : subject.trim();
+        Matcher subFund = SUBJECT_FUND_PAT.matcher(sClean);
+        if (subFund.find()) {
+            String candidate = subFund.group(1).trim();
+            if (!isInvalidMerchantCandidate(candidate)) {
                 return candidate;
             }
         }
-        String sLower = subject.toLowerCase();
+        Matcher subFor = SUBJECT_PAYMENT_FOR_PAT.matcher(sClean);
+        if (subFor.find()) {
+            String candidate = cleanCandidate(subFor.group(1));
+            if (!isInvalidMerchantCandidate(candidate)) {
+                return candidate;
+            }
+        }
+        Matcher primary = FOR_MERCHANT_PAT.matcher(plain);
+        while (primary.find()) {
+            String candidate = cleanCandidate(primary.group(1));
+            if (!isInvalidMerchantCandidate(candidate)) {
+                return candidate;
+            }
+        }
+        Matcher mMatcher = VPA_OR_AT_PAT.matcher(plain);
+        while (mMatcher.find()) {
+            String candidate = cleanCandidate(mMatcher.group(1));
+            if (!isInvalidMerchantCandidate(candidate)) {
+                return candidate;
+            }
+        }
+        String sLower = sClean.toLowerCase();
         if (sLower.contains("upi txn")) return "UPI Transfer";
         if (sLower.contains("au bank")) return "AU Bank Card";
+        if (sLower.contains("icici bank credit card")) return "ICICI Bank Card";
         if (sLower.contains("idfc")) return "IDFC FIRST Bank";
         if (sLower.contains("bill payment")) return "Credit Card Bill Payment";
         return "Bank/Card Alert";
     }
 
+    private String cleanCandidate(String raw) {
+        if (raw == null) return "";
+        return raw.replaceAll("\\s+", " ")
+                .replaceAll("^[-:\\s]+|[-:\\s]+$", "")
+                .trim();
+    }
+
+    private boolean isInvalidMerchantCandidate(String candidate) {
+        if (candidate == null || candidate.length() < 3) return true;
+        String lower = candidate.toLowerCase();
+        if (NOISE_MERCHANT_PAT.matcher(candidate).matches()) return true;
+        if (PURE_DATE_PAT.matcher(candidate).matches()) return true;
+        if (lower.matches("^[0-9.,\\s]+$")) return true;
+        if (lower.contains("generated e-mail") || lower.contains("your ") || lower.contains("registered mobile")
+                || lower.contains("bank account") || lower.contains("credit card no") || lower.contains("ending with")
+                || lower.contains("toll-free") || lower.contains("every step") || lower.contains("nav of")) {
+            return true;
+        }
+        return false;
+    }
+
     public boolean ingestAlertEmail(
+            Long accountId,
+            String gmailMsgId,
+            String subject,
+            String bodyText,
+            LocalDate emailDate
+    ) {
+        return ingestAlertEmail(null, accountId, gmailMsgId, subject, bodyText, emailDate);
+    }
+
+    public boolean ingestAlertEmail(
+            Long userId,
             Long accountId,
             String gmailMsgId,
             String subject,
@@ -132,6 +198,7 @@ public class EmailAlertParserService {
             rawJson = "{}";
         }
         return txnIngestion.insertIfAbsent(
+                userId,
                 null,
                 accountId,
                 gmailMsgId,

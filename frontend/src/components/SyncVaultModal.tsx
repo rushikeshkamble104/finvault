@@ -15,7 +15,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { BankStack } from './BankStack';
+import { BankStack, secretToUnifiedBank } from './BankStack';
 import { CardStack } from './CardStack';
 import { api, humanizeCode } from '../api/client';
 import {
@@ -71,8 +71,17 @@ export function SyncVaultModal({
   onStartAnalysis,
 }: SyncVaultModalProps) {
   const [tab, setTab] = useState<'gmail' | 'files' | 'pii' | 'import'>(initialTab);
-  const [syncSource, setSyncSource] = useState<'gmail_oauth' | 'mailcraft_local'>('gmail_oauth');
-  const [focusScope, setFocusScope] = useState<'SBI_HSBC' | 'ALL'>('SBI_HSBC');
+  const [syncSource, setSyncSourceState] = useState<'gmail_oauth' | 'mailcraft_local'>(() => {
+    const saved = window.localStorage.getItem('finvault_sync_source');
+    if (saved === 'mailcraft_local' || saved === 'gmail_oauth') return saved;
+    return 'mailcraft_local';
+  });
+  const setSyncSource = (next: 'gmail_oauth' | 'mailcraft_local') => {
+    setSyncSourceState(next);
+    window.localStorage.setItem('finvault_sync_source', next);
+  };
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const focusScope = 'ALL' as const;
   const [accounts, setAccounts] = useState<GmailAccountRow[]>([]);
   const [localCandidates, setLocalCandidates] = useState<LocalMailboxCandidate[]>([]);
   const [localSourcePath, setLocalSourcePath] = useState('');
@@ -125,7 +134,15 @@ export function SyncVaultModal({
       setDocs(docList);
       setDocSummary(summary);
       setDetectedCards(detected);
-      setLocalCandidates(discovered.candidates ?? []);
+      const cands = discovered.candidates ?? [];
+      setLocalCandidates(cands);
+      if (!localSourcePath && cands.length > 0) {
+        const preferred = cands.find((c) => c.importable) ?? cands[0];
+        if (preferred?.path) setLocalSourcePath(preferred.path);
+      }
+      if (!window.localStorage.getItem('finvault_sync_source') && jobList.length > 0 && jobList[0].sync_mode === 'LOCAL_IMPORT') {
+        setSyncSource('mailcraft_local');
+      }
       if (vaultUnlocked) {
         setSecrets(await api.getVaultSecrets());
       } else {
@@ -149,6 +166,7 @@ export function SyncVaultModal({
 
   useEffect(() => {
     if (!open || !runningJob) return;
+    const tickTimer = window.setInterval(() => setNowTick(Date.now()), 1000);
     const timer = window.setInterval(() => {
       api
         .getGmailJobs()
@@ -160,8 +178,11 @@ export function SyncVaultModal({
           }
         })
         .catch(() => {});
-    }, 1500);
-    return () => window.clearInterval(timer);
+    }, 450);
+    return () => {
+      window.clearInterval(tickTimer);
+      window.clearInterval(timer);
+    };
   }, [open, runningJob?.id]);
 
   if (!open) return null;
@@ -206,6 +227,56 @@ export function SyncVaultModal({
     }
   };
 
+  const handleStopJob = async (jobId: number) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await api.stopSyncJob(jobId);
+      setStatusMsg(`Stopped sync job #${jobId}.`);
+      await loadModalData();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to stop sync job');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRerunJob = async (job: SyncJobRow) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (job.status === 'RUNNING') {
+        await api.stopSyncJob(job.id);
+      }
+      if (job.sync_mode === 'LOCAL_IMPORT') {
+        const path = localSourcePath.trim() || localCandidates.find((c) => c.importable)?.path || '';
+        if (!path) {
+          setErrorMsg('No MailCraft / local mailbox path found to rerun.');
+          return;
+        }
+        setSyncSource('mailcraft_local');
+        await api.importLocalMailbox(path, localAfterDate.trim() || undefined, 200000, 'ALL');
+        setStatusMsg('Restarted MailCraft local import (ALL banks & cards).');
+      } else {
+        const acc = accounts[0];
+        if (!acc) {
+          setErrorMsg('No Gmail account connected to rerun.');
+          return;
+        }
+        setSyncSource('gmail_oauth');
+        await api.triggerGmailSync(acc.id, 5, true, 'ALL');
+        setStatusMsg(`Restarted Gmail sync for ${acc.email}.`);
+      }
+      await loadModalData();
+      onDataChanged();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to rerun sync job');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleImportLocalMailbox = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!localSourcePath.trim()) {
@@ -216,7 +287,8 @@ export function SyncVaultModal({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await api.importLocalMailbox(localSourcePath.trim(), localAfterDate.trim() || undefined, 5000, focusScope);
+      setSyncSource('mailcraft_local');
+      await api.importLocalMailbox(localSourcePath.trim(), localAfterDate.trim() || undefined, 200000, focusScope);
       setStatusMsg('Local mailbox import started — extracting finance emails & PDFs below.');
       await loadModalData();
     } catch (err) {
@@ -333,8 +405,8 @@ export function SyncVaultModal({
       aria-modal="true"
       aria-labelledby="sync-modal-title"
     >
-      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-slate-900">
-        <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-obsidian-850">
+        <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-obsidian-700">
           <h2 id="sync-modal-title" className="text-lg font-semibold">
             Gmail Sync, Encrypted Vault &amp; Received Files
           </h2>
@@ -360,7 +432,7 @@ export function SyncVaultModal({
         </div>
 
         {statusMsg && (
-          <div className="mb-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+          <div className="mb-4 rounded-lg border border-sage-500/30 bg-sage-500/10 px-3 py-2 text-xs text-sage-700 dark:text-sage-400">
             {statusMsg}
           </div>
         )}
@@ -372,47 +444,19 @@ export function SyncVaultModal({
 
         {tab === 'gmail' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/50">
-              <span className="font-medium text-slate-600 dark:text-slate-300">Account Scope:</span>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setFocusScope('SBI_HSBC')}
-                  className={`rounded-lg px-2.5 py-1 font-medium ${
-                    focusScope === 'SBI_HSBC'
-                      ? 'bg-indigo-600 text-white'
-                      : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  Focused: SBI Bank + HSBC Card
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFocusScope('ALL')}
-                  className={`rounded-lg px-2.5 py-1 font-medium ${
-                    focusScope === 'ALL'
-                      ? 'bg-indigo-600 text-white'
-                      : 'border border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  All Banks &amp; Cards
-                </button>
-              </div>
-            </div>
-
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => setSyncSource('gmail_oauth')}
                 className={`rounded-xl border p-3 text-left transition ${
                   syncSource === 'gmail_oauth'
-                    ? 'border-emerald-500 bg-emerald-500/10'
-                    : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50'
+                    ? 'border-sage-500 bg-sage-500/10'
+                    : 'border-slate-200 hover:bg-slate-50 dark:border-obsidian-700 dark:hover:bg-slate-800/50'
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-semibold">
                   <span>Option 1 · Gmail API Sync (OAuth2)</span>
-                  {syncSource === 'gmail_oauth' && <CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                  {syncSource === 'gmail_oauth' && <CheckCircle2 className="h-4 w-4 text-sage-500" />}
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500">
                   Current OAuth2 read-only sync directly from Gmail. Subject to Google API query limits.
@@ -423,13 +467,13 @@ export function SyncVaultModal({
                 onClick={() => setSyncSource('mailcraft_local')}
                 className={`rounded-xl border p-3 text-left transition ${
                   syncSource === 'mailcraft_local'
-                    ? 'border-emerald-500 bg-emerald-500/10'
-                    : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50'
+                    ? 'border-sage-500 bg-sage-500/10'
+                    : 'border-slate-200 hover:bg-slate-50 dark:border-obsidian-700 dark:hover:bg-slate-800/50'
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-semibold">
                   <span>Option 2 · MailCraft / Local Mailbox</span>
-                  {syncSource === 'mailcraft_local' && <CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                  {syncSource === 'mailcraft_local' && <CheckCircle2 className="h-4 w-4 text-sage-500" />}
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500">
                   Download all mail locally via MailCraft (IMAP) or .mbox/.eml with zero Gmail API quota.
@@ -439,7 +483,7 @@ export function SyncVaultModal({
 
             {syncSource === 'gmail_oauth' ? (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-800/60">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-4 text-sm dark:bg-obsidian-800/60">
                   <div>
                     <div className="font-medium">
                       Google OAuth2 (read-only: <code className="rounded bg-slate-200 px-1 py-0.5 text-xs dark:bg-slate-700">gmail.readonly</code>)
@@ -453,7 +497,7 @@ export function SyncVaultModal({
                   <div className="flex flex-wrap gap-2">
                     <button
                       onClick={loadModalData}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-obsidian-600"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Refresh
@@ -465,7 +509,7 @@ export function SyncVaultModal({
                           onStartAnalysis();
                         }}
                         disabled={Boolean(runningJob)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sage-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-800 disabled:opacity-50"
                       >
                         <Play className="h-3.5 w-3.5" />
                         Start Analysis
@@ -474,7 +518,7 @@ export function SyncVaultModal({
                     <button
                       onClick={handleConnectGmail}
                       disabled={!vaultUnlocked}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="rounded-lg bg-sage-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                     >
                       Connect Gmail Account
                     </button>
@@ -485,7 +529,7 @@ export function SyncVaultModal({
                   {accounts.map((acc) => (
                     <div
                       key={acc.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm dark:border-slate-800"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm dark:border-obsidian-700"
                     >
                       <div>
                         <div className="font-medium">{acc.email}</div>
@@ -498,14 +542,14 @@ export function SyncVaultModal({
                         <button
                           disabled={busy || Boolean(runningJob) || !vaultUnlocked}
                           onClick={() => handleSyncAccount(acc.id, 1)}
-                          className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                          className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 disabled:opacity-50 dark:border-obsidian-600 dark:hover:bg-slate-800"
                         >
                           Sync Recent (1Y)
                         </button>
                         <button
                           disabled={busy || Boolean(runningJob) || !vaultUnlocked}
                           onClick={() => handleSyncAccount(acc.id, 5)}
-                          className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                          className="rounded-lg bg-sage-600 px-3 py-1 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                         >
                           5-Year Backfill
                         </button>
@@ -515,24 +559,24 @@ export function SyncVaultModal({
                 </div>
               </>
             ) : (
-              <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+              <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-obsidian-700">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 text-sm font-semibold">
-                      <FolderOpen className="h-4 w-4 text-emerald-500" />
+                      <FolderOpen className="h-4 w-4 text-sage-500" />
                       <span>MailCraft / Local Mailbox Import (.mailcraft, .mbox, .eml)</span>
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
                       1. Install MailCraft &amp; sync your Gmail locally (no Gmail API rate limits).
                       <br />
-                      2. Click your detected live <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">mailbox.mailcraft</code> below (or any exported <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">.mbox</code> / <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">.eml</code> folder) and import directly.
+                      2. Click your detected live <code className="rounded bg-slate-100 px-1 dark:bg-obsidian-800">mailbox.mailcraft</code> below (or any exported <code className="rounded bg-slate-100 px-1 dark:bg-obsidian-800">.mbox</code> / <code className="rounded bg-slate-100 px-1 dark:bg-obsidian-800">.eml</code> folder) and import directly.
                     </p>
                   </div>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={loadModalData}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs dark:border-slate-700"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs dark:border-obsidian-600"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Scan Disk
@@ -545,7 +589,7 @@ export function SyncVaultModal({
                           onStartAnalysis();
                         }}
                         disabled={Boolean(runningJob)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sage-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-800 disabled:opacity-50"
                       >
                         <Play className="h-3.5 w-3.5" />
                         Start Analysis
@@ -566,7 +610,7 @@ export function SyncVaultModal({
                           title={`${c.path} — ${c.note}`}
                           className={`rounded-lg border px-2.5 py-1 text-left text-xs ${
                             c.importable
-                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                              ? 'border-sage-500/40 bg-sage-500/10 text-sage-700 hover:bg-sage-500/20 dark:text-sage-400'
                               : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                           }`}
                         >
@@ -584,7 +628,7 @@ export function SyncVaultModal({
                     value={localSourcePath}
                     onChange={(e) => setLocalSourcePath(e.target.value)}
                     placeholder="C:\Users\...\mailcraft-export.mailcraft or .mbox / .eml folder"
-                    className="sm:col-span-2 rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-xs dark:border-slate-700"
+                    className="sm:col-span-2 rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-xs dark:border-obsidian-600"
                     required
                   />
                   <input
@@ -592,7 +636,7 @@ export function SyncVaultModal({
                     value={localAfterDate}
                     onChange={(e) => setLocalAfterDate(e.target.value)}
                     aria-label="Filter emails after date"
-                    className="rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-xs dark:border-slate-700"
+                    className="rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-xs dark:border-obsidian-600"
                   />
                   <div className="sm:col-span-3 flex items-center justify-between gap-2 pt-1">
                     <span className="text-[11px] text-slate-500">
@@ -601,7 +645,7 @@ export function SyncVaultModal({
                     <button
                       type="submit"
                       disabled={busy || Boolean(runningJob)}
-                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="rounded-lg bg-sage-600 px-4 py-2 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                     >
                       Import Local Mailbox
                     </button>
@@ -610,53 +654,115 @@ export function SyncVaultModal({
               </div>
             )}
 
-            {runningJob && (
-              <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs">
-                <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>{runningJob.current_stage || 'Syncing Gmail...'}</span>
+            {runningJob && (() => {
+              const runElapsedSec = runningJob.started_at
+                ? Math.max(0, Math.floor((nowTick - new Date(runningJob.started_at).getTime()) / 1000))
+                : 0;
+              const runIsStale = runElapsedSec > 120 && runningJob.messages_scanned === 0;
+              return (
+                <div className="rounded-xl border border-sage-500/40 bg-sage-500/10 p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold text-sage-700 dark:text-sage-400">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>{runningJob.current_stage || 'Syncing mailbox...'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {Math.floor(runElapsedSec / 60)}m {runElapsedSec % 60}s
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => (runIsStale ? handleRerunJob(runningJob) : handleStopJob(runningJob.id))}
+                        className="rounded-md bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        {runIsStale ? 'Stop & Rerun' : 'Stop'}
+                      </button>
+                    </div>
+                  </div>
+                  {runningJob.last_item && (
+                    <div className="mt-1 truncate text-slate-600 dark:text-slate-300">Current: {runningJob.last_item}</div>
+                  )}
+                  <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="rounded bg-white/70 px-2 py-1 dark:bg-obsidian-850/70">Scanned: <strong>{runningJob.messages_scanned}</strong></div>
+                    <div className="rounded bg-white/70 px-2 py-1 dark:bg-obsidian-850/70">PDFs: <strong>{runningJob.pdfs_saved}</strong></div>
+                    <div className="rounded bg-white/70 px-2 py-1 dark:bg-obsidian-850/70">Alerts: <strong>{runningJob.emails_parsed}</strong></div>
+                    <div className="rounded bg-white/70 px-2 py-1 dark:bg-obsidian-850/70">Txns: <strong>{runningJob.txns_inserted}</strong></div>
+                  </div>
                 </div>
-                {runningJob.last_item && (
-                  <div className="mt-1 truncate text-slate-600 dark:text-slate-300">Current: {runningJob.last_item}</div>
-                )}
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <div className="rounded bg-white/70 px-2 py-1 dark:bg-slate-900/70">Scanned: <strong>{runningJob.messages_scanned}</strong></div>
-                  <div className="rounded bg-white/70 px-2 py-1 dark:bg-slate-900/70">PDFs: <strong>{runningJob.pdfs_saved}</strong></div>
-                  <div className="rounded bg-white/70 px-2 py-1 dark:bg-slate-900/70">Alerts: <strong>{runningJob.emails_parsed}</strong></div>
-                  <div className="rounded bg-white/70 px-2 py-1 dark:bg-slate-900/70">Txns: <strong>{runningJob.txns_inserted}</strong></div>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {jobs.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-xs font-semibold uppercase text-slate-500">Recent Sync Jobs</div>
-                <div className="max-h-36 space-y-1.5 overflow-y-auto">
-                  {jobs.slice(0, 6).map((j) => (
-                    <div
-                      key={j.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60"
-                    >
-                      <div>
-                        <span className="font-medium">{j.email}</span> · {j.sync_mode}
-                        <span className="ml-2 text-slate-500">
-                          {j.messages_scanned} scanned · {j.pdfs_saved} PDFs · {j.txns_inserted} txns
-                        </span>
+                <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                  {jobs.slice(0, 6).map((j) => {
+                    const elapsedSec =
+                      j.status === 'RUNNING' && j.started_at
+                        ? Math.max(0, Math.floor((nowTick - new Date(j.started_at).getTime()) / 1000))
+                        : null;
+                    const elapsedLabel =
+                      elapsedSec !== null
+                        ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s elapsed`
+                        : null;
+                    const isStale = elapsedSec !== null && elapsedSec > 120 && j.messages_scanned === 0;
+                    const badgeClass =
+                      j.status === 'COMPLETED'
+                        ? 'bg-sage-500/15 text-sage-500'
+                        : j.status === 'FAILED' || j.status === 'TIMED_OUT'
+                          ? 'bg-rose-500/15 text-rose-500'
+                          : j.status === 'STOPPED'
+                            ? 'bg-slate-500/20 text-slate-400'
+                            : 'bg-amber-500/15 text-amber-500';
+                    return (
+                      <div
+                        key={j.id}
+                        className="space-y-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-obsidian-800/60"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-medium">{j.email}</span> · {j.sync_mode}
+                            <span className="ml-2 text-slate-500">
+                              {j.messages_scanned} scanned · {j.pdfs_saved} PDFs · {j.txns_inserted} txns
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {(j.status === 'FAILED' || j.status === 'STOPPED' || j.status === 'TIMED_OUT') && (
+                              <button
+                                type="button"
+                                disabled={busy || Boolean(runningJob)}
+                                onClick={() => handleRerunJob(j)}
+                                className="rounded bg-sage-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-sage-800 disabled:opacity-50"
+                              >
+                                Rerun
+                              </button>
+                            )}
+                            <span className={`rounded px-2 py-0.5 font-medium ${badgeClass}`}>
+                              {j.status}
+                            </span>
+                          </div>
+                        </div>
+                        {j.status === 'RUNNING' && (
+                          <div className="rounded-md border border-amber-500/25 bg-slate-900/90 px-2.5 py-2 font-mono text-[11px] text-amber-200">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span>&gt; {j.current_stage || 'Running backend sync...'}</span>
+                              {elapsedLabel && <span className="text-slate-400">{elapsedLabel}</span>}
+                            </div>
+                            {j.last_item && (
+                              <div className="mt-0.5 truncate text-sage-400">item: {j.last_item}</div>
+                            )}
+                            {isStale && (
+                              <div className="mt-1 rounded bg-rose-500/20 px-2 py-1 text-rose-300">
+                                Stale / no progress for {elapsedLabel}. Use Stop &amp; Rerun above.
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {j.error_message && <div className="mt-0.5 text-rose-500">{j.error_message}</div>}
                       </div>
-                      <span
-                        className={`rounded px-2 py-0.5 font-medium ${
-                          j.status === 'COMPLETED'
-                            ? 'bg-emerald-500/15 text-emerald-500'
-                            : j.status === 'FAILED'
-                              ? 'bg-rose-500/15 text-rose-500'
-                              : 'bg-amber-500/15 text-amber-500'
-                        }`}
-                      >
-                        {j.status}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -665,10 +771,10 @@ export function SyncVaultModal({
 
         {tab === 'files' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 p-4 text-xs dark:bg-slate-800/60">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 p-4 text-xs dark:bg-obsidian-800/60">
               <div className="flex flex-wrap gap-4">
                 <span>Total Received: <strong>{docSummary?.totals.total ?? docs.length}</strong></span>
-                <span className="text-emerald-600 dark:text-emerald-400">
+                <span className="text-sage-700 dark:text-sage-400">
                   Unlocked / Parsed: <strong>{docSummary?.totals.parsed ?? 0}</strong>
                 </span>
                 <span className="text-amber-600 dark:text-amber-400">
@@ -681,7 +787,7 @@ export function SyncVaultModal({
                     onClose();
                     onStartAnalysis();
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sage-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-800"
                 >
                   <Play className="h-3.5 w-3.5" />
                   Start Analysis
@@ -692,13 +798,13 @@ export function SyncVaultModal({
             {docSummary && docSummary.breakdown.length > 0 && (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {docSummary.breakdown.map((b, idx) => (
-                  <div key={idx} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-slate-800">
+                  <div key={idx} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-obsidian-700">
                     <span>
                       <strong>{humanizeCode(b.bank_name)}</strong> · {humanizeCode(b.product_name)}
                     </span>
                     <span
                       className={`rounded px-2 py-0.5 font-medium ${
-                        b.status === 'PARSED' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500'
+                        b.status === 'PARSED' ? 'bg-sage-500/15 text-sage-500' : 'bg-amber-500/15 text-amber-500'
                       }`}
                     >
                       {b.count} · {b.status === 'PARSED' ? 'Unlocked' : 'Locked'}
@@ -713,7 +819,7 @@ export function SyncVaultModal({
                 const filePath = d.file_path_unlocked || d.file_path_locked || '';
                 const fileName = filePath.split(/[/\\]/).pop() || `#${d.id}`;
                 return (
-                  <div key={d.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60">
+                  <div key={d.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-obsidian-800/60">
                     <div className="min-w-0">
                       <div className="truncate font-medium">{fileName}</div>
                       <div className="text-[11px] text-slate-500">
@@ -722,7 +828,7 @@ export function SyncVaultModal({
                     </div>
                     <span
                       className={`shrink-0 rounded px-2 py-0.5 font-medium ${
-                        d.status === 'PARSED' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500'
+                        d.status === 'PARSED' ? 'bg-sage-500/15 text-sage-500' : 'bg-amber-500/15 text-amber-500'
                       }`}
                     >
                       {d.status === 'PARSED' ? 'Unlocked' : 'Locked'}
@@ -743,14 +849,14 @@ export function SyncVaultModal({
             ) : (
               <>
                 {/* 1. Personal Identity (One-time) */}
-                <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="rounded-xl border border-slate-200 p-4 dark:border-obsidian-700">
                   <div className="mb-3 flex items-center justify-between">
                     <div className="flex items-center gap-2 text-sm font-semibold">
-                      <UserCheck className="h-4 w-4 text-emerald-500" />
+                      <UserCheck className="h-4 w-4 text-sage-500" />
                       <span>1. Personal Identity (used across all PDFs)</span>
                     </div>
                     {personalSecret && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-500">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-sage-500/15 px-2.5 py-0.5 text-xs font-medium text-sage-500">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Saved ({personalSecret.summary?.fullName || 'Ready'})
                       </span>
@@ -762,31 +868,31 @@ export function SyncVaultModal({
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="Full Name (as on statements)"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <input
                       required
                       value={dob}
                       onChange={(e) => setDob(e.target.value)}
                       placeholder="DOB (DDMMYYYY)"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <input
                       value={pan}
                       onChange={(e) => setPan(e.target.value.toUpperCase())}
                       placeholder="PAN (optional, for CAS)"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <input
                       value={mobileNumber}
                       onChange={(e) => setMobileNumber(e.target.value)}
                       placeholder="Mobile Number (optional, for SBI/Experian)"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <button
                       type="submit"
                       disabled={busy}
-                      className="sm:col-span-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="sm:col-span-2 rounded-lg bg-sage-600 px-4 py-2 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                     >
                       {personalSecret ? 'Update Personal Identity' : 'Save Personal Identity'}
                     </button>
@@ -794,14 +900,14 @@ export function SyncVaultModal({
                 </div>
 
                 {/* 2. Credit Cards (Only Issuer + Card Number / Last 4 digits) */}
-                <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800 space-y-3">
+                <div className="rounded-xl border border-slate-200 p-4 dark:border-obsidian-700 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-sm font-semibold">
-                      <CreditCard className="h-4 w-4 text-emerald-500" />
+                      <CreditCard className="h-4 w-4 text-sage-500" />
                       <span>2. Credit Cards (Issuer + Card Number or Last 4 Digits)</span>
                     </div>
                     {cardSecrets.length > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-500">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-sage-500/15 px-2.5 py-0.5 text-xs font-medium text-sage-500">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {cardSecrets.length} Card{cardSecrets.length > 1 ? 's' : ''} Saved
                       </span>
@@ -849,7 +955,7 @@ export function SyncVaultModal({
                     <select
                       value={cardIssuer}
                       onChange={(e) => setCardIssuer(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     >
                       {CARD_ISSUERS.map((c) => (
                         <option key={c.id} value={c.id}>{c.label}</option>
@@ -860,12 +966,12 @@ export function SyncVaultModal({
                       value={cardNumberInput}
                       onChange={(e) => setCardNumberInput(e.target.value)}
                       placeholder="Last 4 digits (e.g. 4356) or full card no."
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <button
                       type="submit"
                       disabled={busy}
-                      className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="rounded-lg bg-sage-600 px-3 py-2 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                     >
                       Save Card
                     </button>
@@ -873,14 +979,14 @@ export function SyncVaultModal({
                 </div>
 
                 {/* 3. Bank / Broker Accounts (Stacked Bank Wallet + Edit) */}
-                <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800 space-y-3">
+                <div className="rounded-xl border border-slate-200 p-4 dark:border-obsidian-700 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-sm font-semibold">
-                      <Landmark className="h-4 w-4 text-emerald-500" />
+                      <Landmark className="h-4 w-4 text-sage-500" />
                       <span>3. Bank / Demat Accounts (Optional Customer ID / Password)</span>
                     </div>
                     {bankSecrets.length > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-500">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-sage-500/15 px-2.5 py-0.5 text-xs font-medium text-sage-500">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {bankSecrets.length} Saved
                       </span>
@@ -890,7 +996,7 @@ export function SyncVaultModal({
                     <select
                       value={accountBank}
                       onChange={(e) => setAccountBank(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     >
                       {BANK_BROKERS.map((b) => (
                         <option key={b.id} value={b.id}>{b.label}</option>
@@ -900,29 +1006,30 @@ export function SyncVaultModal({
                       value={customerId}
                       onChange={(e) => setCustomerId(e.target.value)}
                       placeholder="Customer ID (optional)"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <input
                       type="password"
                       value={customPassword}
                       onChange={(e) => setCustomPassword(e.target.value)}
                       placeholder="Custom PDF password"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <button
                       type="submit"
                       disabled={busy}
-                      className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="rounded-lg bg-sage-600 px-3 py-2 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                     >
                       Save Account
                     </button>
                   </form>
                   {bankSecrets.length > 0 && (
                     <BankStack
-                      banks={bankSecrets}
+                      banks={bankSecrets.map(secretToUnifiedBank)}
+                      vaultUnlocked={vaultUnlocked}
                       title="Saved Bank Stack"
                       onEditBank={(bank, revealed) => {
-                        setAccountBank(bank.bank_name || 'SBI');
+                        setAccountBank(bank.bankName || 'SBI');
                         setCustomerId(revealed?.customerId || '');
                         setCustomPassword(revealed?.customPassword || '');
                       }}
@@ -942,19 +1049,19 @@ export function SyncVaultModal({
                 value={bankName}
                 onChange={(e) => setBankName(e.target.value)}
                 placeholder="Bank Name"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
               />
               <input
                 value={productName}
                 onChange={(e) => setProductName(e.target.value)}
                 placeholder="Product (Credit_Card / CAS_Portfolio / Bank_Account)"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
               />
               <input
                 value={periodYm}
                 onChange={(e) => setPeriodYm(e.target.value)}
                 placeholder="YYYY_MM"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
               />
               <input
                 type="file"
@@ -966,7 +1073,7 @@ export function SyncVaultModal({
               <button
                 type="submit"
                 disabled={busy || !pdfFile}
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="rounded-lg bg-sage-600 px-4 py-2 text-sm font-medium text-white hover:bg-sage-700 disabled:opacity-50"
               >
                 {busy ? 'Extracting...' : 'Unlock & Extract PDF'}
               </button>
@@ -994,8 +1101,8 @@ function TabBtn({
       onClick={onClick}
       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
         active
-          ? 'bg-slate-900 text-white dark:bg-emerald-600'
-          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+          ? 'bg-slate-900 text-white dark:bg-sage-600'
+          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-obsidian-800 dark:text-slate-300'
       }`}
     >
       {icon}

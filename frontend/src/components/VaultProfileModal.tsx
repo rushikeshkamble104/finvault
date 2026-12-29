@@ -27,7 +27,7 @@ import {
   VaultReadiness,
   VaultSecretLabel,
 } from '../types/finance';
-import { BankStack } from './BankStack';
+import { BankStack, secretToUnifiedBank } from './BankStack';
 import { CardStack } from './CardStack';
 
 interface VaultProfileModalProps {
@@ -531,8 +531,8 @@ export function VaultProfileModal({
       aria-modal="true"
       aria-labelledby="vault-profile-title"
     >
-      <div className="animate-modal-pop max-h-[88vh] min-h-[440px] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:p-7">
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+      <div className="animate-modal-pop max-h-[88vh] min-h-[440px] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-obsidian-700 dark:bg-obsidian-850 sm:p-7">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-obsidian-700">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500">
               <ShieldCheck className="h-5 w-5" />
@@ -557,7 +557,7 @@ export function VaultProfileModal({
               <button
                 type="button"
                 onClick={onSkipForNow}
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-500 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-500 transition-colors hover:bg-slate-100 dark:border-obsidian-600 dark:hover:bg-slate-800"
               >
                 Skip for now
               </button>
@@ -566,7 +566,7 @@ export function VaultProfileModal({
               <button
                 type="button"
                 onClick={handleLockVault}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:border-obsidian-600 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <Lock className="h-3.5 w-3.5 text-amber-500" />
                 Lock Vault
@@ -592,7 +592,7 @@ export function VaultProfileModal({
                   onClose();
                   onProceedAnalysis();
                 }}
-                className="rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-700"
+                className="rounded-lg bg-sage-700 px-3 py-1 font-semibold text-white hover:bg-sage-800"
               >
                 Unlock &amp; Parse Now
               </button>
@@ -629,7 +629,7 @@ export function VaultProfileModal({
                   value={passphrase}
                   onChange={(e) => setPassphrase(e.target.value)}
                   placeholder="Enter master passphrase..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
                 />
                 <button
                   type="button"
@@ -642,7 +642,7 @@ export function VaultProfileModal({
               <button
                 type="submit"
                 disabled={busy}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-sage-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sage-700 disabled:opacity-50"
               >
                 <Unlock className="h-4 w-4" />
                 {vaultInitialized ? 'Unlock Vault' : 'Initialize & Unlock Vault'}
@@ -675,11 +675,11 @@ export function VaultProfileModal({
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               placeholder="e.g. Rushikesh Shravan Kamble"
-              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm dark:border-slate-700 dark:bg-slate-800"
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
             />
             <button
               type="submit"
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-sage-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sage-700"
             >
               Continue
               <ArrowRight className="h-4 w-4" />
@@ -725,7 +725,7 @@ export function VaultProfileModal({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Full Name as on statements"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
                 />
               </div>
               <div>
@@ -737,7 +737,7 @@ export function VaultProfileModal({
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
                   placeholder="e.g. 15081996"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
                 />
                 <span className="mt-1 block text-[11px] text-slate-500">Used by HSBC, IDFC, SBM &amp; SBI</span>
               </div>
@@ -750,7 +750,7 @@ export function VaultProfileModal({
                   value={mobileNumber}
                   onChange={(e) => setMobileNumber(e.target.value)}
                   placeholder="10-digit mobile number"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-obsidian-600 dark:bg-obsidian-800"
                 />
                 <span className="mt-1 block text-[11px] text-slate-500">Required for SBI &amp; Experian PDFs</span>
               </div>
@@ -762,7 +762,7 @@ export function VaultProfileModal({
                   value={pan}
                   onChange={(e) => setPan(e.target.value.toUpperCase())}
                   placeholder="e.g. ABCDE1234F"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm uppercase dark:border-slate-700 dark:bg-slate-800"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm uppercase dark:border-obsidian-600 dark:bg-obsidian-800"
                 />
               </div>
             </div>
@@ -770,7 +770,7 @@ export function VaultProfileModal({
             <button
               type="submit"
               disabled={busy}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-sage-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sage-700 disabled:opacity-50"
             >
               <CheckCircle2 className="h-4 w-4" />
               {autoRunAnalysisAfterSave ? 'Save Identity & Start Analysis' : 'Save Encrypted Identity'}
@@ -780,7 +780,7 @@ export function VaultProfileModal({
           /* Profile Overview + Interactive Credit Card Stack + Bank Stack */
           <div className="space-y-6">
             {/* Personal Identity Card */}
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5 dark:border-obsidian-700 dark:bg-obsidian-800/40">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <UserCheck className="h-5 w-5 text-emerald-500" />
@@ -795,7 +795,7 @@ export function VaultProfileModal({
                   <button
                     type="button"
                     onClick={() => setRevealIdentity((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-white dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-white dark:border-obsidian-600 dark:hover:bg-slate-800"
                   >
                     {revealIdentity ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     {revealIdentity ? 'Hide' : 'Show'}
@@ -803,7 +803,7 @@ export function VaultProfileModal({
                   <button
                     type="button"
                     onClick={() => setEditingIdentity(true)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+                    className="inline-flex items-center gap-1 rounded-lg bg-sage-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-800"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     Edit Profile
@@ -850,7 +850,7 @@ export function VaultProfileModal({
                           onClose();
                           onProceedAnalysis();
                         }}
-                        className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                        className="rounded-lg bg-sage-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sage-800"
                       >
                         Unlock &amp; Parse All
                       </button>
@@ -862,13 +862,13 @@ export function VaultProfileModal({
                   {pendingUnlocks.map((grp) => (
                     <div
                       key={`${grp.bank_name}_${grp.targetSection}_${grp.last4 || ''}`}
-                      className="rounded-xl border border-amber-500/30 bg-white/80 p-3.5 text-xs dark:bg-slate-900/85"
+                      className="rounded-xl border border-amber-500/30 bg-white/80 p-3.5 text-xs dark:bg-obsidian-850/85"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <div className="flex flex-wrap items-center gap-2 font-semibold">
                             <span>{grp.issuerName}</span>
-                            <span className="rounded bg-slate-200 px-2 py-0.5 text-[11px] dark:bg-slate-800">
+                            <span className="rounded bg-slate-200 px-2 py-0.5 text-[11px] dark:bg-obsidian-800">
                               {grp.cardOrAccountName}
                             </span>
                             {grp.last4 && (
@@ -934,7 +934,7 @@ export function VaultProfileModal({
               className={`space-y-4 rounded-2xl border p-5 transition-all ${
                 showCardForm && activePendingNote
                   ? 'border-amber-500/60 ring-2 ring-amber-500/30'
-                  : 'border-slate-200 dark:border-slate-800'
+                  : 'border-slate-200 dark:border-obsidian-700'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -945,14 +945,14 @@ export function VaultProfileModal({
                 <button
                   type="button"
                   onClick={() => setShowCardForm((v) => !v)}
-                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+                  className="rounded-lg bg-sage-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-700"
                 >
                   {showCardForm ? 'Close Form' : '+ Add / Update Card'}
                 </button>
               </div>
 
               {showCardForm && (
-                <form onSubmit={handleSaveCard} className="space-y-3 rounded-xl bg-slate-50 p-3.5 dark:bg-slate-800/60">
+                <form onSubmit={handleSaveCard} className="space-y-3 rounded-xl bg-slate-50 p-3.5 dark:bg-obsidian-800/60">
                   {activePendingNote && activeAskedFields.some((f) => f.suggestedTarget === 'CARD') && (
                     <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
                       <span className="font-semibold">Locked PDF asks for: </span>
@@ -963,7 +963,7 @@ export function VaultProfileModal({
                     <select
                       value={cardIssuer}
                       onChange={(e) => setCardIssuer(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     >
                       {CARD_ISSUERS.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -977,20 +977,20 @@ export function VaultProfileModal({
                       value={cardNumberInput}
                       onChange={(e) => setCardNumberInput(e.target.value)}
                       placeholder="Full card no. (for HSBC last 6) or last 4"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                     <input
                       value={cardNameInput}
                       onChange={(e) => setCardNameInput(e.target.value)}
                       placeholder="Card nickname (e.g. HSBC Platinum)"
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                     />
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="submit"
                       disabled={busy}
-                      className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="rounded-lg bg-sage-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                     >
                       {onProceedAnalysis && pendingUnlocks.length > 0 ? 'Save & Parse Locked PDFs' : 'Save Card'}
                     </button>
@@ -999,7 +999,7 @@ export function VaultProfileModal({
                         type="button"
                         disabled={busy}
                         onClick={() => saveCardSecret(false)}
-                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-obsidian-600 dark:bg-obsidian-800 dark:text-slate-200 dark:hover:bg-slate-700"
                       >
                         Save Only
                       </button>
@@ -1035,7 +1035,7 @@ export function VaultProfileModal({
               className={`space-y-4 rounded-2xl border p-5 transition-all ${
                 showBankForm && activePendingNote
                   ? 'border-amber-500/60 ring-2 ring-amber-500/30'
-                  : 'border-slate-200 dark:border-slate-800'
+                  : 'border-slate-200 dark:border-obsidian-700'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1046,14 +1046,14 @@ export function VaultProfileModal({
                 <button
                   type="button"
                   onClick={() => setShowBankForm((v) => !v)}
-                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+                  className="rounded-lg bg-sage-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-700"
                 >
                   {showBankForm ? 'Close Form' : '+ Add / Update Bank'}
                 </button>
               </div>
 
               {showBankForm && (
-                <form onSubmit={handleSaveBank} className="space-y-3 rounded-xl bg-slate-50 p-3.5 dark:bg-slate-800/60">
+                <form onSubmit={handleSaveBank} className="space-y-3 rounded-xl bg-slate-50 p-3.5 dark:bg-obsidian-800/60">
                   {effectiveBankPendingNote && effectiveBankAskedFields.length > 0 && (
                     <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
                       <span className="font-semibold">Locked PDF asks for: </span>
@@ -1074,7 +1074,7 @@ export function VaultProfileModal({
                           setActiveAskedFields([]);
                           setActivePendingNote(null);
                         }}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                       >
                         {BANK_BROKERS.map((b) => (
                           <option key={b.id} value={b.id}>
@@ -1106,10 +1106,10 @@ export function VaultProfileModal({
                             ? 'Enter earlier / alternate mobile registered then (last 5 or 10 digits)'
                             : 'Registered mobile (optional)'
                         }
-                        className={`w-full rounded-lg border bg-white px-3 py-2 text-xs dark:bg-slate-800 ${
+                        className={`w-full rounded-lg border bg-white px-3 py-2 text-xs dark:bg-obsidian-800 ${
                           isMobileRequired
                             ? 'border-amber-500 ring-1 ring-amber-500/40'
-                            : 'border-slate-300 dark:border-slate-700'
+                            : 'border-slate-300 dark:border-obsidian-600'
                         }`}
                       />
                     </div>
@@ -1127,10 +1127,10 @@ export function VaultProfileModal({
                         value={accountNumberInput}
                         onChange={(e) => setAccountNumberInput(e.target.value)}
                         placeholder={isAccountRequired ? 'Required: Bank Account Number *' : 'Account number (optional — not asked by PDF)'}
-                        className={`w-full rounded-lg border bg-white px-3 py-2 text-xs dark:bg-slate-800 ${
+                        className={`w-full rounded-lg border bg-white px-3 py-2 text-xs dark:bg-obsidian-800 ${
                           isAccountRequired
                             ? 'border-amber-500 ring-1 ring-amber-500/40'
-                            : 'border-slate-300 dark:border-slate-700'
+                            : 'border-slate-300 dark:border-obsidian-600'
                         }`}
                       />
                     </div>
@@ -1148,10 +1148,10 @@ export function VaultProfileModal({
                         value={customerId}
                         onChange={(e) => setCustomerId(e.target.value)}
                         placeholder={isCustomerIdRequired ? 'Required: Customer ID / CIF *' : 'Customer ID / CIF (optional — not asked by PDF)'}
-                        className={`w-full rounded-lg border bg-white px-3 py-2 text-xs dark:bg-slate-800 ${
+                        className={`w-full rounded-lg border bg-white px-3 py-2 text-xs dark:bg-obsidian-800 ${
                           isCustomerIdRequired
                             ? 'border-amber-500 ring-1 ring-amber-500/40'
-                            : 'border-slate-300 dark:border-slate-700'
+                            : 'border-slate-300 dark:border-obsidian-600'
                         }`}
                       />
                     </div>
@@ -1166,7 +1166,7 @@ export function VaultProfileModal({
                         value={customPassword}
                         onChange={(e) => setCustomPassword(e.target.value)}
                         placeholder="Direct PDF password override if you know the exact statement password"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-obsidian-600 dark:bg-obsidian-800"
                       />
                     </div>
                   </div>
@@ -1179,7 +1179,7 @@ export function VaultProfileModal({
                     <button
                       type="submit"
                       disabled={busy}
-                      className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="rounded-lg bg-sage-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sage-700 disabled:opacity-50"
                     >
                       {onProceedAnalysis && pendingUnlocks.length > 0 ? 'Save & Parse Locked PDFs' : 'Save Bank Account'}
                     </button>
@@ -1188,7 +1188,7 @@ export function VaultProfileModal({
                         type="button"
                         disabled={busy}
                         onClick={() => saveBankSecret(false)}
-                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-obsidian-600 dark:bg-obsidian-800 dark:text-slate-200 dark:hover:bg-slate-700"
                       >
                         Save Only
                       </button>
@@ -1199,10 +1199,11 @@ export function VaultProfileModal({
 
               {bankSecrets.length > 0 ? (
                 <BankStack
-                  banks={bankSecrets}
+                  banks={bankSecrets.map(secretToUnifiedBank)}
+                  vaultUnlocked={vaultUnlocked}
                   title="Your Bank & Demat Stack"
                   onEditBank={(bank, revealed) => {
-                    setAccountBank(bank.bank_name || 'SBI');
+                    setAccountBank(bank.bankName || 'SBI');
                     setBankMobileInput(revealed?.mobileNumber || '');
                     setAccountNumberInput(revealed?.accountNumber || '');
                     setCustomerId(revealed?.customerId || '');
@@ -1230,7 +1231,7 @@ function IdentityPill({ label, value, warn = false }: { label: string; value: st
       className={`rounded-xl border px-3 py-2.5 text-xs ${
         warn
           ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300'
-          : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900'
+          : 'border-slate-200 bg-white dark:border-obsidian-600 dark:bg-obsidian-850'
       }`}
     >
       <div className="text-[11px] text-slate-500">{label}</div>

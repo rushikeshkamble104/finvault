@@ -2,6 +2,7 @@ package com.finvault.parser;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.finvault.security.AuthService;
 import com.finvault.storage.VaultStorageService;
 import com.finvault.transactions.TransactionIngestionService;
 import com.finvault.vault.PdfPasswordCandidateService;
@@ -13,7 +14,9 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -42,8 +45,10 @@ public class StatementIngestionService {
     private final TransactionIngestionService txnIngestion;
     private final EmailAlertParserService emailAlertParser;
     private final VaultController vaultController;
+    private final AuthService authService;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate transactionTemplate;
     private final ExecutorService analysisExecutor = Executors.newSingleThreadExecutor();
 
     public StatementIngestionService(
@@ -54,8 +59,10 @@ public class StatementIngestionService {
             TransactionIngestionService txnIngestion,
             EmailAlertParserService emailAlertParser,
             VaultController vaultController,
+            AuthService authService,
             JdbcTemplate jdbc,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            PlatformTransactionManager transactionManager
     ) {
         this.storageService = storageService;
         this.passwordCandidates = passwordCandidates;
@@ -64,8 +71,10 @@ public class StatementIngestionService {
         this.txnIngestion = txnIngestion;
         this.emailAlertParser = emailAlertParser;
         this.vaultController = vaultController;
+        this.authService = authService;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -91,7 +100,6 @@ public class StatementIngestionService {
         return ingestPdfBytes(accountId, gmailMessageId, bankName, productName, periodYm, fileName, pdfBytes, null, null);
     }
 
-    @SuppressWarnings("unchecked")
     public IngestionResult ingestPdfBytes(
             Long accountId,
             String gmailMessageId,
@@ -103,11 +111,35 @@ public class StatementIngestionService {
             String sourceSubject,
             String passwordHint
     ) throws IOException {
+        return ingestPdfBytes(null, accountId, gmailMessageId, bankName, productName, periodYm, fileName, pdfBytes, sourceSubject, passwordHint, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public IngestionResult ingestPdfBytes(
+            Long userId,
+            Long accountId,
+            String gmailMessageId,
+            String bankName,
+            String productName,
+            String periodYm,
+            String fileName,
+            byte[] pdfBytes,
+            String sourceSubject,
+            String passwordHint,
+            String retentionModeOverride
+    ) throws IOException {
+        if (pdfBytes == null || pdfBytes.length < 5 || pdfBytes.length > 50 * 1024 * 1024) {
+            throw new IllegalArgumentException("PDF file must be between 5 bytes and 50 MB");
+        }
+        String retentionMode = (retentionModeOverride == null || retentionModeOverride.isBlank())
+                ? authService.getRetentionMode(userId)
+                : AuthService.normalizeRetention(retentionModeOverride);
+
         String sha256 = sha256Hex(pdfBytes);
         Integer existing = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM documents WHERE sha256_hash = ?",
+                "SELECT COUNT(*) FROM documents WHERE COALESCE(user_id, 0) = COALESCE(?, 0) AND sha256_hash = ?",
                 Integer.class,
-                sha256
+                userId, sha256
         );
         if (existing != null && existing > 0) {
             return new IngestionResult(null, sha256, "DUPLICATE_SKIPPED", 0, 0);
@@ -132,63 +164,103 @@ public class StatementIngestionService {
             Long lockedDocId = jdbc.queryForObject(
                     """
                     INSERT INTO documents (
-                        account_id, gmail_message_id, bank_name, product_name, period_ym,
-                        file_path_locked, file_path_unlocked, sha256_hash, status, source_subject, password_hint
-                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'NEEDS_PASSWORD', ?, ?)
+                        user_id, account_id, gmail_message_id, bank_name, product_name, period_ym,
+                        file_path_locked, file_path_unlocked, sha256_hash, status, source_subject, password_hint, retention_state
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'NEEDS_PASSWORD', ?, ?, 'PENDING_UNLOCK')
                     RETURNING id
                     """,
                     Long.class,
-                    accountId, gmailMessageId, bankName, productName, periodYm,
+                    userId, accountId, gmailMessageId, bankName, productName, periodYm,
                     lockedPath.toString(), sha256, sourceSubject, resolvedHint
             );
             return new IngestionResult(lockedDocId, sha256, "NEEDS_PASSWORD", 0, 0);
         }
         Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
-        String rawJson = objectMapper.writeValueAsString(extracted);
+        String rawJson = objectMapper.writeValueAsString(extracted).replace("\\u0000", "").replace("\u0000", "");
 
         Long docId = jdbc.queryForObject(
                 """
                 INSERT INTO documents (
-                    account_id, gmail_message_id, bank_name, product_name, period_ym,
+                    user_id, account_id, gmail_message_id, bank_name, product_name, period_ym,
                     file_path_locked, file_path_unlocked, sha256_hash, raw_extracted_json, status,
-                    source_subject, password_hint
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), 'EXTRACTED', ?, ?)
+                    source_subject, password_hint, retention_state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), 'EXTRACTED', ?, ?, 'ARCHIVED')
                 RETURNING id
                 """,
                 Long.class,
-                accountId, gmailMessageId, bankName, productName, periodYm,
+                userId, accountId, gmailMessageId, bankName, productName, periodYm,
                 lockedPath.toString(), unlockedPath.toString(), sha256, rawJson,
                 sourceSubject, resolvedHint
         );
 
-        int[] counts = applyParsedStatement(docId, accountId, gmailMessageId, bankName, productName, periodYm, extracted);
+        int[] counts = applyParsedStatement(userId, docId, accountId, gmailMessageId, bankName, productName, periodYm, extracted);
 
         if (docId != null) {
             jdbc.update("UPDATE documents SET status = 'PARSED' WHERE id = ?", docId);
+            applyPostParseRetention(docId, lockedPath, unlockedPath, retentionMode);
         }
         return new IngestionResult(docId, sha256, "PARSED", counts[0], counts[1]);
     }
 
+    private void applyPostParseRetention(Long docId, Path lockedPath, Path unlockedPath, String retentionMode) {
+        if ("FULL_ARCHIVE".equals(retentionMode)) {
+            jdbc.update("UPDATE documents SET retention_state = 'ARCHIVED' WHERE id = ?", docId);
+            return;
+        }
+        // BALANCED & MINIMAL always remove the duplicate _locked copy once unlocked
+        safeDeleteFile(lockedPath);
+        if ("MINIMAL".equals(retentionMode)) {
+            safeDeleteFile(unlockedPath);
+            jdbc.update(
+                    "UPDATE documents SET file_path_locked = NULL, file_path_unlocked = NULL, raw_extracted_json = NULL, retention_state = 'DB_ONLY' WHERE id = ?",
+                    docId
+            );
+        } else {
+            jdbc.update(
+                    "UPDATE documents SET file_path_locked = NULL, retention_state = 'UNLOCKED_ONLY' WHERE id = ?",
+                    docId
+            );
+        }
+    }
+
+    private void safeDeleteFile(Path path) {
+        if (path == null) return;
+        try {
+            Path safe = storageService.assertInsideRoot(path);
+            Files.deleteIfExists(safe);
+        } catch (Exception ignored) {
+        }
+    }
+
     public Map<String, Object> startAnalysisAsync() {
-        Integer lockedCount = jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD'", Integer.class);
-        Integer parsedCount = jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE raw_extracted_json IS NOT NULL", Integer.class);
+        return startAnalysisAsync(null);
+    }
+
+    public Map<String, Object> startAnalysisAsync(Long userId) {
+        Integer lockedCount = userId != null
+                ? jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD' AND user_id = ?", Integer.class, userId)
+                : jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD'", Integer.class);
+        Integer parsedCount = userId != null
+                ? jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE raw_extracted_json IS NOT NULL AND user_id = ?", Integer.class, userId)
+                : jdbc.queryForObject("SELECT COUNT(*) FROM documents WHERE raw_extracted_json IS NOT NULL", Integer.class);
         int totalFiles = (lockedCount != null ? lockedCount : 0) + (parsedCount != null ? parsedCount : 0);
 
         Long jobId = jdbc.queryForObject(
                 """
-                INSERT INTO analysis_jobs (status, current_step, total_files, logs_text)
-                VALUES ('RUNNING', 'Initializing statement analysis...', ?, '')
+                INSERT INTO analysis_jobs (user_id, status, current_step, total_files, logs_text)
+                VALUES (?, 'RUNNING', 'Initializing statement analysis...', ?, '')
                 RETURNING id
                 """,
                 Long.class,
+                userId,
                 totalFiles
         );
 
-        CompletableFuture.runAsync(() -> runAnalysisJob(jobId), analysisExecutor);
+        CompletableFuture.runAsync(() -> runAnalysisJob(jobId, userId), analysisExecutor);
         return Map.of("jobId", jobId, "status", "RUNNING", "totalFiles", totalFiles);
     }
 
-    private void runAnalysisJob(Long jobId) {
+    private void runAnalysisJob(Long jobId, Long userId) {
         StringBuilder logs = new StringBuilder();
         int processed = 0;
         int newlyUnlocked = 0;
@@ -198,33 +270,54 @@ public class StatementIngestionService {
         try {
             appendLog(jobId, logs, "Starting analysis over received PDFs...", "Checking locked PDFs against Vault PII", processed, newlyUnlocked, stillLocked, txnsAdded);
 
-            List<Map<String, Object>> lockedDocs = jdbc.queryForList(
-                    """
-                    SELECT id, bank_name, product_name, period_ym, file_path_locked
-                    FROM documents
-                    WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL
-                    ORDER BY id ASC
-                    """
-            );
+            List<Map<String, Object>> lockedDocs = userId != null
+                    ? jdbc.queryForList(
+                            """
+                            SELECT id, bank_name, product_name, period_ym, file_path_locked
+                            FROM documents
+                            WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL AND user_id = ?
+                            ORDER BY id ASC
+                            """,
+                            userId
+                    )
+                    : jdbc.queryForList(
+                            """
+                            SELECT id, bank_name, product_name, period_ym, file_path_locked
+                            FROM documents
+                            WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL
+                            ORDER BY id ASC
+                            """
+                    );
 
-            for (Map<String, Object> row : lockedDocs) {
-                processed++;
+            int lockedTotal = lockedDocs.size();
+            for (int lockIdx = 0; lockIdx < lockedTotal; lockIdx++) {
+                Map<String, Object> row = lockedDocs.get(lockIdx);
+                processed = lockIdx + 1;
+                int unlockPct = lockedTotal > 0 ? Math.min(100, (int) Math.floor((processed * 100.0) / lockedTotal)) : 100;
+                String unlockStep = "Unlocking PDF " + processed + "/" + lockedTotal + " (" + unlockPct + "%)";
                 Long docId = ((Number) row.get("id")).longValue();
                 String bankName = (String) row.get("bank_name");
                 String productName = (String) row.get("product_name");
                 String periodYm = (String) row.get("period_ym");
-                Path lockedPath = Path.of((String) row.get("file_path_locked"));
+                Path lockedPath;
+                try {
+                    lockedPath = storageService.assertInsideRoot(Path.of((String) row.get("file_path_locked")));
+                } catch (Exception pathEx) {
+                    stillLocked++;
+                    appendLog(jobId, logs, "Skipped unsafe locked path for doc #" + docId, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
+                    continue;
+                }
                 String fileLabel = lockedPath.getFileName().toString();
 
                 if (!Files.exists(lockedPath)) {
                     stillLocked++;
-                    appendLog(jobId, logs, "Missing locked file on disk: " + fileLabel, "Checking locked files", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "Missing locked file on disk: " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                     continue;
                 }
                 List<String> candidates = passwordCandidates.buildCandidates(bankName, productName);
                 if (candidates.isEmpty()) {
                     stillLocked++;
-                    appendLog(jobId, logs, "Needs password (Vault locked or empty): " + fileLabel, "Checking locked files", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "Needs password (Vault locked or empty): " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                     continue;
                 }
                 try {
@@ -233,7 +326,7 @@ public class StatementIngestionService {
                     Map<String, Object> workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, candidates);
                     @SuppressWarnings("unchecked")
                     Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
-                    String rawJson = objectMapper.writeValueAsString(extracted);
+                    String rawJson = objectMapper.writeValueAsString(extracted).replace("\\u0000", "").replace("\u0000", "");
                     jdbc.update(
                             """
                             UPDATE documents
@@ -243,114 +336,186 @@ public class StatementIngestionService {
                             unlockedPath.toString(), rawJson, docId
                     );
                     newlyUnlocked++;
-                    appendLog(jobId, logs, "UNLOCKED: " + bankName + " · " + fileLabel, "Unlocking locked PDFs", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "UNLOCKED: " + bankName + " · " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                 } catch (Exception ex) {
                     stillLocked++;
-                    appendLog(jobId, logs, "LOCKED (hint needed): " + bankName + " · " + fileLabel, "Unlocking locked PDFs", processed, newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "LOCKED (hint needed): " + bankName + " · " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                 }
             }
 
-            appendLog(jobId, logs, "Re-parsing extracted statements & updating Portfolio/Trends...", "Parsing statements", processed, newlyUnlocked, stillLocked, txnsAdded);
-            jdbc.update("DELETE FROM transactions WHERE source IN ('PDF', 'EMAIL_BODY')");
-            jdbc.update("DELETE FROM credit_card_cycles");
-            jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
-
-            List<Map<String, Object>> docs = jdbc.queryForList(
-                    """
-                    SELECT id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_unlocked, raw_extracted_json::text AS raw_json
-                    FROM documents
-                    WHERE raw_extracted_json IS NOT NULL
-                    ORDER BY period_ym ASC, id ASC
-                    """
-            );
-
-            for (int i = 0; i < docs.size(); i++) {
-                processed = Math.min(Math.max(processed, i + 1), lockedDocs.size() + docs.size());
-                Map<String, Object> doc = docs.get(i);
-                Long docId = ((Number) doc.get("id")).longValue();
-                Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
-                String gmailMsgId = (String) doc.get("gmail_message_id");
-                String bankName = (String) doc.get("bank_name");
-                String productName = (String) doc.get("product_name");
-                String periodYm = (String) doc.get("period_ym");
-                String rawJson = (String) doc.get("raw_json");
-                Map<String, Object> extracted = objectMapper.readValue(rawJson, new TypeReference<>() {});
-
-                int[] counts = applyParsedStatement(docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
-                txnsAdded += counts[0];
-                if (counts[0] > 0 || counts[1] > 0 || (i + 1) % 25 == 0 || i + 1 == docs.size()) {
-                    appendLog(
-                            jobId,
-                            logs,
-                            "Parsed " + bankName + "/" + productName + " (" + periodYm + "): +" + counts[0] + " txns, +" + counts[1] + " holdings",
-                            "Parsing statements (" + (i + 1) + "/" + docs.size() + ")",
-                            processed, newlyUnlocked, stillLocked, txnsAdded
+            appendLog(jobId, logs, "Re-parsing extracted statements & updating Portfolio/Trends (atomic transaction)...", "Parsing statements", processed, newlyUnlocked, stillLocked, txnsAdded);
+            int[] atomicResult = transactionTemplate.execute(status -> {
+                int localTxns = 0;
+                // Preserve rows belonging to DB_ONLY documents whose raw_extracted_json was intentionally pruned
+                if (userId != null) {
+                    jdbc.update(
+                            """
+                            DELETE FROM transactions
+                            WHERE user_id = ?
+                              AND ((source = 'PDF' AND document_id IN (SELECT id FROM documents WHERE user_id = ? AND raw_extracted_json IS NOT NULL))
+                                OR (source = 'EMAIL_BODY' AND gmail_msg_id IN (SELECT gmail_message_id FROM finance_emails WHERE user_id = ? AND category = 'TXN_ALERT')))
+                            """,
+                            userId, userId, userId
                     );
+                    jdbc.update(
+                            "DELETE FROM credit_card_cycles WHERE user_id = ? AND document_id IN (SELECT id FROM documents WHERE user_id = ? AND raw_extracted_json IS NOT NULL)",
+                            userId, userId
+                    );
+                    Integer dbOnlyDocs = jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM documents WHERE user_id = ? AND status = 'PARSED' AND raw_extracted_json IS NULL",
+                            Integer.class,
+                            userId
+                    );
+                    if (dbOnlyDocs == null || dbOnlyDocs == 0) {
+                        jdbc.update("DELETE FROM holdings WHERE user_id = ? AND source IN ('CAS_PDF', 'BANK_PDF')", userId);
+                    }
+                } else {
+                    jdbc.update(
+                            """
+                            DELETE FROM transactions
+                            WHERE (source = 'PDF' AND document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL))
+                               OR (source = 'EMAIL_BODY' AND gmail_msg_id IN (SELECT gmail_message_id FROM finance_emails WHERE category = 'TXN_ALERT'))
+                            """
+                    );
+                    jdbc.update(
+                            "DELETE FROM credit_card_cycles WHERE document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL)"
+                    );
+                    Integer dbOnlyDocs = jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM documents WHERE status = 'PARSED' AND raw_extracted_json IS NULL",
+                            Integer.class
+                    );
+                    if (dbOnlyDocs == null || dbOnlyDocs == 0) {
+                        jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
+                    }
                 }
-            }
 
-            // Also re-run deterministic alert parser on archived TXN_ALERT emails,
-            // skipping HSBC alerts whose date is already covered by parsed HSBC PDF statements.
-            java.time.LocalDate hsbcCoveredUntil = jdbc.queryForObject(
-                    """
-                    SELECT MAX(
-                        make_date(
-                            SUBSTRING(period_ym, 1, 4)::INT,
-                            SUBSTRING(period_ym, 6, 2)::INT,
-                            23
+                List<Map<String, Object>> docs = userId != null
+                        ? jdbc.queryForList(
+                                """
+                                SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_unlocked, raw_extracted_json::text AS raw_json
+                                FROM documents
+                                WHERE user_id = ? AND raw_extracted_json IS NOT NULL
+                                ORDER BY period_ym ASC, id ASC
+                                """,
+                                userId
                         )
-                    )
-                    FROM documents
-                    WHERE bank_name = 'HSBC' AND product_name = 'Credit_Card'
-                      AND status = 'PARSED' AND raw_extracted_json::text LIKE '%HSBC PLATINUM%'
-                    """,
-                    java.time.LocalDate.class
-            );
+                        : jdbc.queryForList(
+                                """
+                                SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_unlocked, raw_extracted_json::text AS raw_json
+                                FROM documents
+                                WHERE raw_extracted_json IS NOT NULL
+                                ORDER BY period_ym ASC, id ASC
+                                """
+                        );
 
-            List<Map<String, Object>> alerts = jdbc.queryForList(
-                    """
-                    SELECT account_id, gmail_message_id, bank_name, subject, body_text, received_at
-                    FROM finance_emails
-                    WHERE category = 'TXN_ALERT'
-                    ORDER BY received_at DESC NULLS LAST
-                    """
-            );
-            int alertTxns = 0;
-            for (Map<String, Object> a : alerts) {
-                Long acctId = a.get("account_id") != null ? ((Number) a.get("account_id")).longValue() : null;
-                String msgId = (String) a.get("gmail_message_id");
-                String bank = (String) a.get("bank_name");
-                String subject = (String) a.get("subject");
-                String body = (String) a.get("body_text");
-                java.sql.Timestamp ts = (java.sql.Timestamp) a.get("received_at");
-                java.time.LocalDate emailDate = ts != null ? ts.toInstant().atZone(java.time.ZoneOffset.UTC).toLocalDate() : java.time.LocalDate.now();
-                if ("HSBC".equalsIgnoreCase(bank) && hsbcCoveredUntil != null && !emailDate.isAfter(hsbcCoveredUntil)) {
-                    continue;
+                int docsTotal = docs.size();
+                for (int i = 0; i < docsTotal; i++) {
+                    Map<String, Object> doc = docs.get(i);
+                    int done = i + 1;
+                    int docPct = docsTotal > 0 ? Math.min(100, (int) Math.floor((done * 100.0) / docsTotal)) : 100;
+                    jdbc.update(
+                            "UPDATE analysis_jobs SET current_step = ?, processed_files = ?, total_files = ?, progress_pct = ? WHERE id = ?",
+                            "Parsing statement " + done + "/" + docsTotal + " (" + docPct + "%)",
+                            done, docsTotal, docPct, jobId
+                    );
+                    Long docId = ((Number) doc.get("id")).longValue();
+                    Long docUserId = doc.get("user_id") != null ? ((Number) doc.get("user_id")).longValue() : null;
+                    Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
+                    String gmailMsgId = (String) doc.get("gmail_message_id");
+                    String bankName = (String) doc.get("bank_name");
+                    String productName = (String) doc.get("product_name");
+                    String periodYm = (String) doc.get("period_ym");
+                    String rawJson = (String) doc.get("raw_json");
+                    Map<String, Object> extracted;
+                    try {
+                        extracted = objectMapper.readValue(rawJson, new TypeReference<>() {});
+                    } catch (Exception jsonEx) {
+                        log.warn("Skipping unreadable extracted JSON for doc #{}", docId);
+                        continue;
+                    }
+
+                    int[] counts = applyParsedStatement(docUserId, docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+                    localTxns += counts[0];
                 }
-                if (emailAlertParser.ingestAlertEmail(acctId, msgId, subject, body, emailDate)) {
-                    alertTxns++;
+
+                // Also re-run deterministic alert parser on archived TXN_ALERT emails,
+                // skipping HSBC alerts whose date is already covered by parsed HSBC PDF statements.
+                java.time.LocalDate hsbcCoveredUntil = jdbc.queryForObject(
+                        """
+                        SELECT MAX(
+                            make_date(
+                                SUBSTRING(period_ym, 1, 4)::INT,
+                                SUBSTRING(period_ym, 6, 2)::INT,
+                                23
+                            )
+                        )
+                        FROM documents
+                        WHERE bank_name = 'HSBC' AND product_name = 'Credit_Card'
+                          AND status = 'PARSED' AND raw_extracted_json::text LIKE '%HSBC PLATINUM%'
+                        """,
+                        java.time.LocalDate.class
+                );
+
+                List<Map<String, Object>> alerts = jdbc.queryForList(
+                        """
+                        SELECT user_id, account_id, gmail_message_id, bank_name, subject, body_text, received_at
+                        FROM finance_emails
+                        WHERE category = 'TXN_ALERT'
+                        ORDER BY received_at DESC NULLS LAST
+                        """
+                );
+                int alertTxns = 0;
+                int alertsTotal = alerts.size();
+                for (int aIdx = 0; aIdx < alertsTotal; aIdx++) {
+                    Map<String, Object> a = alerts.get(aIdx);
+                    int aDone = aIdx + 1;
+                    int aPct = alertsTotal > 0 ? Math.min(100, (int) Math.floor((aDone * 100.0) / alertsTotal)) : 100;
+                    jdbc.update(
+                            "UPDATE analysis_jobs SET current_step = ?, processed_files = ?, total_files = ?, progress_pct = ? WHERE id = ?",
+                            "Checking alert " + aDone + "/" + alertsTotal + " (" + aPct + "%)",
+                            aDone, alertsTotal, aPct, jobId
+                    );
+                    Long emailUserId = a.get("user_id") != null ? ((Number) a.get("user_id")).longValue() : null;
+                    Long acctId = a.get("account_id") != null ? ((Number) a.get("account_id")).longValue() : null;
+                    String msgId = (String) a.get("gmail_message_id");
+                    String bank = (String) a.get("bank_name");
+                    String subject = (String) a.get("subject");
+                    String body = (String) a.get("body_text");
+                    java.sql.Timestamp ts = (java.sql.Timestamp) a.get("received_at");
+                    java.time.LocalDate emailDate = ts != null ? ts.toInstant().atZone(java.time.ZoneOffset.UTC).toLocalDate() : java.time.LocalDate.now();
+                    if ("HSBC".equalsIgnoreCase(bank) && hsbcCoveredUntil != null && !emailDate.isAfter(hsbcCoveredUntil)) {
+                        continue;
+                    }
+                    if (emailAlertParser.ingestAlertEmail(emailUserId, acctId, msgId, subject, body, emailDate)) {
+                        alertTxns++;
+                    }
                 }
-            }
-            txnsAdded += alertTxns;
+                return new int[]{docs.size(), localTxns + alertTxns, alertTxns};
+            });
+
+            int totalParsedDocs = atomicResult != null ? atomicResult[0] : 0;
+            txnsAdded = atomicResult != null ? atomicResult[1] : 0;
+            int alertTxns = atomicResult != null ? atomicResult[2] : 0;
 
             // Auto-detect & persist discovered card last-4 digits into Vault automatically during analysis
             try {
                 var detectedCards = vaultController.detectedCardsFromStatements();
                 if (!detectedCards.isEmpty()) {
-                    appendLog(jobId, logs, "Detected & synced " + detectedCards.size() + " card(s) to Vault.", "Syncing detected cards", docs.size(), newlyUnlocked, stillLocked, txnsAdded);
+                    appendLog(jobId, logs, "Detected & synced " + detectedCards.size() + " card(s) to Vault.", "Syncing detected cards", totalParsedDocs, newlyUnlocked, stillLocked, txnsAdded);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.warn("Card auto-detection skipped ({})", ex.getClass().getSimpleName());
             }
 
             appendLog(
                     jobId,
                     logs,
-                    "DONE: " + docs.size() + " PDFs parsed, " + newlyUnlocked + " unlocked, " + stillLocked + " still locked, " + txnsAdded + " txns (" + alertTxns + " from alerts).",
-                    "Completed",
-                    docs.size(), newlyUnlocked, stillLocked, txnsAdded
+                    "DONE: " + totalParsedDocs + " PDFs parsed, " + newlyUnlocked + " unlocked, " + stillLocked + " still locked, " + txnsAdded + " txns (" + alertTxns + " from alerts).",
+                    "Completed (100%)",
+                    totalParsedDocs, totalParsedDocs, 100, newlyUnlocked, stillLocked, txnsAdded
             );
             jdbc.update(
-                    "UPDATE analysis_jobs SET status = 'COMPLETED', finished_at = NOW() WHERE id = ?",
+                    "UPDATE analysis_jobs SET status = 'COMPLETED', progress_pct = 100, finished_at = NOW() WHERE id = ?",
                     jobId
             );
         } catch (Exception ex) {
@@ -372,6 +537,21 @@ public class StatementIngestionService {
             int stillLocked,
             int txnsAdded
     ) {
+        appendLog(jobId, logs, line, step, processed, 0, 0, newlyUnlocked, stillLocked, txnsAdded);
+    }
+
+    private void appendLog(
+            Long jobId,
+            StringBuilder logs,
+            String line,
+            String step,
+            int processed,
+            int totalFiles,
+            int progressPct,
+            int newlyUnlocked,
+            int stillLocked,
+            int txnsAdded
+    ) {
         if (logs.length() > 0) logs.append('\n');
         logs.append('[').append(LocalTime.now().format(LOG_TIME_FMT)).append("] ").append(line);
         // Keep latest 120 lines to avoid oversized text payloads
@@ -380,27 +560,40 @@ public class StatementIngestionService {
         if (lines.length > 120) {
             full = String.join("\n", java.util.Arrays.copyOfRange(lines, lines.length - 120, lines.length));
         }
-        jdbc.update(
-                """
-                UPDATE analysis_jobs
-                SET current_step = ?, processed_files = ?, newly_unlocked = ?, still_locked = ?, txns_inserted = ?, logs_text = ?
-                WHERE id = ?
-                """,
-                step, processed, newlyUnlocked, stillLocked, txnsAdded, full, jobId
-        );
+        int boundedPct = Math.max(0, Math.min(100, progressPct));
+        if (totalFiles > 0) {
+            jdbc.update(
+                    """
+                    UPDATE analysis_jobs
+                    SET current_step = ?, processed_files = ?, total_files = ?, progress_pct = ?,
+                        newly_unlocked = ?, still_locked = ?, txns_inserted = ?, logs_text = ?
+                    WHERE id = ?
+                    """,
+                    step, processed, totalFiles, boundedPct, newlyUnlocked, stillLocked, txnsAdded, full, jobId
+            );
+        } else {
+            jdbc.update(
+                    """
+                    UPDATE analysis_jobs
+                    SET current_step = ?, processed_files = ?, newly_unlocked = ?, still_locked = ?, txns_inserted = ?, logs_text = ?
+                    WHERE id = ?
+                    """,
+                    step, processed, newlyUnlocked, stillLocked, txnsAdded, full, jobId
+            );
+        }
     }
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> unlockSingleDocument(Long docId, String password) throws IOException {
         Map<String, Object> doc = jdbc.queryForMap(
-                "SELECT id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_locked FROM documents WHERE id = ?",
+                "SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_locked FROM documents WHERE id = ?",
                 docId
         );
         String lockedStr = (String) doc.get("file_path_locked");
         if (lockedStr == null || lockedStr.isBlank()) {
             throw new IllegalStateException("No locked PDF path stored for document #" + docId);
         }
-        Path lockedPath = Path.of(lockedStr);
+        Path lockedPath = storageService.assertInsideRoot(Path.of(lockedStr));
         String bankName = (String) doc.get("bank_name");
         String productName = (String) doc.get("product_name");
         String periodYm = (String) doc.get("period_ym");
@@ -409,7 +602,7 @@ public class StatementIngestionService {
 
         Map<String, Object> workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, List.of(password));
         Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
-        String rawJson = objectMapper.writeValueAsString(extracted);
+        String rawJson = objectMapper.writeValueAsString(extracted).replace("\\u0000", "").replace("\u0000", "");
 
         jdbc.update(
                 """
@@ -420,9 +613,11 @@ public class StatementIngestionService {
                 unlockedPath.toString(), rawJson, docId
         );
 
+        Long docUserId = doc.get("user_id") != null ? ((Number) doc.get("user_id")).longValue() : null;
         Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
         String gmailMsgId = (String) doc.get("gmail_message_id");
-        int[] counts = applyParsedStatement(docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+        int[] counts = applyParsedStatement(docUserId, docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+        applyPostParseRetention(docId, lockedPath, unlockedPath, authService.getRetentionMode(docUserId));
 
         return Map.of(
                 "unlocked", true,
@@ -434,13 +629,23 @@ public class StatementIngestionService {
 
     @Transactional
     public Map<String, Object> reparseAllStoredDocuments() throws IOException {
-        jdbc.update("DELETE FROM transactions WHERE source = 'PDF'");
-        jdbc.update("DELETE FROM credit_card_cycles");
-        jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
+        jdbc.update(
+                "DELETE FROM transactions WHERE source = 'PDF' AND document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL)"
+        );
+        jdbc.update(
+                "DELETE FROM credit_card_cycles WHERE document_id IN (SELECT id FROM documents WHERE raw_extracted_json IS NOT NULL)"
+        );
+        Integer dbOnlyDocs = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM documents WHERE status = 'PARSED' AND raw_extracted_json IS NULL",
+                Integer.class
+        );
+        if (dbOnlyDocs == null || dbOnlyDocs == 0) {
+            jdbc.update("DELETE FROM holdings WHERE source IN ('CAS_PDF', 'BANK_PDF')");
+        }
 
         List<Map<String, Object>> docs = jdbc.queryForList(
                 """
-                SELECT id, account_id, gmail_message_id, bank_name, product_name, period_ym, raw_extracted_json::text AS raw_json
+                SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, raw_extracted_json::text AS raw_json
                 FROM documents
                 WHERE raw_extracted_json IS NOT NULL
                 ORDER BY period_ym ASC, id ASC
@@ -453,6 +658,7 @@ public class StatementIngestionService {
 
         for (Map<String, Object> doc : docs) {
             Long docId = ((Number) doc.get("id")).longValue();
+            Long docUserId = doc.get("user_id") != null ? ((Number) doc.get("user_id")).longValue() : null;
             Long accountId = doc.get("account_id") != null ? ((Number) doc.get("account_id")).longValue() : null;
             String gmailMsgId = (String) doc.get("gmail_message_id");
             String bankName = (String) doc.get("bank_name");
@@ -461,7 +667,7 @@ public class StatementIngestionService {
             String rawJson = (String) doc.get("raw_json");
             Map<String, Object> extracted = objectMapper.readValue(rawJson, new TypeReference<>() {});
 
-            int[] counts = applyParsedStatement(docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+            int[] counts = applyParsedStatement(docUserId, docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
             docsReparsed++;
             txnsInserted += counts[0];
             holdingsSet += counts[1];
@@ -474,6 +680,7 @@ public class StatementIngestionService {
     }
 
     private int[] applyParsedStatement(
+            Long userId,
             Long docId,
             Long accountId,
             String gmailMessageId,
@@ -491,6 +698,7 @@ public class StatementIngestionService {
 
         for (StatementParserStrategy.ParsedTransaction t : parsed.transactions()) {
             boolean inserted = txnIngestion.insertIfAbsent(
+                    userId,
                     docId,
                     accountId,
                     gmailMessageId,
@@ -510,44 +718,83 @@ public class StatementIngestionService {
             jdbc.update(
                     """
                     INSERT INTO credit_card_cycles (
-                        document_id, bank_name, card_name, period_ym, credit_limit, statement_due, minimum_due, due_date
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (bank_name, card_name, period_ym) DO UPDATE SET
+                        user_id, document_id, bank_name, card_name, period_ym, credit_limit, statement_due, minimum_due, due_date
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT ((COALESCE(user_id, 0)), bank_name, card_name, period_ym) DO UPDATE SET
                         credit_limit = EXCLUDED.credit_limit,
                         statement_due = EXCLUDED.statement_due,
                         minimum_due = EXCLUDED.minimum_due,
                         due_date = EXCLUDED.due_date
                     """,
-                    docId, bankName, parsed.productName(), periodYm,
+                    userId, docId, bankName, parsed.productName(), periodYm,
                     cc.creditLimit(), cc.statementDue(), cc.minimumDue(), cc.dueDate()
             );
         }
 
         if (!parsed.holdings().isEmpty()) {
             log.info("Doc {} ({}/{}/{} via {}): {} holdings extracted", docId, bankName, productName, periodYm, strategy.getClass().getSimpleName(), parsed.holdings().size());
+            String safePeriod = periodYm == null ? "" : periodYm.trim();
             boolean isCas = strategy instanceof CasPortfolioParserStrategy;
             if (isCas) {
-                jdbc.update("DELETE FROM holdings WHERE source = 'CAS_PDF'");
+                // Only replace CAS holdings when this statement is at least as new as what is already stored
+                String existingCasPeriod = userId != null
+                        ? jdbc.queryForObject(
+                                "SELECT COALESCE(MAX(metadata->>'periodYm'), '') FROM holdings WHERE user_id = ? AND source = 'CAS_PDF'",
+                                String.class, userId)
+                        : jdbc.queryForObject(
+                                "SELECT COALESCE(MAX(metadata->>'periodYm'), '') FROM holdings WHERE user_id IS NULL AND source = 'CAS_PDF'",
+                                String.class);
+                if (existingCasPeriod != null && !existingCasPeriod.isBlank() && !safePeriod.isBlank()
+                        && safePeriod.compareTo(existingCasPeriod) < 0) {
+                    log.info("Skipping older CAS statement ({}) because newer period ({}) is already loaded", safePeriod, existingCasPeriod);
+                    return new int[]{txnsAdded, 0};
+                }
+                if (userId != null) {
+                    jdbc.update("DELETE FROM holdings WHERE user_id = ? AND source = 'CAS_PDF'", userId);
+                } else {
+                    jdbc.update("DELETE FROM holdings WHERE user_id IS NULL AND source = 'CAS_PDF'");
+                }
             }
             String holdingSource = isCas ? "CAS_PDF" : "BANK_PDF";
+            String metaJson = "{\"periodYm\":\"" + safePeriod.replaceAll("[^0-9_-]", "") + "\"}";
             for (StatementParserStrategy.ParsedHolding h : parsed.holdings()) {
                 String acctRef = (h.accountRef() != null && !h.accountRef().isBlank()) ? h.accountRef() : h.name();
+                if (!isCas && !safePeriod.isBlank()) {
+                    String existingPeriod = jdbc.query(
+                            """
+                            SELECT COALESCE(metadata->>'periodYm', '') AS p
+                            FROM holdings
+                            WHERE COALESCE(user_id, 0) = COALESCE(?, 0)
+                              AND asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ?
+                              AND source IN ('CAS_PDF', 'BANK_PDF')
+                            LIMIT 1
+                            """,
+                            rs -> rs.next() ? rs.getString("p") : "",
+                            userId, h.assetType(), h.institution(), acctRef
+                    );
+                    if (existingPeriod != null && !existingPeriod.isBlank() && safePeriod.compareTo(existingPeriod) < 0) {
+                        continue;
+                    }
+                }
                 int updated = jdbc.update(
                         """
                         UPDATE holdings
-                        SET name = ?, current_value = ?, invested_value = ?, source = ?, updated_at = NOW()
-                        WHERE asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ? AND source IN ('CAS_PDF', 'BANK_PDF')
+                        SET name = ?, current_value = ?, invested_value = ?, source = ?,
+                            metadata = COALESCE(metadata, '{}'::jsonb) || CAST(? AS jsonb),
+                            updated_at = NOW()
+                        WHERE COALESCE(user_id, 0) = COALESCE(?, 0)
+                          AND asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ? AND source IN ('CAS_PDF', 'BANK_PDF')
                         """,
-                        h.name(), h.currentValue(), h.investedValue(), holdingSource,
-                        h.assetType(), h.institution(), acctRef
+                        h.name(), h.currentValue(), h.investedValue(), holdingSource, metaJson,
+                        userId, h.assetType(), h.institution(), acctRef
                 );
                 if (updated == 0) {
                     jdbc.update(
                             """
-                            INSERT INTO holdings (asset_type, institution, name, account_ref, current_value, invested_value, source)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            INSERT INTO holdings (user_id, asset_type, institution, name, account_ref, current_value, invested_value, source, metadata)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
                             """,
-                            h.assetType(), h.institution(), h.name(), acctRef, h.currentValue(), h.investedValue(), holdingSource
+                            userId, h.assetType(), h.institution(), h.name(), acctRef, h.currentValue(), h.investedValue(), holdingSource, metaJson
                     );
                     holdingsAdded++;
                 }
