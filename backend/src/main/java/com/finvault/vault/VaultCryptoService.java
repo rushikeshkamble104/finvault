@@ -233,6 +233,24 @@ public class VaultCryptoService {
         this.lastActivityMs = 0L;
     }
 
+    public synchronized boolean wipeVault() {
+        this.activeKey = null;
+        this.lastActivityMs = 0L;
+        this.failedAttempts = 0;
+        this.lockoutUntilMs = 0L;
+        jdbc.update("DELETE FROM vault_secrets");
+        jdbc.update("DELETE FROM vault_config");
+        if (usingRemoteService()) {
+            try {
+                remoteClient.wipe();
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public Map<String, Object> exportEncryptedBundle() {
         if (usingRemoteService()) {
             return remoteClient.exportEncryptedBundle();

@@ -35,6 +35,21 @@ public class TransactionController {
         this.ingestionService = ingestionService;
     }
 
+    @GetMapping("/categories")
+    public List<String> listCategories(HttpServletRequest req) {
+        Long userId = AuthController.extractUserId(req).orElse(null);
+        if (userId != null) {
+            return jdbc.queryForList(
+                    "SELECT DISTINCT category FROM transactions WHERE user_id = ? AND category IS NOT NULL AND category <> '' ORDER BY category ASC",
+                    String.class, userId
+            );
+        }
+        return jdbc.queryForList(
+                "SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL AND category <> '' ORDER BY category ASC",
+                String.class
+        );
+    }
+
     @GetMapping
     public List<Map<String, Object>> list(
             @RequestParam(required = false) String category,
@@ -48,6 +63,8 @@ public class TransactionController {
             @RequestParam(required = false) String dateFrom,
             @RequestParam(required = false) String dateTo,
             @RequestParam(required = false) String search,
+            @RequestParam(defaultValue = "date") String sortBy,
+            @RequestParam(defaultValue = "desc") String sortDir,
             @RequestParam(defaultValue = "0") int limit,
             HttpServletRequest req
     ) {
@@ -59,7 +76,7 @@ public class TransactionController {
                     CASE
                         WHEN d.bank_name IS NOT NULL THEN REPLACE(d.bank_name, '_', ' ') || ' · ' || REPLACE(d.product_name, '_', ' ')
                         WHEN t.source = 'MANUAL' THEN 'Manual Entry'
-                        ELSE 'Email Alert'
+                        ELSE COALESCE(NULLIF(t.merchant, ''), 'Email Alert')
                     END
                 )
                 """;
@@ -83,30 +100,39 @@ public class TransactionController {
         );
         List<Object> params = new ArrayList<>();
         if (userId != null) {
-            sql.append(" AND (t.user_id = ? OR t.user_id IS NULL)");
+            sql.append(" AND t.user_id = ?");
             params.add(userId);
         }
         if (category != null && !category.isBlank()) {
-            sql.append(" AND t.category = ?");
-            params.add(category);
+            sql.append(" AND LOWER(COALESCE(t.category, '')) = ?");
+            params.add(category.trim().toLowerCase());
         }
         if (txnType != null && !txnType.isBlank()) {
             sql.append(" AND t.txn_type = ?");
-            params.add(txnType.toUpperCase());
+            params.add(txnType.trim().toUpperCase());
         }
         if (source != null && !source.isBlank()) {
             sql.append(" AND t.source = ?");
-            params.add(source.toUpperCase());
+            params.add(source.trim().toUpperCase());
         }
         if (bank != null && !bank.isBlank()) {
-            sql.append(" AND LOWER(COALESCE(d.bank_name, '')) = ?");
-            params.add(bank.trim().toLowerCase());
+            String rawBank = bank.trim().toLowerCase();
+            String humanBank = rawBank.replace('_', ' ');
+            String shortBank = humanBank.split("\\s+")[0];
+            String likeHuman = "%" + humanBank + "%";
+            String likeShort = "%" + shortBank + "%";
+            // Match PDF document bank_name OR email-alert merchant/description mentioning the bank
+            sql.append(" AND (LOWER(COALESCE(d.bank_name, '')) = ? OR LOWER(COALESCE(t.merchant, '')) LIKE ? OR (d.bank_name IS NULL AND (LOWER(COALESCE(t.merchant, '')) LIKE ? OR LOWER(COALESCE(t.description, '')) LIKE ?)))");
+            params.add(rawBank);
+            params.add(likeHuman);
+            params.add(likeShort);
+            params.add(likeHuman);
         }
         if (accountType != null && !accountType.isBlank()) {
             if ("CREDIT_CARD".equalsIgnoreCase(accountType.trim())) {
-                sql.append(" AND (UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL)");
+                sql.append(" AND (UPPER(COALESCE(d.product_name, '')) LIKE '%CREDIT%' OR c.document_id IS NOT NULL OR (d.bank_name IS NULL AND UPPER(COALESCE(t.merchant, '')) LIKE '%CARD%'))");
             } else if ("BANK_ACCOUNT".equalsIgnoreCase(accountType.trim())) {
-                sql.append(" AND UPPER(COALESCE(d.product_name, '')) LIKE '%BANK%' AND c.document_id IS NULL");
+                sql.append(" AND ((UPPER(COALESCE(d.product_name, '')) LIKE '%BANK%' AND c.document_id IS NULL) OR (d.bank_name IS NULL AND t.source = 'EMAIL_BODY' AND UPPER(COALESCE(t.merchant, '')) NOT LIKE '%CARD%'))");
             }
         }
         if (card != null && !card.isBlank()) {
@@ -143,12 +169,22 @@ public class TransactionController {
             params.add(Date.valueOf(LocalDate.parse(dateTo.trim())));
         }
         if (search != null && !search.isBlank()) {
-            sql.append(" AND (LOWER(t.merchant) LIKE ? OR LOWER(COALESCE(t.description, '')) LIKE ?)");
+            sql.append(" AND (LOWER(COALESCE(t.merchant, '')) LIKE ? OR LOWER(COALESCE(t.description, '')) LIKE ? OR LOWER(COALESCE(t.category, '')) LIKE ?)");
             String like = "%" + search.trim().toLowerCase() + "%";
             params.add(like);
             params.add(like);
+            params.add(like);
         }
-        sql.append(" ORDER BY t.txn_date DESC, t.id DESC");
+        String dir = "asc".equalsIgnoreCase(sortDir) ? "ASC" : "DESC";
+        String orderExpr = switch (sortBy == null ? "date" : sortBy.trim().toLowerCase()) {
+            case "amount" -> "t.amount " + dir + ", t.txn_date DESC, t.id DESC";
+            case "merchant" -> "LOWER(COALESCE(t.merchant, '')) " + dir + ", t.txn_date DESC, t.id DESC";
+            case "category" -> "LOWER(COALESCE(t.category, '')) " + dir + ", t.txn_date DESC, t.id DESC";
+            case "source" -> "LOWER(" + sourceLabelExpr + ") " + dir + ", t.txn_date DESC, t.id DESC";
+            case "type" -> "t.txn_type " + dir + ", t.txn_date DESC, t.id DESC";
+            default -> "t.txn_date " + dir + ", t.id " + dir;
+        };
+        sql.append(" ORDER BY ").append(orderExpr);
         if (limit > 0) {
             sql.append(" LIMIT ?");
             params.add(Math.min(limit, 100000));

@@ -14,6 +14,9 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,17 +32,41 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class PortfolioBackgroundAiService {
     private static final Logger log = LoggerFactory.getLogger(PortfolioBackgroundAiService.class);
     private static final TypeReference<List<Map<String, Object>>> LIST_OF_MAPS = new TypeReference<>() {};
+    private static final int OLLAMA_TIMEOUT_SECONDS = 45;
+    private static final int OLLAMA_MAX_TOKENS = 500;
+    private static final Duration STALE_RUNNING_THRESHOLD = Duration.ofSeconds(90);
+
     private static final Set<String> ALLOWED_CATEGORIES = Set.of(
             "Groceries", "Dining & Food", "Transport", "Fuel", "Utilities & Telecom",
             "Shopping", "Healthcare", "Travel", "Entertainment", "Investments",
+            "Mutual Funds", "Stocks & Equity", "FD Deposit", "RD Deposit", "Gold & Metals", "PPF & NPS",
+            "Credit Card Payment", "Self Transfer",
             "Rent & Housing", "EMI & Loans", "Insurance", "Education", "Other"
     );
+
+    private static final class ActiveRun {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        volatile Thread thread;
+        volatile Runnable cancelHttp = () -> {};
+
+        void cancel() {
+            cancelled.set(true);
+            Runnable httpAbort = this.cancelHttp;
+            if (httpAbort != null) {
+                try { httpAbort.run(); } catch (Exception ignored) {}
+            }
+            Thread t = this.thread;
+            if (t != null) {
+                t.interrupt();
+            }
+        }
+    }
 
     private final JdbcTemplate jdbc;
     private final AnalyticsService analyticsService;
     private final OllamaInsightProvider ollama;
     private final ObjectMapper objectMapper;
-    private final ConcurrentHashMap<Long, AtomicBoolean> runningByUser = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, ActiveRun> activeRuns = new ConcurrentHashMap<>();
 
     public PortfolioBackgroundAiService(JdbcTemplate jdbc,
                                         AnalyticsService analyticsService,
@@ -78,6 +105,19 @@ public class PortfolioBackgroundAiService {
         Map<String, Object> r = rows.get(0);
         String savedFp = r.get("data_fingerprint") == null ? "" : String.valueOf(r.get("data_fingerprint"));
         String status = String.valueOf(r.get("status"));
+        Object updatedAtObj = r.get("updated_at");
+        if ("RUNNING".equals(status) && isStaleRunningRow(userId, updatedAtObj)) {
+            jdbc.update(
+                    "UPDATE portfolio_ai_insights SET status='STOPPED', current_step='Previous audit interrupted or timed out. Ready to re-run.', updated_at=NOW() WHERE user_id=? AND status='RUNNING'",
+                    userId
+            );
+            ActiveRun stale = activeRuns.remove(userId);
+            if (stale != null) stale.cancel();
+            status = "STOPPED";
+            r = new LinkedHashMap<>(r);
+            r.put("status", status);
+            r.put("current_step", "Previous audit interrupted or timed out. Ready to re-run.");
+        }
         boolean isStale = !currentFp.equals(savedFp);
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -98,34 +138,75 @@ public class PortfolioBackgroundAiService {
         return out;
     }
 
+    private boolean isStaleRunningRow(Long userId, Object updatedAtObj) {
+        if (!activeRuns.containsKey(userId)) {
+            return true;
+        }
+        if (updatedAtObj instanceof Timestamp ts) {
+            return ts.toInstant().isBefore(Instant.now().minus(STALE_RUNNING_THRESHOLD));
+        }
+        return false;
+    }
+
+    private boolean isRunActive(Long userId, ActiveRun run) {
+        return !run.cancelled.get() && activeRuns.get(userId) == run;
+    }
+
     public Map<String, Object> triggerAsync(Long userId) {
-        AtomicBoolean flag = runningByUser.computeIfAbsent(userId, k -> new AtomicBoolean(false));
-        if (!flag.compareAndSet(false, true)) {
-            return getInsights(userId);
+        ActiveRun next = new ActiveRun();
+        ActiveRun existing = activeRuns.putIfAbsent(userId, next);
+        if (existing != null) {
+            if (!existing.cancelled.get()) {
+                return getInsights(userId);
+            }
+            activeRuns.replace(userId, existing, next);
         }
         upsertProgress(userId, "RUNNING", 5, "Queued background portfolio & data-quality audit…", null);
-        Thread.ofVirtual().name("portfolio-ai-" + userId).start(() -> {
+        Thread t = Thread.ofVirtual().name("portfolio-ai-" + userId).start(() -> {
             try {
-                runAudit(userId);
+                runAudit(userId, next);
             } catch (Exception e) {
+                if (!isRunActive(userId, next)) {
+                    log.info("Background portfolio AI audit cancelled for user {}", userId);
+                    return;
+                }
                 log.warn("Background portfolio AI audit failed for user {}: {}", userId, e.getMessage());
                 jdbc.update(
                         "UPDATE portfolio_ai_insights SET status='FAILED', progress_pct=100, current_step='Audit failed safely.', error_message=?, updated_at=NOW() WHERE user_id=?",
                         e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), userId
                 );
             } finally {
-                flag.set(false);
+                activeRuns.remove(userId, next);
             }
         });
+        next.thread = t;
         return getInsights(userId);
     }
 
-    private void runAudit(Long userId) {
-        upsertProgress(userId, "RUNNING", 15, "Computing deterministic portfolio baseline & fingerprint…", null);
+    public Map<String, Object> stopAudit(Long userId) {
+        ActiveRun run = activeRuns.remove(userId);
+        if (run != null) {
+            run.cancel();
+        }
+        jdbc.update(
+                """
+                UPDATE portfolio_ai_insights
+                SET status='STOPPED', current_step='Stopped by user.', error_message=NULL, updated_at=NOW()
+                WHERE user_id=? AND status='RUNNING'
+                """,
+                userId
+        );
+        return getInsights(userId);
+    }
+
+    private void runAudit(Long userId, ActiveRun run) {
+        if (!isRunActive(userId, run)) return;
+        updateRunningProgress(userId, 15, "Computing deterministic portfolio baseline & fingerprint…", null);
         String fingerprint = computeFingerprint(userId);
         Map<String, Object> summary = analyticsService.getPortfolioSummary(userId);
+        if (!isRunActive(userId, run)) return;
 
-        upsertProgress(userId, "RUNNING", 35, "Auditing holdings, maturities, duplicates & uncategorized transactions…", null);
+        updateRunningProgress(userId, 35, "Auditing holdings, maturities, duplicates & uncategorized transactions…", null);
         List<Map<String, Object>> anomalies = detectBaselineAnomalies(userId);
         List<Map<String, Object>> uncatMerchants = jdbc.queryForList(
                 """
@@ -138,22 +219,28 @@ public class PortfolioBackgroundAiService {
                 """,
                 userId
         );
+        if (!isRunActive(userId, run)) return;
 
-        upsertProgress(userId, "RUNNING", 55, "Checking local Ollama model availability…", null);
+        updateRunningProgress(userId, 55, "Checking local Ollama model availability…", null);
         List<String> models = ollama.listInstalledModels();
         boolean ollamaUp = !models.isEmpty();
-        String provider = ollamaUp ? "ollama:" + ollama.resolveActiveModel() : "deterministic-local";
+        String activeModel = ollamaUp ? ollama.resolveActiveModel() : null;
+        String provider = ollamaUp ? "ollama:" + activeModel : "deterministic-local";
 
         List<Map<String, Object>> suggestions = new ArrayList<>(buildDeterministicSuggestions(summary, anomalies));
         List<Map<String, Object>> proposedFixes = new ArrayList<>(buildBaselineProposedFixes(anomalies));
         String executiveSummary = buildDeterministicSummary(summary, anomalies);
 
-        if (ollamaUp) {
-            upsertProgress(userId, "RUNNING", 70, "Running local AI (" + ollama.resolveActiveModel() + ") refinement…", provider);
+        if (ollamaUp && isRunActive(userId, run)) {
+            updateRunningProgress(userId, 70, "Running local AI (" + activeModel + ") refinement (max " + OLLAMA_TIMEOUT_SECONDS + "s)…", provider);
             try {
-                // Sanitized non-sensitive context only (never passwords, PAN, card/account numbers).
+                // Sanitized compact non-sensitive context only (never passwords, PAN, card/account numbers).
+                Map<String, Object> compactSummary = new LinkedHashMap<>();
+                for (String key : List.of("netWorth", "allocation", "cashflow", "creditUtilization", "totalInvested", "totalPnL")) {
+                    if (summary.containsKey(key)) compactSummary.put(key, summary.get(key));
+                }
                 Map<String, Object> safeContext = new LinkedHashMap<>();
-                safeContext.put("portfolioSummary", summary);
+                safeContext.put("portfolioSummary", compactSummary);
                 safeContext.put("detectedAnomalies", anomalies);
                 safeContext.put("topUncategorizedMerchants", uncatMerchants);
 
@@ -164,13 +251,20 @@ public class PortfolioBackgroundAiService {
                         {
                           "summary": "2 concise sentences highlighting key status and highest-priority action",
                           "suggestions": [{"title":"...","detail":"...","priority":"high|medium|low"}],
-                          "categoryFixes": [{"merchant":"exact merchant from input","suggestedCategory":"one of Groceries, Dining & Food, Transport, Fuel, Utilities & Telecom, Shopping, Healthcare, Travel, Entertainment, Investments, Rent & Housing, EMI & Loans, Insurance, Education, Other","reason":"..."}]
+                          "categoryFixes": [{"merchant":"exact merchant from input","suggestedCategory":"one of Groceries, Dining & Food, Transport, Fuel, Utilities & Telecom, Shopping, Healthcare, Travel, Entertainment, Investments, Mutual Funds, Stocks & Equity, FD Deposit, RD Deposit, Gold & Metals, PPF & NPS, Credit Card Payment, Self Transfer, Rent & Housing, EMI & Loans, Insurance, Education, Other","reason":"..."}]
                         }
                         Limit suggestions to 4 items max and categoryFixes to exact merchants from topUncategorizedMerchants.
                         <DATA>
                         """ + safeJson(safeContext) + "\n</DATA>";
 
-                String raw = ollama.answer(systemPrompt, "Produce the JSON audit now.");
+                String raw = ollama.answerJson(
+                        systemPrompt,
+                        "Produce the JSON audit now.",
+                        OLLAMA_TIMEOUT_SECONDS,
+                        OLLAMA_MAX_TOKENS,
+                        abort -> run.cancelHttp = abort
+                );
+                if (!isRunActive(userId, run)) return;
                 JsonNode parsed = extractJson(raw);
                 if (parsed != null && parsed.isObject()) {
                     String aiSummary = parsed.path("summary").asText("").trim();
@@ -218,12 +312,15 @@ public class PortfolioBackgroundAiService {
                     }
                 }
             } catch (Exception aiEx) {
+                if (!isRunActive(userId, run)) return;
                 log.warn("Local Ollama refinement skipped, keeping deterministic baseline: {}", aiEx.getMessage());
                 provider = "deterministic-local";
             }
         }
 
-        upsertProgress(userId, "RUNNING", 92, "Validating & saving audit results…", provider);
+        if (!isRunActive(userId, run)) return;
+        updateRunningProgress(userId, 92, "Validating & saving audit results…", provider);
+        if (!isRunActive(userId, run)) return;
         jdbc.update(
                 """
                 UPDATE portfolio_ai_insights
@@ -231,7 +328,7 @@ public class PortfolioBackgroundAiService {
                     provider=?, data_fingerprint=?, summary_text=?,
                     suggestions_json=?, anomalies_json=?, proposed_fixes_json=?,
                     error_message=NULL, analyzed_at=NOW(), updated_at=NOW()
-                WHERE user_id=?
+                WHERE user_id=? AND status='RUNNING'
                 """,
                 provider, fingerprint, executiveSummary,
                 safeJson(suggestions), safeJson(anomalies), safeJson(proposedFixes),
@@ -410,6 +507,17 @@ public class PortfolioBackgroundAiService {
         } catch (Exception e) {
             return "fp-fallback";
         }
+    }
+
+    private void updateRunningProgress(Long userId, int pct, String step, String provider) {
+        jdbc.update(
+                """
+                UPDATE portfolio_ai_insights
+                SET progress_pct = ?, current_step = ?, provider = COALESCE(?, provider), updated_at = NOW()
+                WHERE user_id = ? AND status = 'RUNNING'
+                """,
+                pct, step, provider, userId
+        );
     }
 
     private void upsertProgress(Long userId, String status, int pct, String step, String provider) {

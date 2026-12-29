@@ -53,6 +53,7 @@ export function SyncPage({
   const [focusScope, setFocusScope] = useState('ALL');
 
   // Offline PDF & Local Mailbox import
+  const [scanningMail, setScanningMail] = useState(false);
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [bankName, setBankName] = useState('HDFC');
   const [productName, setProductName] = useState('Savings Account');
@@ -253,13 +254,38 @@ export function SyncPage({
             Powered by MailCraft in the backend — auto-detects macOS, Windows, or Linux, lets you sign in directly via MailCraft, and saves extracted details to PostgreSQL.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          className="fv-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={scanningMail}
+            onClick={async () => {
+              setScanningMail(true);
+              setMessage(null);
+              try {
+                const r = await api.scanVaultFromMail();
+                setMessage({
+                  kind: 'ok',
+                  text: `Scan From Mail complete: ${r.pdfsSyncedToVaultDb} PDFs indexed, ${r.cardsDiscovered} cards & ${r.banksDiscovered} banks detected.`,
+                });
+                await onJobsChanged?.();
+              } catch (ex) {
+                setMessage({ kind: 'err', text: ex instanceof Error ? ex.message : 'Scan From Mail failed.' });
+              } finally {
+                setScanningMail(false);
+              }
+            }}
+            className="fv-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
+          >
+            <Mail className="h-3.5 w-3.5" /> {scanningMail ? 'Scanning…' : 'Scan From Mail'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="fv-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          </button>
+        </div>
       </div>
 
       {message && (

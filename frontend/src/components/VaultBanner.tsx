@@ -42,7 +42,7 @@ export function VaultBanner({ initialized, unlocked, onRefresh }: VaultBannerPro
       <div
         style={{
           backgroundColor: 'var(--fv-accent-soft)',
-          borderColor: 'rgba(78, 140, 110, 0.28)',
+          borderColor: 'rgba(179, 55, 86, 0.32)',
         }}
         className="flex items-center justify-between rounded-xl border px-4 py-2.5 text-[12.5px]"
       >
@@ -52,7 +52,7 @@ export function VaultBanner({ initialized, unlocked, onRefresh }: VaultBannerPro
         </div>
         <button
           onClick={handleLock}
-          style={{ borderColor: 'rgba(78, 140, 110, 0.35)', color: 'var(--fv-accent)' }}
+          style={{ borderColor: 'rgba(216, 177, 104, 0.42)', color: 'var(--fv-gold)' }}
           className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11.5px] font-medium hover:opacity-80"
         >
           <Lock className="h-3 w-3" />

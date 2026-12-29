@@ -10,7 +10,9 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Square,
   TrendingUp,
+  Undo2,
   Wrench,
 } from 'lucide-react';
 import { api, formatINR } from '../api/client';
@@ -21,10 +23,12 @@ interface PortfolioAiPanelProps {
   summary: PortfolioSummary | null;
   goldSummary?: GoldSummary | null;
   onNavigate?: (section: NavSection) => void;
+  onReviewAnomaly?: (anomaly: { code: string; title: string; targetSection?: string }) => void;
+  onChanged?: () => void;
 }
 
 interface BgInsights {
-  status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'STOPPED' | 'FAILED';
   progressPct: number;
   currentStep: string;
   provider?: string | null;
@@ -37,6 +41,7 @@ interface BgInsights {
   proposedFixes: Array<{ id: string; kind: string; title: string; detail: string; merchant?: string; category?: string }>;
   errorMessage?: string | null;
   analyzedAt?: string | null;
+  updatedAt?: string | null;
 }
 
 interface InsightCard {
@@ -55,19 +60,29 @@ function getIndianFyRange(now = new Date()) {
   return { label: `FY ${y}-${String(y + 1).slice(-2)}` };
 }
 
-export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }: PortfolioAiPanelProps) {
+export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, onReviewAnomaly, onChanged }: PortfolioAiPanelProps) {
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
-  const [briefing, setBriefing] = useState<{ answer: string; provider: string; grounded: boolean } | null>(null);
+  const [briefing, setBriefing] = useState<{ answer: string; provider: string; grounded: boolean; undoToken?: string | null } | null>(null);
   const [bg, setBg] = useState<BgInsights | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [fixNotice, setFixNotice] = useState<string | null>(null);
   const autoTriggeredRef = useRef(false);
+  const runStartMsRef = useRef<number | null>(null);
 
   const loadBg = useCallback(async () => {
     try {
       const data = await api.getPortfolioInsights();
       setBg(data);
+      if (data.status !== 'RUNNING') {
+        runStartMsRef.current = null;
+        setElapsedSec(0);
+        setStopping(false);
+      } else if (runStartMsRef.current == null) {
+        runStartMsRef.current = Date.now();
+      }
       return data;
     } catch {
       return null;
@@ -76,27 +91,53 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
 
   const startBgAudit = useCallback(async () => {
     try {
+      setStopping(false);
+      runStartMsRef.current = Date.now();
+      setElapsedSec(0);
       await api.runPortfolioInsights();
       await loadBg();
     } catch {
-      // keep existing baseline
+      runStartMsRef.current = null;
+    }
+  }, [loadBg]);
+
+  const stopBgAudit = useCallback(async () => {
+    setStopping(true);
+    try {
+      await api.stopPortfolioInsights();
+      await loadBg();
+    } catch {
+      setStopping(false);
     }
   }, [loadBg]);
 
   useEffect(() => {
     loadBg().then((data) => {
-      if (data && data.isStale && data.status !== 'RUNNING' && !autoTriggeredRef.current) {
+      if (
+        data &&
+        data.isStale &&
+        data.status !== 'RUNNING' &&
+        data.status !== 'STOPPED' &&
+        data.status !== 'FAILED' &&
+        !autoTriggeredRef.current
+      ) {
         autoTriggeredRef.current = true;
         startBgAudit();
       }
     });
   }, [loadBg, startBgAudit]);
 
-  // Live poll while background local AI audit is RUNNING
+  // Live poll and elapsed timer while background local AI audit is RUNNING
   useEffect(() => {
     if (bg?.status !== 'RUNNING') return;
+    if (runStartMsRef.current == null) {
+      runStartMsRef.current = Date.now();
+    }
     const timer = window.setInterval(() => {
       loadBg();
+      if (runStartMsRef.current != null) {
+        setElapsedSec(Math.max(0, Math.floor((Date.now() - runStartMsRef.current) / 1000)));
+      }
     }, 650);
     return () => window.clearInterval(timer);
   }, [bg?.status, loadBg]);
@@ -169,7 +210,7 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
     if (metrics.total <= 0) {
       cards.push({
         id: 'alloc', title: 'Build Your Baseline', metric: 'No holdings yet',
-        detail: 'Sync statements from the Mail Sync tab or add Bank, FD, Stock, MF, or Gold entries manually to unlock live allocation insights.',
+        detail: 'Sync statements from Settings → Mail Sync or add Bank, FD, Stock, MF, or Gold entries manually to unlock live allocation insights.',
         tone: 'neutral', icon: Sparkles,
       });
     } else if (metrics.liquidPct > 45) {
@@ -252,12 +293,35 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
     return cards;
   }, [metrics, goldSummary]);
 
+  const looksLikeUpdate = (text: string) => {
+    const lower = text.toLowerCase();
+    return (
+      /\b(update|set|change|edit|modify|make|adjust|mark|put|bump|correct|fix|raise|lower|reset)\b/.test(lower) &&
+      /\d/.test(lower) &&
+      /\b(balance|bal|target|basis|invested|interest|rate|roi|maturity|fd|rd|bank|savings|stock|mf|mutual)\b/.test(lower)
+    );
+  };
+
   const askAdvisor = async (promptText?: string) => {
     const q = (promptText ?? question).trim() || 'Give me a concise portfolio briefing and top 3 actionable suggestions.';
     setAsking(true);
     try {
+      if (!promptText && looksLikeUpdate(q)) {
+        const res = await api.runHoldingAiCommand(q, { previewOnly: false });
+        const lines = res.changes.map((c) => `• ${c.assetType} · ${c.institution} — ${c.name}: ${c.summary}`);
+        const answer = [res.summary, ...lines].join('\n');
+        setBriefing({
+          answer,
+          provider: res.engine === 'fast-rules' ? `fast-rules (${res.elapsedMs}ms · 0 tokens)` : `${res.engine} (${res.elapsedMs}ms)`,
+          grounded: res.applied,
+          undoToken: res.undoToken ?? null,
+        });
+        setQuestion('');
+        if (res.applied) onChanged?.();
+        return;
+      }
       const res = await api.askAgent(q);
-      setBriefing({ answer: res.answer, provider: res.provider, grounded: res.grounded });
+      setBriefing({ answer: res.answer, provider: res.provider, grounded: res.grounded, undoToken: null });
       if (!promptText) setQuestion('');
     } catch {
       setBriefing({ answer: 'Unable to reach local advisor right now. Check background audit insights above.', provider: 'deterministic-local', grounded: false });
@@ -281,7 +345,7 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
   };
 
   const toneStyles: Record<InsightCard['tone'], { bg: string; color: string; border: string }> = {
-    accent: { bg: 'var(--fv-accent-soft)', color: 'var(--fv-accent)', border: 'rgba(78, 140, 110, 0.25)' },
+    accent: { bg: 'var(--fv-accent-soft)', color: 'var(--fv-accent)', border: 'rgba(179, 55, 86, 0.30)' },
     gold: { bg: 'var(--fv-gold-soft)', color: 'var(--fv-gold)', border: 'rgba(198, 156, 78, 0.28)' },
     warn: { bg: 'var(--fv-warn-soft)', color: 'var(--fv-warn)', border: 'rgba(211, 163, 84, 0.28)' },
     danger: { bg: 'var(--fv-danger-soft)', color: 'var(--fv-danger)', border: 'rgba(201, 100, 91, 0.28)' },
@@ -289,13 +353,41 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
   };
 
   const running = bg?.status === 'RUNNING';
+  const stopped = bg?.status === 'STOPPED';
+  const displayedPct = running
+    ? (bg.progressPct === 70 ? Math.min(91, 70 + Math.floor(elapsedSec * 0.8)) : bg.progressPct)
+    : bg?.progressPct ?? 0;
+
+  // Live-filter stale persisted anomalies against current holdings so resolved items disappear immediately
+  const liveAnomalies = useMemo(() => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const hasMissingRate = holdings.some(
+      (h) => (h.assetType === 'FD' || h.assetType === 'RD') && (!h.interestRate || Number(h.interestRate) <= 0)
+    );
+    const hasMatured = holdings.some(
+      (h) => (h.assetType === 'FD' || h.assetType === 'RD') && Boolean(h.maturityDate) && String(h.maturityDate) < todayIso
+    );
+    const hasZeroBasis = holdings.some((h) => Number(h.currentValue || 0) <= 0 || Number(h.investedValue || 0) <= 0);
+    const hasGoldRate = Boolean(goldSummary?.ratesSnapshot?.available);
+
+    return (bg?.anomalies ?? []).filter((a) => {
+      if (a.code === 'MISSING_RATE') return hasMissingRate;
+      if (a.code === 'OUTDATED_MATURITY') return hasMatured;
+      if (a.code === 'INCOMPLETE_BASIS') return hasZeroBasis;
+      if (a.code === 'GOLD_RATE_MISSING') return !hasGoldRate;
+      return true;
+    });
+  }, [bg?.anomalies, holdings, goldSummary]);
+
   const badgeText = running
-    ? `Analyzing ${bg.progressPct}%…`
-    : bg?.isStale
-      ? 'Outdated — refresh queued'
-      : bg?.ollamaAvailable
-        ? `Local AI · ${bg.detectedModel}`
-        : 'Baseline Engine';
+    ? `Analyzing ${displayedPct}%…`
+    : stopped
+      ? 'Stopped — click to re-run'
+      : bg?.isStale
+        ? 'Outdated — ready to refresh'
+        : bg?.ollamaAvailable
+          ? `Local AI · ${bg.detectedModel}`
+          : 'Baseline Engine';
 
   return (
     <section className="fv-card p-5">
@@ -309,46 +401,88 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-[14px] font-semibold text-[var(--fv-ink)]">Portfolio Intelligence &amp; Background AI Audit</h2>
+              <h2 className="text-[14px] font-semibold text-[var(--fv-ink)]">Portfolio Intelligence</h2>
               <span
                 className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
                 style={{
-                  backgroundColor: running || bg?.isStale ? 'var(--fv-gold-soft)' : 'var(--fv-accent-soft)',
-                  color: running || bg?.isStale ? 'var(--fv-gold)' : 'var(--fv-accent)',
+                  backgroundColor: stopped
+                    ? 'var(--fv-danger-soft)'
+                    : running || bg?.isStale
+                      ? 'var(--fv-gold-soft)'
+                      : 'var(--fv-accent-soft)',
+                  color: stopped
+                    ? 'var(--fv-danger)'
+                    : running || bg?.isStale
+                      ? 'var(--fv-gold)'
+                      : 'var(--fv-accent)',
                 }}
               >
                 {badgeText}
               </span>
             </div>
             <p className="text-[11.5px] text-[var(--fv-ink-muted)]">
-              Instant deterministic math baseline refined asynchronously by local Ollama (never mutates balances without approval).
+              Instant deterministic math baseline refined by local Ollama (never mutates balances without approval).
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={startBgAudit}
-          disabled={running}
-          className="fv-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
-        >
-          {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-          {running ? `Auditing ${bg.progressPct}%` : 'Run Background AI Audit'}
-        </button>
+        <div className="flex items-center gap-2">
+          {running && (
+            <button
+              type="button"
+              onClick={stopBgAudit}
+              disabled={stopping}
+              style={{
+                backgroundColor: 'var(--fv-danger-soft)',
+                borderColor: 'color-mix(in srgb, var(--fv-danger) 45%, transparent)',
+                color: 'var(--fv-danger)',
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-semibold transition hover:brightness-110 disabled:opacity-50"
+            >
+              {stopping ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3 w-3 fill-current" />}
+              {stopping ? 'Stopping…' : 'Stop'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={startBgAudit}
+            disabled={running}
+            className="fv-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
+          >
+            {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            {running ? `Analyzing ${displayedPct}%` : 'Analyze Portfolio'}
+          </button>
+        </div>
       </div>
 
-      {/* Live progress bar during background AI audit */}
+      {/* Live progress bar during AI analysis */}
       {running && (
         <div className="fv-subcard mt-3 p-3">
-          <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
-            <span className="text-[var(--fv-ink-secondary)]">{bg.currentStep}</span>
-            <span className="tabular-nums font-semibold text-[var(--fv-accent)]">{bg.progressPct}%</span>
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+            <span className="text-[var(--fv-ink-secondary)]">
+              {bg.currentStep}
+              {elapsedSec > 0 && <span className="ml-2 tabular-nums text-[var(--fv-ink-muted)]">({elapsedSec}s elapsed)</span>}
+            </span>
+            <span className="tabular-nums font-semibold text-[var(--fv-accent)]">{displayedPct}%</span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fv-border)]">
             <div
               className="h-full rounded-full bg-[var(--fv-accent)] transition-all duration-300"
-              style={{ width: `${Math.max(4, Math.min(100, bg.progressPct))}%` }}
+              style={{ width: `${Math.max(4, Math.min(100, displayedPct))}%` }}
             />
           </div>
+        </div>
+      )}
+
+      {stopped && bg?.currentStep && (
+        <div
+          style={{
+            backgroundColor: 'var(--fv-danger-soft)',
+            borderColor: 'color-mix(in srgb, var(--fv-danger) 30%, transparent)',
+            color: 'var(--fv-danger)',
+          }}
+          className="mt-3 rounded-xl border px-3 py-2 text-[11.5px]"
+        >
+          {bg.currentStep}
         </div>
       )}
 
@@ -380,12 +514,12 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
       </div>
 
       {/* Persisted Background AI Summary, Suggestions & Flagged Outdated/Wrong Data */}
-      {bg && (bg.summaryText || bg.anomalies.length > 0 || bg.proposedFixes.length > 0) && (
+      {bg && (bg.summaryText || liveAnomalies.length > 0 || bg.proposedFixes.length > 0) && (
         <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
           <div className="fv-subcard p-3.5">
             <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--fv-ink-muted)]">
               <span className="font-semibold uppercase tracking-[0.06em] text-[var(--fv-accent)]">
-                Latest Background Audit ({bg.provider || 'baseline'})
+                AI Portfolio Brief ({bg.provider || 'baseline'})
               </span>
               {bg.analyzedAt && <span>{new Date(bg.analyzedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
             </div>
@@ -411,24 +545,31 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
           <div className="fv-subcard p-3.5">
             <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--fv-ink-muted)]">
               <span className="font-semibold uppercase tracking-[0.06em] text-[var(--fv-gold)]">
-                Data Quality &amp; Outdated Items ({bg.anomalies.length})
+                Data Quality &amp; Outdated Items ({liveAnomalies.length})
               </span>
             </div>
             {fixNotice && (
               <div className="mb-2 rounded-lg bg-[var(--fv-accent-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--fv-accent)]">{fixNotice}</div>
             )}
-            {bg.anomalies.length === 0 && bg.proposedFixes.length === 0 ? (
+            {liveAnomalies.length === 0 && bg.proposedFixes.length === 0 ? (
               <p className="text-[12px] text-[var(--fv-ink-muted)]">All tracked holdings, maturities, and gold rates look clean and up to date.</p>
             ) : (
               <div className="space-y-2">
-                {bg.anomalies.map((a, i) => (
+                {liveAnomalies.map((a, i) => (
                   <div key={i} className="flex items-start justify-between gap-2 rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-3 py-2 text-[12px]">
                     <div>
                       <div className="font-semibold text-[var(--fv-ink)]">{a.title}</div>
                       <div className="text-[11.5px] text-[var(--fv-ink-secondary)]">{a.detail}</div>
                     </div>
-                    {a.targetSection && onNavigate && (
-                      <button type="button" onClick={() => onNavigate(a.targetSection as NavSection)} className="shrink-0 text-[11px] font-semibold text-[var(--fv-gold)] hover:underline">
+                    {(onReviewAnomaly || (a.targetSection && onNavigate)) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onReviewAnomaly) onReviewAnomaly(a);
+                          else if (a.targetSection && onNavigate) onNavigate(a.targetSection as NavSection);
+                        }}
+                        className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--fv-gold)] transition hover:bg-[var(--fv-gold-soft)] hover:underline"
+                      >
                         Review
                       </button>
                     )}
@@ -480,9 +621,28 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate }:
         </form>
         {briefing && (
           <div className="fv-subcard mt-3 p-3.5">
-            <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--fv-ink-muted)]">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--fv-ink-muted)]">
               <span className="font-semibold text-[var(--fv-accent)]">{briefing.provider}</span>
-              <button type="button" onClick={() => setBriefing(null)} className="hover:text-[var(--fv-ink)]">Dismiss</button>
+              <div className="flex items-center gap-2">
+                {briefing.undoToken && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const r = await api.undoHoldingAiCommand(briefing.undoToken!);
+                        setBriefing({ answer: r.summary, provider: 'undo', grounded: true, undoToken: null });
+                        onChanged?.();
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 font-semibold text-[var(--fv-gold)] hover:underline"
+                  >
+                    <Undo2 className="h-3 w-3" /> Undo
+                  </button>
+                )}
+                <button type="button" onClick={() => setBriefing(null)} className="hover:text-[var(--fv-ink)]">Dismiss</button>
+              </div>
             </div>
             <pre className="whitespace-pre-wrap font-sans text-[12.5px] leading-relaxed text-[var(--fv-ink)]">{briefing.answer}</pre>
           </div>

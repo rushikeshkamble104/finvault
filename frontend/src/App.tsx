@@ -13,7 +13,6 @@ import { HoldingsPage } from './pages/HoldingsPage';
 import { PortfolioPage } from './pages/PortfolioPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { SyncPage } from './pages/SyncPage';
 import { TrendsPage } from './pages/TrendsPage';
 import { VaultPage } from './pages/VaultPage';
 import {
@@ -37,7 +36,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   gold: 'Gold Inventory',
   trends: 'Trends & Ledger',
   vault: 'Vault',
-  sync: 'Mail Sync',
+  sync: 'Settings / Mail Sync',
   agent: 'Finance Agent',
   reports: 'Reports & Excel',
   settings: 'Settings',
@@ -64,8 +63,15 @@ export function App() {
   const [analysisStatus, setAnalysisStatus] = useState<AnalysisStatus | null>(null);
   const [showLogs, setShowLogs] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [trendsIntent, setTrendsIntent] = useState<{
+    seq: number;
+    category?: string;
+    allTime?: boolean;
+    scrollToLedger?: boolean;
+  } | null>(null);
 
   const mainRef = useRef<HTMLElement>(null);
+  const skipNextScrollTopRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -73,6 +79,10 @@ export function App() {
   }, [dark]);
 
   useEffect(() => {
+    if (skipNextScrollTopRef.current) {
+      skipNextScrollTopRef.current = false;
+      return;
+    }
     mainRef.current?.scrollTo({ top: 0 });
   }, [section]);
 
@@ -159,6 +169,26 @@ export function App() {
     setTrends(null);
     setSection('portfolio');
   }, []);
+
+  const handleAccountDeleted = useCallback(async () => {
+    window.localStorage.removeItem('finvault_last_identifier');
+    setHealth(null);
+    setReadiness(null);
+    setSummary(null);
+    setBudgetSummary(null);
+    setGoldSummary(null);
+    setTrends(null);
+    setHoldings([]);
+    setCards([]);
+    setSyncJobs([]);
+    setAnalysisStatus(null);
+    setShowLogs(false);
+    setBackendError(null);
+    setSection('portfolio');
+    setAuth(null);
+    setAuthLoading(true);
+    await checkAuth();
+  }, [checkAuth]);
 
   // Only fetch financial data after strict server authentication succeeds
   useEffect(() => {
@@ -383,6 +413,11 @@ export function App() {
               budgetSummary={budgetSummary}
               goldSummary={goldSummary}
               onNavigate={setSection}
+              onOpenTrends={(intent) => {
+                skipNextScrollTopRef.current = Boolean(intent.scrollToLedger);
+                setTrendsIntent({ seq: Date.now(), ...intent });
+                setSection('trends');
+              }}
               onChanged={refreshAll}
             />
           )}
@@ -395,7 +430,13 @@ export function App() {
               onNavigate={setSection}
             />
           )}
-          {section === 'trends' && <TrendsPage trends={trends} />}
+          {section === 'trends' && (
+            <TrendsPage
+              trends={trends}
+              initialIntent={trendsIntent}
+              onNavigate={setSection}
+            />
+          )}
           {section === 'vault' && (
             <VaultPage
               vaultInitialized={health?.components.vault.initialized ?? false}
@@ -405,24 +446,22 @@ export function App() {
               onDataChanged={refreshAll}
             />
           )}
-          {section === 'sync' && (
-            <SyncPage
-              syncJobs={syncJobs}
-              userEmail={auth?.email}
-              preferredMailSource={auth?.preferredMailSource}
-              onJobsChanged={refreshAll}
-              onStartAnalysis={handleStartAnalysis}
-            />
-          )}
           {section === 'agent' && <AgentPage />}
           {section === 'reports' && <ReportsPage onDataChanged={refreshAll} />}
-          {section === 'settings' && (
+          {(section === 'settings' || section === 'sync') && (
             <SettingsPage
               dark={dark}
               hasPin={Boolean(auth?.hasPin)}
+              initialTab={section === 'sync' ? 'mail-sync' : 'general'}
+              syncJobs={syncJobs}
+              userEmail={auth?.email}
+              preferredMailSource={auth?.preferredMailSource}
               onToggleTheme={() => setDark((d) => !d)}
               onPinUpdated={(hasPin: boolean) => setAuth((prev) => (prev ? { ...prev, hasPin } : prev))}
               onLockdown={handleLockSession}
+              onAccountDeleted={handleAccountDeleted}
+              onJobsChanged={refreshAll}
+              onStartAnalysis={handleStartAnalysis}
             />
           )}
         </div>

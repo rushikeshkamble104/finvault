@@ -47,6 +47,81 @@ export interface EncryptedBackupRow {
   sha256Prefix: string;
 }
 
+export interface BudgetDeepInsights {
+  monthKey: string;
+  healthScore: number | null;
+  healthGrade: string;
+  scoreBreakdown: {
+    needs: number | null;
+    wants: number | null;
+    investments: number;
+    cashflow: number;
+    hygiene: number;
+  };
+  lowConfidence?: boolean;
+  categorizedCoveragePct?: number;
+  categorizedDebitAmount?: number;
+  totalDebitAmount?: number;
+  uncategorizedAmount?: number;
+  placeholderMerchantCount?: number;
+  headline: string;
+  pillars: Array<{
+    title: string;
+    metric: string;
+    detail: string;
+    tone: 'accent' | 'gold' | 'warn' | 'danger' | 'neutral';
+  }>;
+  cutDownPlan: Array<{
+    target: string;
+    kind: string;
+    currentSpend: number;
+    suggestedTarget: number;
+    monthlySaving: number;
+    annualSaving: number;
+    reason: string;
+    severity: 'high' | 'medium' | 'low';
+  }>;
+  totalPotentialMonthlySaving: number;
+  totalPotentialAnnualSaving: number;
+  tenYearSipValueAt12Pct: number;
+  improvements: Array<{ title: string; priority: 'high' | 'medium' | 'low'; detail: string }>;
+  categoryDeltas: Array<{
+    category: string;
+    bucket: string;
+    amount: number;
+    avg3m: number;
+    deltaPct: number | null;
+    txnCount: number;
+    status: 'SPIKE' | 'SAVED' | 'NORMAL';
+  }>;
+  recurringCharges: Array<{
+    merchant: string;
+    category: string;
+    monthsSeen: number;
+    avgAmount: number;
+    annualized: number;
+    steadySubscription: boolean;
+  }>;
+  investmentStats: {
+    currentInvested: number;
+    targetInvested: number;
+    gap: number;
+    monthsInvested6m: number;
+    activeMonths6m: number;
+    avgMonthlyInvested6m: number;
+    breakdown: Array<{ category: string; amount: number; avg3m: number; txnCount: number }>;
+  };
+  uncategorizedCount: number;
+  excludedCardTransfers: number;
+  ollamaAvailable: boolean;
+  detectedModel?: string | null;
+  aiStatus: 'IDLE' | 'RUNNING' | 'COMPLETED';
+  provider: string;
+  aiNotes: string[];
+  aiActionPlan: Array<{ title: string; impact: string; detail: string; priority: 'high' | 'medium' | 'low' }>;
+  aiAnalyzedAt?: string | null;
+}
+
 interface DesktopBridge {
   apiBaseUrl?: string;
   apiToken?: string;
@@ -141,6 +216,11 @@ export const api = {
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ updated: boolean }>('/api/security/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }),
   emergencyLockdown: () => request<{ lockedDown: boolean }>('/api/security/lockdown', { method: 'POST' }),
+  deleteAccount: (currentPassword: string, confirmation: string) =>
+    request<{ deleted: boolean; isLastUser?: boolean; filesRemoved?: number; vaultWiped?: boolean }>(
+      '/api/security/delete-account',
+      { method: 'POST', body: JSON.stringify({ currentPassword, confirmation }) }
+    ),
   getSecurityAudit: (limit = 40) => request<SecurityAuditEvent[]>(`/api/security/audit?limit=${limit}`),
   createEncryptedBackup: (passphrase: string) =>
     request<{ fileName: string; sizeBytes: number; sha256: string; createdAt: string }>('/api/security/backup', {
@@ -169,12 +249,55 @@ export const api = {
   },
   getHoldings: (assetType?: string) =>
     request<Holding[]>(assetType ? `/api/holdings?assetType=${encodeURIComponent(assetType)}` : '/api/holdings'),
+  getHoldingLogs: (limit = 50) =>
+    request<SecurityAuditEvent[]>(`/api/holdings/logs?limit=${limit}`),
   createHolding: (payload: HoldingInput) =>
     request<Holding>('/api/holdings', { method: 'POST', body: JSON.stringify(payload) }),
   updateHolding: (id: number, payload: HoldingInput) =>
     request<Holding>(`/api/holdings/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteHolding: (id: number) =>
     request<void>(`/api/holdings/${id}`, { method: 'DELETE' }),
+  runHoldingAiCommand: (command: string, opts?: { previewOnly?: boolean; holdingIdHint?: number }) =>
+    request<{
+      applied: boolean;
+      previewOnly: boolean;
+      engine: string;
+      elapsedMs: number;
+      summary: string;
+      changes: Array<{
+        holdingId: number;
+        assetType: string;
+        institution: string;
+        name: string;
+        before: Record<string, string | number | null>;
+        after: Record<string, string | number | null>;
+        summary: string;
+      }>;
+      ambiguous: Array<{
+        clause: string;
+        candidates: Array<{
+          id: number;
+          assetType: string;
+          institution: string;
+          name: string;
+          currentValue: number;
+        }>;
+      }>;
+      unresolved: string[];
+      undoToken?: string | null;
+    }>('/api/holdings/ai-command', {
+      method: 'POST',
+      body: JSON.stringify({
+        command,
+        previewOnly: opts?.previewOnly ?? false,
+        holdingIdHint: opts?.holdingIdHint ?? null,
+      }),
+    }),
+  undoHoldingAiCommand: (undoToken: string) =>
+    request<{ undone: boolean; restoredCount: number; summary: string }>('/api/holdings/ai-command/undo', {
+      method: 'POST',
+      body: JSON.stringify({ undoToken }),
+    }),
   initVault: (passphrase: string) =>
     request<{ initialized: boolean; unlocked: boolean }>('/api/vault/init', {
       method: 'POST',
@@ -194,7 +317,7 @@ export const api = {
     }),
   getPortfolioInsights: () =>
     request<{
-      status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+      status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'STOPPED' | 'FAILED';
       progressPct: number;
       currentStep: string;
       provider?: string | null;
@@ -207,14 +330,18 @@ export const api = {
       proposedFixes: Array<{ id: string; kind: string; title: string; detail: string; merchant?: string; category?: string }>;
       errorMessage?: string | null;
       analyzedAt?: string | null;
+      updatedAt?: string | null;
     }>('/api/agent/portfolio-insights'),
   runPortfolioInsights: () =>
     request<Record<string, unknown>>('/api/agent/portfolio-insights/run', { method: 'POST' }),
+  stopPortfolioInsights: () =>
+    request<Record<string, unknown>>('/api/agent/portfolio-insights/stop', { method: 'POST' }),
   applyPortfolioFix: (fix: { id: string; kind: string; merchant?: string; category?: string }) =>
     request<{ applied: boolean; transactionsUpdated?: number; category?: string }>('/api/agent/portfolio-insights/apply-fix', {
       method: 'POST',
       body: JSON.stringify(fix),
     }),
+  getTransactionCategories: () => request<string[]>('/api/transactions/categories'),
   getTransactions: (params?: {
     search?: string;
     txnType?: string;
@@ -227,6 +354,8 @@ export const api = {
     month?: string;
     dateFrom?: string;
     dateTo?: string;
+    sortBy?: 'date' | 'amount' | 'merchant' | 'category' | 'source' | 'type';
+    sortDir?: 'asc' | 'desc';
     limit?: number;
   }) => {
     const qs = new URLSearchParams();
@@ -241,6 +370,8 @@ export const api = {
     if (params?.month) qs.set('month', params.month);
     if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
     if (params?.dateTo) qs.set('dateTo', params.dateTo);
+    if (params?.sortBy) qs.set('sortBy', params.sortBy);
+    if (params?.sortDir) qs.set('sortDir', params.sortDir);
     qs.set('limit', String(params?.limit ?? 0));
     return request<TransactionRow[]>(`/api/transactions?${qs.toString()}`);
   },
@@ -396,10 +527,21 @@ export const api = {
     return request<import('../types/finance').SyncedEmailRow[]>(`/api/mail/emails?${qs.toString()}`);
   },
   askBudgetAssistant: (monthKey: string, question?: string) =>
-    request<import('../types/finance').BudgetAssistantResponse>('/api/budget/assistant', {
+    request<import('../types/finance').BudgetAssistantResponse & { provider?: string }>('/api/budget/assistant', {
       method: 'POST',
       body: JSON.stringify({ monthKey, question: question ?? '' }),
     }),
+  getBudgetDeepInsights: (month?: string) =>
+    request<BudgetDeepInsights>(
+      month ? `/api/budget/deep-insights?month=${encodeURIComponent(month)}` : '/api/budget/deep-insights'
+    ),
+  runBudgetAiCoach: (monthKey: string) =>
+    request<BudgetDeepInsights>('/api/budget/deep-insights/ai-refine', {
+      method: 'POST',
+      body: JSON.stringify({ monthKey }),
+    }),
+  stopBudgetAiCoach: () =>
+    request<{ stopped: boolean }>('/api/budget/deep-insights/stop', { method: 'POST' }),
   saveVaultSecret: (payload: { label: string; bankName: string; productName: string; secretJson: string }) =>
     request<{ saved: boolean; label: string }>('/api/vault/secrets', {
       method: 'POST',
@@ -468,8 +610,12 @@ export const api = {
     request<import('../types/finance').BudgetPlan>(`/api/budget/month/${encodeURIComponent(monthKey)}/sync-from-mail`, {
       method: 'POST',
     }),
+  autoSyncSalaryBudgets: () =>
+    request<{ syncedMonths: number; skippedVerified: number; checkedMonths: number }>('/api/budget/auto-sync-salaries', {
+      method: 'POST',
+    }),
   recategorizeTransactions: () =>
-    request<{ recategorized: number; remainingUncategorized: number }>('/api/budget/recategorize-transactions', {
+    request<{ recategorized: number; investmentsCategorized?: number; remainingUncategorized: number }>('/api/budget/recategorize-transactions', {
       method: 'POST',
     }),
   getOllamaCategorizerHealth: () =>
@@ -485,17 +631,26 @@ export const api = {
       status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'STOPPED' | 'FAILED';
       connectionVerified: boolean;
       model?: string;
+      totalUncatStart?: number;
+      rulesUpdated?: number;
       merchantsTotal: number;
       merchantsProcessed: number;
+      actionableTxnsTotal?: number;
+      txnsProcessed?: number;
       batchesTotal: number;
       batchesDone: number;
+      progressPct?: number;
       txnsUpdated: number;
       skippedNoise: number;
+      skippedUncertain?: number;
       failedBatches: number;
+      currentMerchant?: string;
+      currentStage?: string;
+      elapsedSec?: number;
       recentMappings: Array<{ merchant: string; category: string; txns: number }>;
       error?: string | null;
     }>('/api/budget/ai-categorize/status'),
-  startOllamaCategorize: (model?: string, maxMerchants = 200) =>
+  startOllamaCategorize: (model?: string, maxMerchants = 0) =>
     request<Record<string, unknown>>('/api/budget/ai-categorize/start', {
       method: 'POST',
       body: JSON.stringify({ model, maxMerchants }),

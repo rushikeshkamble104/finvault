@@ -500,7 +500,7 @@ public class GmailSyncService {
 
         List<Map<String, Object>> locked = jdbc.queryForList(
                 """
-                SELECT d.id, d.account_id, d.gmail_message_id, d.bank_name,
+                SELECT d.id, d.user_id, d.account_id, d.gmail_message_id, d.bank_name,
                        fe.subject AS archived_subject, fe.body_text AS archived_body
                 FROM documents d
                 LEFT JOIN finance_emails fe ON fe.gmail_message_id = d.gmail_message_id
@@ -513,6 +513,7 @@ public class GmailSyncService {
         Map<Long, String> tokensByAccount = new java.util.HashMap<>();
         for (Map<String, Object> row : locked) {
             Long docId = ((Number) row.get("id")).longValue();
+            Long docUserId = row.get("user_id") != null ? ((Number) row.get("user_id")).longValue() : null;
             Long acctId = row.get("account_id") != null ? ((Number) row.get("account_id")).longValue() : defaultAccountId;
             String msgId = (String) row.get("gmail_message_id");
             String archivedBody = (String) row.get("archived_body");
@@ -534,7 +535,7 @@ public class GmailSyncService {
                 rawForHint = extractPlainText(payload);
                 Instant receivedAt = extractMessageInstant(msg);
                 inferredBank = emailSupport.inferBankName(from, subject);
-                emailSupport.archiveFinanceEmail(acctId, msgId, from, subject, rawForHint, receivedAt, inferredBank, "STATEMENT_EMAIL");
+                emailSupport.archiveFinanceEmail(acctId, docUserId, msgId, from, subject, rawForHint, receivedAt, inferredBank, "STATEMENT_EMAIL");
                 sleepQuietly(120);
             }
 

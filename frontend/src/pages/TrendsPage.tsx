@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Filter, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Calendar, Filter, Loader2, RotateCcw, Search } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -13,10 +13,19 @@ import {
   YAxis,
 } from 'recharts';
 import { api, formatCompactINR, formatINR, humanizeCode } from '../api/client';
-import { TransactionRow, TrendsOverview } from '../types/finance';
+import { NavSection, TransactionRow, TrendsOverview } from '../types/finance';
+
+interface TrendsIntent {
+  seq: number;
+  category?: string;
+  allTime?: boolean;
+  scrollToLedger?: boolean;
+}
 
 interface TrendsPageProps {
   trends: TrendsOverview | null;
+  initialIntent?: TrendsIntent | null;
+  onNavigate?: (section: NavSection) => void;
 }
 
 const MONTH_NAMES: Record<string, string> = {
@@ -34,7 +43,7 @@ const MONTH_NAMES: Record<string, string> = {
   '12': 'Dec',
 };
 
-const COMPARE_PALETTE = ['#4E8C6E', '#C69C4E', '#6B7C8D', '#C47560', '#8B7259', '#3D7559'];
+const COMPARE_PALETTE = ['#9E2A47', '#D8B168', '#6E839B', '#C96864', '#B87D56', '#72263C'];
 
 type MomViewMode = 'combined' | 'compare_spend' | 'compare_income';
 type MomRange = '3' | '6' | '12' | '24' | '60' | 'ALL';
@@ -48,7 +57,7 @@ const MOM_RANGES: Array<{ id: MomRange; label: string }> = [
   { id: 'ALL', label: 'All' },
 ];
 
-export function TrendsPage({ trends }: TrendsPageProps) {
+export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProps) {
   // Independent Graph filters
   const [chartBank, setChartBank] = useState('');
   const [chartAccountType, setChartAccountType] = useState('');
@@ -72,15 +81,53 @@ export function TrendsPage({ trends }: TrendsPageProps) {
   const [categoryFilter, setCategoryFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [merchantFilter, setMerchantFilter] = useState('');
+  const [searchText, setSearchText] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [sortBy, setSortBy] = useState<'date' | 'amount' | 'merchant' | 'category' | 'source' | 'type'>('date');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [rowLimit, setRowLimit] = useState<number>(500);
+  const [allCategories, setAllCategories] = useState<string[]>([]);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
   const fromDateRef = useRef<HTMLInputElement>(null);
   const toDateRef = useRef<HTMLInputElement>(null);
+  const ledgerRef = useRef<HTMLDivElement>(null);
+  const lastIntentSeqRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!initialIntent || lastIntentSeqRef.current === initialIntent.seq) return;
+    lastIntentSeqRef.current = initialIntent.seq;
+    if (initialIntent.category !== undefined) {
+      setCategoryFilter(initialIntent.category);
+    }
+    if (initialIntent.allTime) {
+      setLedgerYear('');
+      setLedgerMonth('');
+      setDateFrom('');
+      setDateTo('');
+    }
+    if (initialIntent.scrollToLedger) {
+      window.setTimeout(() => {
+        ledgerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 90);
+    }
+  }, [initialIntent]);
 
   const [filteredTrends, setFilteredTrends] = useState<TrendsOverview | null>(trends);
   const [rawTxns, setRawTxns] = useState<TransactionRow[]>([]);
 
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(searchText.trim()), 180);
+    return () => window.clearTimeout(t);
+  }, [searchText]);
+
+  useEffect(() => {
+    api.getTransactionCategories().then(setAllCategories).catch(() => {});
+  }, []);
+
+  const hasCustomDateRange = Boolean(dateFrom || dateTo);
   const hasChartFilters = Boolean(chartBank || chartAccountType || chartCard || chartYear || chartMonth);
   const hasLedgerFilters = Boolean(
     ledgerBank ||
@@ -92,8 +139,11 @@ export function TrendsPage({ trends }: TrendsPageProps) {
       categoryFilter ||
       sourceFilter ||
       merchantFilter ||
+      searchText ||
       dateFrom ||
       dateTo ||
+      sortBy !== 'date' ||
+      sortDir !== 'desc' ||
       rowLimit !== 500
   );
 
@@ -123,11 +173,14 @@ export function TrendsPage({ trends }: TrendsPageProps) {
   }, [chartBank, chartAccountType, chartCard, chartYear, chartMonth, hasChartFilters, trends]);
 
   useEffect(() => {
-    const effectiveYear = dateFrom || dateTo ? '' : ledgerYear;
-    const effectiveMonth = dateFrom || dateTo ? '' : ledgerMonth;
+    const effectiveYear = hasCustomDateRange ? '' : ledgerYear;
+    const effectiveMonth = hasCustomDateRange ? '' : ledgerMonth;
     let cancelled = false;
+    setLedgerLoading(true);
+    setLedgerError(null);
     api
       .getTransactions({
+        search: debouncedSearch || undefined,
         txnType: txnType || undefined,
         category: categoryFilter || undefined,
         source: sourceFilter || undefined,
@@ -138,18 +191,27 @@ export function TrendsPage({ trends }: TrendsPageProps) {
         month: effectiveMonth || undefined,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
+        sortBy,
+        sortDir,
         limit: rowLimit,
       })
       .then((rows) => {
         if (!cancelled) setRawTxns(rows);
       })
-      .catch(() => {
-        if (!cancelled) setRawTxns([]);
+      .catch((err) => {
+        if (!cancelled) {
+          setRawTxns([]);
+          setLedgerError(err instanceof Error ? err.message : 'Unable to load transactions.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLedgerLoading(false);
       });
     return () => {
       cancelled = true;
     };
   }, [
+    debouncedSearch,
     txnType,
     categoryFilter,
     sourceFilter,
@@ -160,6 +222,9 @@ export function TrendsPage({ trends }: TrendsPageProps) {
     ledgerMonth,
     dateFrom,
     dateTo,
+    hasCustomDateRange,
+    sortBy,
+    sortDir,
     rowLimit,
   ]);
 
@@ -210,11 +275,11 @@ export function TrendsPage({ trends }: TrendsPageProps) {
   const availableMonths = filterOptions?.months ?? Object.keys(MONTH_NAMES);
 
   const categoryOptions = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(allCategories);
     categories.forEach((c) => c.category && set.add(c.category));
     rawTxns.forEach((t) => t.category && set.add(t.category));
-    return Array.from(set).sort();
-  }, [categories, rawTxns]);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [allCategories, categories, rawTxns]);
 
   const merchantOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -222,20 +287,57 @@ export function TrendsPage({ trends }: TrendsPageProps) {
       if (!t.merchant) return;
       counts.set(t.merchant, (counts.get(t.merchant) ?? 0) + 1);
     });
+    if (merchantFilter && !counts.has(merchantFilter)) {
+      counts.set(merchantFilter, 0);
+    }
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 60)
+      .slice(0, 80)
       .map(([name]) => name);
-  }, [rawTxns]);
+  }, [rawTxns, merchantFilter]);
 
-  const visibleTxns = useMemo(
-    () =>
-      rawTxns.filter((t) => {
-        if (merchantFilter && t.merchant !== merchantFilter) return false;
-        return true;
-      }),
-    [rawTxns, merchantFilter]
-  );
+  const visibleTxns = useMemo(() => {
+    const filtered = rawTxns.filter((t) => {
+      if (merchantFilter && t.merchant !== merchantFilter) return false;
+      return true;
+    });
+    // Guarantee deterministic client-side sort order matches active header/dropdown
+    const mult = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'amount') return (Number(a.amount || 0) - Number(b.amount || 0)) * mult;
+      if (sortBy === 'merchant') return String(a.merchant || '').localeCompare(String(b.merchant || '')) * mult;
+      if (sortBy === 'category') return String(a.category || '').localeCompare(String(b.category || '')) * mult;
+      if (sortBy === 'source') return String(a.source_label || a.source || '').localeCompare(String(b.source_label || b.source || '')) * mult;
+      if (sortBy === 'type') return String(a.txn_type || '').localeCompare(String(b.txn_type || '')) * mult;
+      const cmp = String(a.txn_date || '').localeCompare(String(b.txn_date || ''));
+      return cmp !== 0 ? cmp * mult : (Number(a.id || 0) - Number(b.id || 0)) * mult;
+    });
+  }, [rawTxns, merchantFilter, sortBy, sortDir]);
+
+  const ledgerTotals = useMemo(() => {
+    let inflow = 0;
+    let outflow = 0;
+    for (const t of visibleTxns) {
+      const amt = Number(t.amount || 0);
+      if (t.txn_type === 'CREDIT') inflow += amt;
+      else outflow += amt;
+    }
+    return { inflow, outflow, net: inflow - outflow };
+  }, [visibleTxns]);
+
+  const toggleSort = (col: typeof sortBy) => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'merchant' || col === 'category' || col === 'source' ? 'asc' : 'desc');
+    }
+  };
+
+  const sortIcon = (col: typeof sortBy) => {
+    if (sortBy !== col) return <ArrowUpDown className="h-3 w-3 opacity-45" />;
+    return sortDir === 'asc' ? <ArrowUp className="h-3 w-3 text-[var(--fv-accent)]" /> : <ArrowDown className="h-3 w-3 text-[var(--fv-accent)]" />;
+  };
 
   const { compareSeriesKeys, compareChartData } = useMemo(() => {
     if (momMode === 'combined' || bySourceMonthly.length === 0) {
@@ -300,8 +402,12 @@ export function TrendsPage({ trends }: TrendsPageProps) {
     setCategoryFilter('');
     setSourceFilter('');
     setMerchantFilter('');
+    setSearchText('');
+    setDebouncedSearch('');
     setDateFrom('');
     setDateTo('');
+    setSortBy('date');
+    setSortDir('desc');
     setRowLimit(500);
   };
 
@@ -462,8 +568,8 @@ export function TrendsPage({ trends }: TrendsPageProps) {
                       <YAxis tickFormatter={formatCompactINR} width={66} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
                       <Tooltip formatter={(val: number) => formatINR(val)} contentStyle={tooltipStyle} />
                       <Legend wrapperStyle={{ paddingTop: 12, fontSize: 12 }} />
-                      <Line type="monotone" dataKey="income" name="Credits" stroke="#4E8C6E" strokeWidth={2.2} dot={{ r: 2.5 }} />
-                      <Line type="monotone" dataKey="spend" name="Spend" stroke="#C47560" strokeWidth={2.2} dot={{ r: 2.5 }} />
+                      <Line type="monotone" dataKey="income" name="Credits" stroke="#D8B168" strokeWidth={2.2} dot={{ r: 2.5 }} />
+                      <Line type="monotone" dataKey="spend" name="Spend" stroke="#B33756" strokeWidth={2.2} dot={{ r: 2.5 }} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
@@ -511,8 +617,8 @@ export function TrendsPage({ trends }: TrendsPageProps) {
                     <YAxis tickFormatter={formatCompactINR} width={66} tick={{ fill: 'var(--fv-axis)', fontSize: 11 }} />
                     <Tooltip formatter={(val: number) => formatINR(val)} contentStyle={tooltipStyle} />
                     <Legend wrapperStyle={{ paddingTop: 12, fontSize: 12 }} />
-                    <Bar dataKey="income" name="Credits" fill="#4E8C6E" radius={[5, 5, 0, 0]} maxBarSize={44} />
-                    <Bar dataKey="spend" name="Spend" fill="#C47560" radius={[5, 5, 0, 0]} maxBarSize={44} />
+                    <Bar dataKey="income" name="Credits" fill="#D8B168" radius={[5, 5, 0, 0]} maxBarSize={44} />
+                    <Bar dataKey="spend" name="Spend" fill="#9E2A47" radius={[5, 5, 0, 0]} maxBarSize={44} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -570,13 +676,31 @@ export function TrendsPage({ trends }: TrendsPageProps) {
       </div>
 
       {/* SECTION 2: TRANSACTIONS LEDGER (Completely separate filters, defaults to current month) */}
-      <div className="fv-card overflow-hidden">
+      <div ref={ledgerRef} id="fv-trends-ledger" className="fv-card scroll-mt-5 overflow-hidden">
         <div className="space-y-4 border-b border-[var(--fv-border)] p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-[13px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
-              Transactions Ledger ({visibleTxns.length.toLocaleString('en-IN')})
-            </h2>
-            <div className="flex items-center gap-3 text-[12px]">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-[13px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+                Transactions Ledger ({visibleTxns.length.toLocaleString('en-IN')})
+              </h2>
+              {categoryFilter === 'Uncategorized' && onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('budget')}
+                  style={{ backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' }}
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold hover:underline"
+                >
+                  Auto-categorize in Budget →
+                </button>
+              )}
+              {ledgerLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--fv-accent)]" />}
+              <span className="tabular-nums text-[11.5px] text-[var(--fv-ink-secondary)]">
+                In <strong style={{ color: 'var(--fv-accent)' }}>{formatCompactINR(ledgerTotals.inflow)}</strong>
+                {' · '}Out <strong style={{ color: 'var(--fv-danger)' }}>{formatCompactINR(ledgerTotals.outflow)}</strong>
+                {' · '}Net <strong>{formatCompactINR(ledgerTotals.net)}</strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[12px]">
               {hasLedgerFilters && (
                 <button
                   type="button"
@@ -586,6 +710,24 @@ export function TrendsPage({ trends }: TrendsPageProps) {
                   <RotateCcw className="h-3 w-3" /> Reset Ledger
                 </button>
               )}
+              <select
+                aria-label="Sort ledger transactions"
+                value={`${sortBy}:${sortDir}`}
+                onChange={(e) => {
+                  const [col, dir] = e.target.value.split(':') as [typeof sortBy, typeof sortDir];
+                  setSortBy(col);
+                  setSortDir(dir);
+                }}
+                className="fv-input px-2.5 py-1 text-[12px]"
+              >
+                <option value="date:desc">Sort: Newest Date</option>
+                <option value="date:asc">Sort: Oldest Date</option>
+                <option value="amount:desc">Sort: Highest Amount</option>
+                <option value="amount:asc">Sort: Lowest Amount</option>
+                <option value="merchant:asc">Sort: Merchant A–Z</option>
+                <option value="merchant:desc">Sort: Merchant Z–A</option>
+                <option value="category:asc">Sort: Category A–Z</option>
+              </select>
               <div className="flex items-center gap-2">
                 <span className="text-[var(--fv-ink-muted)]">Show</span>
                 <select
@@ -603,6 +745,24 @@ export function TrendsPage({ trends }: TrendsPageProps) {
                 </select>
               </div>
             </div>
+          </div>
+
+          {ledgerError && (
+            <div className="rounded-lg border border-[var(--fv-danger)]/40 bg-[var(--fv-danger-soft)] px-3 py-2 text-[12px] text-[var(--fv-danger)]">
+              {ledgerError}
+            </div>
+          )}
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--fv-ink-muted)]" />
+            <input
+              type="text"
+              aria-label="Search merchant, description, or category"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Search merchant, description, UPI handle, or category…"
+              className="fv-input w-full py-2 pl-9 pr-3 text-[12.5px]"
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
@@ -661,12 +821,13 @@ export function TrendsPage({ trends }: TrendsPageProps) {
               <option value="MANUAL">Manual Entry</option>
             </select>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2" title={hasCustomDateRange ? 'Year/Month paused while From/To date range is set' : undefined}>
               <select
                 aria-label="Ledger year filter"
+                disabled={hasCustomDateRange}
                 value={ledgerYear}
                 onChange={(e) => setLedgerYear(e.target.value)}
-                className="fv-input px-2.5 py-2 text-[12px]"
+                className="fv-input px-2.5 py-2 text-[12px] disabled:opacity-45"
               >
                 <option value="">All Years</option>
                 {calendarYears.map((y) => (
@@ -676,9 +837,10 @@ export function TrendsPage({ trends }: TrendsPageProps) {
 
               <select
                 aria-label="Ledger month filter"
+                disabled={hasCustomDateRange}
                 value={ledgerMonth}
                 onChange={(e) => setLedgerMonth(e.target.value)}
-                className="fv-input px-2.5 py-2 text-[12px]"
+                className="fv-input px-2.5 py-2 text-[12px] disabled:opacity-45"
               >
                 <option value="">All Months</option>
                 {availableMonths.map((m) => (
@@ -772,13 +934,33 @@ export function TrendsPage({ trends }: TrendsPageProps) {
 
         <div className="max-h-[460px] overflow-auto">
           <table className="w-full text-left text-[12.5px]">
-            <thead className="sticky top-0 bg-[var(--fv-elevated)] text-[10.5px] uppercase tracking-wider text-[var(--fv-ink-muted)]">
+            <thead className="sticky top-0 z-10 bg-[var(--fv-elevated)] text-[10.5px] uppercase tracking-wider text-[var(--fv-ink-muted)]">
               <tr>
-                <th className="whitespace-nowrap px-4 py-3 font-medium">Date</th>
-                <th className="px-3 py-3 font-medium">Merchant</th>
-                <th className="whitespace-nowrap px-3 py-3 font-medium">Category</th>
-                <th className="whitespace-nowrap px-3 py-3 font-medium">Fetched From</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right font-medium">Amount</th>
+                <th className="whitespace-nowrap px-4 py-3 font-medium">
+                  <button type="button" onClick={() => toggleSort('date')} className="inline-flex items-center gap-1 hover:text-[var(--fv-ink)]">
+                    Date {sortIcon('date')}
+                  </button>
+                </th>
+                <th className="px-3 py-3 font-medium">
+                  <button type="button" onClick={() => toggleSort('merchant')} className="inline-flex items-center gap-1 hover:text-[var(--fv-ink)]">
+                    Merchant {sortIcon('merchant')}
+                  </button>
+                </th>
+                <th className="whitespace-nowrap px-3 py-3 font-medium">
+                  <button type="button" onClick={() => toggleSort('category')} className="inline-flex items-center gap-1 hover:text-[var(--fv-ink)]">
+                    Category {sortIcon('category')}
+                  </button>
+                </th>
+                <th className="whitespace-nowrap px-3 py-3 font-medium">
+                  <button type="button" onClick={() => toggleSort('source')} className="inline-flex items-center gap-1 hover:text-[var(--fv-ink)]">
+                    Fetched From {sortIcon('source')}
+                  </button>
+                </th>
+                <th className="whitespace-nowrap px-4 py-3 text-right font-medium">
+                  <button type="button" onClick={() => toggleSort('amount')} className="ml-auto inline-flex items-center gap-1 hover:text-[var(--fv-ink)]">
+                    Amount {sortIcon('amount')}
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--fv-border)] tabular-nums">
@@ -795,8 +977,8 @@ export function TrendsPage({ trends }: TrendsPageProps) {
                     <td className="max-w-[260px] truncate px-3 py-2.5 font-medium text-[var(--fv-ink)]">{t.merchant}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-[var(--fv-ink-secondary)]">{t.category}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-[var(--fv-ink-muted)]">
-                      {t.source_label || humanizeCode(t.source)}
-                      {t.source_label && t.source ? ` (${t.source === 'PDF' ? 'PDF' : t.source === 'EMAIL_BODY' ? 'Mail' : 'Manual'})` : ''}
+                      {t.source_label || (t.source === 'EMAIL_BODY' ? 'Bank Alert' : humanizeCode(t.source))}
+                      {t.source_label && t.source && t.source !== 'EMAIL_BODY' ? ` (${t.source === 'PDF' ? 'PDF' : 'Manual'})` : ''}
                     </td>
                     <td
                       style={{ color: t.txn_type === 'CREDIT' ? 'var(--fv-accent)' : 'var(--fv-danger)' }}

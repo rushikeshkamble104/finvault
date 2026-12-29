@@ -43,7 +43,10 @@ export interface BudgetPlan {
   detectedIncome: number;
   detectedNeeds: number;
   detectedWants: number;
+  detectedUncategorized?: number;
   detectedInvestments: number;
+  categorizedCoveragePct?: number;
+  staleWantsOverrideIgnored?: boolean;
   totalExpenses: number;
   totalOutflow: number;
   cashBalance: number;
@@ -56,10 +59,58 @@ export interface BudgetPlan {
   lineItems: BudgetLineItem[];
 }
 
+export interface SalaryCheckEntry {
+  monthKey: string;
+  checkDate: string;
+  detected: boolean;
+  salaryAmount?: number | null;
+  salaryDate?: string | null;
+  merchant?: string | null;
+  source?: string | null;
+  matchReason?: 'SALARY_MAIL' | 'MONTH_END_CREDIT' | null;
+  status: 'CREDITED' | 'PENDING_MONTH_END' | 'NOT_DETECTED';
+  expectedSalary?: number | null;
+  varianceVsAvg?: number | null;
+  hasPlan?: boolean;
+}
+
+export interface BudgetCategoryRow {
+  category: string;
+  txn_count: number;
+  total: number;
+}
+
+export interface BudgetMonthlyHistoryRow {
+  monthKey: string;
+  salary: number;
+  income: number;
+  needs: number;
+  wants: number;
+  investments: number;
+  expenses: number;
+  outflow: number;
+  savings: number;
+}
+
+export interface DetectedRecurringBudgetItem {
+  category: string;
+  label: string;
+  txn_count: number;
+  amount: number;
+  bucket: 'NEEDS' | 'WANTS' | 'INVESTMENTS';
+}
+
 export interface BudgetSummary {
-  currentBudget: BudgetPlan;
+  currentBudget: BudgetPlan & { cardPaymentsAndTransfers?: number };
   allBudgets: BudgetPlan[];
   availableMonths: Array<{ month_key: string; txn_count: number; has_plan: boolean }>;
+  salaryCheck?: SalaryCheckEntry;
+  salaryHistory?: SalaryCheckEntry[];
+  avgSalary?: number;
+  latestSalary?: SalaryCheckEntry | null;
+  categoryBreakdown?: BudgetCategoryRow[];
+  detectedRecurring?: DetectedRecurringBudgetItem[];
+  monthlyHistory?: BudgetMonthlyHistoryRow[];
   holdingsSnapshot: {
     bank: number;
     fd: number;
@@ -490,6 +541,11 @@ export interface DetectedCard {
   network?: string;
   autoSaved?: boolean;
   source?: string;
+  docCount?: number;
+  lockedCount?: number;
+  parsedCount?: number;
+  minimumDue?: number;
+  dueDate?: string | null;
 }
 
 export interface DetectedBank {

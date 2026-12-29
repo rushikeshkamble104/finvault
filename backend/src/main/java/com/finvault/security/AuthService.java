@@ -52,6 +52,13 @@ public class AuthService {
     ) {
     }
 
+    public record DeleteAccountResult(
+            boolean deleted,
+            boolean isLastUser,
+            List<String> filePathsToDelete
+    ) {
+    }
+
     public boolean hasAnyAccount() {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM app_users", Integer.class);
         return count != null && count > 0;
@@ -295,6 +302,87 @@ public class AuthService {
             jdbc.update("UPDATE user_sessions SET revoked_at = NOW() WHERE revoked_at IS NULL");
         }
         audit.log("SECURITY_LOCKDOWN", actor, "", "Emergency session lockdown triggered");
+    }
+
+    /**
+     * Permanently deletes a user account and all associated financial records after
+     * constant-time password verification and explicit "DELETE" confirmation.
+     * When deleting the final account in the database, also clears shared vault/settings
+     * tables and audit history so no personal metadata remains.
+     */
+    @Transactional
+    public DeleteAccountResult deleteAccount(Long userId, String currentPassword, String confirmation) {
+        if (userId == null) {
+            throw new SecurityException("Sign in required.");
+        }
+        if (confirmation == null || !"DELETE".equalsIgnoreCase(confirmation.trim())) {
+            throw new IllegalArgumentException("Type DELETE to confirm permanent account deletion.");
+        }
+        verifyCurrentPasswordRow(userId, currentPassword);
+
+        Map<String, Object> userRow = jdbc.queryForMap(
+                "SELECT username, email FROM app_users WHERE id = ?",
+                userId
+        );
+        String username = String.valueOf(userRow.get("username"));
+        String email = String.valueOf(userRow.get("email"));
+
+        List<String> filePaths = new ArrayList<>();
+        List<Map<String, Object>> docPaths = jdbc.queryForList(
+                "SELECT file_path_locked, file_path_unlocked FROM documents WHERE user_id = ?",
+                userId
+        );
+        Set<String> seenPaths = new LinkedHashSet<>();
+        for (Map<String, Object> r : docPaths) {
+            Object locked = r.get("file_path_locked");
+            Object unlocked = r.get("file_path_unlocked");
+            if (locked != null && !locked.toString().isBlank()) seenPaths.add(locked.toString().trim());
+            if (unlocked != null && !unlocked.toString().isBlank()) seenPaths.add(unlocked.toString().trim());
+        }
+        filePaths.addAll(seenPaths);
+
+        jdbc.update(
+                "DELETE FROM budget_line_items WHERE plan_id IN (SELECT id FROM budget_plans WHERE user_id = ?)",
+                userId
+        );
+        String[] userScopedTables = {
+                "budget_plans",
+                "gold_holdings",
+                "portfolio_ai_insights",
+                "transactions",
+                "credit_card_cycles",
+                "holdings",
+                "documents",
+                "finance_emails",
+                "sync_jobs",
+                "analysis_jobs",
+                "imap_accounts",
+                "gmail_accounts",
+                "user_vault_records",
+                "user_data_keys",
+                "user_sessions"
+        };
+        for (String table : userScopedTables) {
+            jdbc.update("DELETE FROM " + table + " WHERE user_id = ?", userId);
+        }
+
+        jdbc.update("DELETE FROM app_users WHERE id = ?", userId);
+
+        Integer remainingUsers = jdbc.queryForObject("SELECT COUNT(*) FROM app_users", Integer.class);
+        boolean isLastUser = remainingUsers == null || remainingUsers == 0;
+        if (isLastUser) {
+            jdbc.update("DELETE FROM vault_secrets");
+            jdbc.update("DELETE FROM vault_config");
+            jdbc.update("DELETE FROM app_settings");
+            jdbc.update("DELETE FROM security_audit_logs");
+        } else {
+            jdbc.update(
+                    "DELETE FROM security_audit_logs WHERE LOWER(actor) = LOWER(?) OR LOWER(actor) = LOWER(?)",
+                    email, username
+            );
+        }
+
+        return new DeleteAccountResult(true, isLastUser, filePaths);
     }
 
     @Transactional

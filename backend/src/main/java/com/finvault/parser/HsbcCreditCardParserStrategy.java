@@ -78,14 +78,21 @@ public class HsbcCreditCardParserStrategy implements StatementParserStrategy {
             for (Object pObj : pages) {
                 if (!(pObj instanceof Map<?, ?> pageMap) || pageMap.get("text") == null) continue;
                 String ptxt = pageMap.get("text").toString();
-                if (ptxt.contains("TARIFF SHEET") || ptxt.contains("Loan Summary Table") || ptxt.contains("HOW TO MAKE YOUR PAYMENT")) {
+                if (stmtBuilder.length() > 200
+                        && (ptxt.contains("TARIFF SHEET") || ptxt.contains("Loan Summary Table") || ptxt.contains("HOW TO MAKE YOUR PAYMENT"))) {
                     break;
                 }
                 stmtBuilder.append(ptxt).append("\n");
             }
         }
         String stmtText = stmtBuilder.toString();
-        if (stmtText.isBlank() || !stmtText.toUpperCase().contains("OPENING BALANCE")) {
+        String upperStmt = stmtText.toUpperCase();
+        if (stmtText.isBlank()
+                || (!upperStmt.contains("OPENING BALANCE")
+                && !upperStmt.contains("PREVIOUS BALANCE")
+                && !upperStmt.contains("TOTAL PAYMENT DUE")
+                && !upperStmt.contains("TOTAL AMOUNT DUE")
+                && !upperStmt.contains("HSBC PLATINUM"))) {
             return new ParsedStatement(bankName, productName, periodYm, List.of(), null, List.of());
         }
 

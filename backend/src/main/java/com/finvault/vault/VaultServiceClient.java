@@ -72,6 +72,10 @@ public class VaultServiceClient {
         restClient.post().uri("/api/vault/lock").retrieve().toBodilessEntity();
     }
 
+    public void wipe() {
+        restClient.post().uri("/api/vault/wipe").retrieve().toBodilessEntity();
+    }
+
     public Map<String, Object> encrypt(String plaintext) {
         return restClient.post()
                 .uri("/api/vault/crypto/encrypt")

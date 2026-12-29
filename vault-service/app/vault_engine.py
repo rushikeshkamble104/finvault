@@ -196,6 +196,24 @@ class VaultEngine:
             "dbPath": str(self.db_path),
         }
 
+    def wipe_all(self) -> dict[str, Any]:
+        """Permanently erase all vault config, encrypted secrets, and tracked document metadata."""
+        with self._lock:
+            self._zero_active_key()
+            self._failed_unlocks = 0
+            self._unlock_locked_until = 0.0
+            with self._connect() as conn:
+                conn.execute("DELETE FROM vault_secrets")
+                conn.execute("DELETE FROM vault_documents")
+                conn.execute("DELETE FROM vault_config")
+            # Reclaim freed pages so erased ciphertext/metadata does not linger on disk
+            conn = sqlite3.connect(str(self.db_path), isolation_level=None, check_same_thread=False)
+            try:
+                conn.execute("VACUUM")
+            finally:
+                conn.close()
+            return {"wiped": True, "initialized": False, "unlocked": False}
+
     def initialize(self, passphrase: str) -> dict[str, Any]:
         if not passphrase or len(passphrase) < 8:
             raise ValueError("Master passphrase must be at least 8 characters.")

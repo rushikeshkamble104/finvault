@@ -458,7 +458,7 @@ public class StatementIngestionService {
 
                 List<Map<String, Object>> alerts = jdbc.queryForList(
                         """
-                        SELECT account_id, gmail_message_id, bank_name, subject, body_text, received_at
+                        SELECT user_id, account_id, gmail_message_id, bank_name, subject, body_text, received_at
                         FROM finance_emails
                         WHERE category = 'TXN_ALERT'
                         ORDER BY received_at DESC NULLS LAST
@@ -475,6 +475,7 @@ public class StatementIngestionService {
                             "Checking alert " + aDone + "/" + alertsTotal + " (" + aPct + "%)",
                             aDone, alertsTotal, aPct, jobId
                     );
+                    Long emailUserId = a.get("user_id") != null ? ((Number) a.get("user_id")).longValue() : null;
                     Long acctId = a.get("account_id") != null ? ((Number) a.get("account_id")).longValue() : null;
                     String msgId = (String) a.get("gmail_message_id");
                     String bank = (String) a.get("bank_name");
@@ -485,7 +486,7 @@ public class StatementIngestionService {
                     if ("HSBC".equalsIgnoreCase(bank) && hsbcCoveredUntil != null && !emailDate.isAfter(hsbcCoveredUntil)) {
                         continue;
                     }
-                    if (emailAlertParser.ingestAlertEmail(acctId, msgId, subject, body, emailDate)) {
+                    if (emailAlertParser.ingestAlertEmail(emailUserId, acctId, msgId, subject, body, emailDate)) {
                         alertTxns++;
                     }
                 }
@@ -732,8 +733,22 @@ public class StatementIngestionService {
 
         if (!parsed.holdings().isEmpty()) {
             log.info("Doc {} ({}/{}/{} via {}): {} holdings extracted", docId, bankName, productName, periodYm, strategy.getClass().getSimpleName(), parsed.holdings().size());
+            String safePeriod = periodYm == null ? "" : periodYm.trim();
             boolean isCas = strategy instanceof CasPortfolioParserStrategy;
             if (isCas) {
+                // Only replace CAS holdings when this statement is at least as new as what is already stored
+                String existingCasPeriod = userId != null
+                        ? jdbc.queryForObject(
+                                "SELECT COALESCE(MAX(metadata->>'periodYm'), '') FROM holdings WHERE user_id = ? AND source = 'CAS_PDF'",
+                                String.class, userId)
+                        : jdbc.queryForObject(
+                                "SELECT COALESCE(MAX(metadata->>'periodYm'), '') FROM holdings WHERE user_id IS NULL AND source = 'CAS_PDF'",
+                                String.class);
+                if (existingCasPeriod != null && !existingCasPeriod.isBlank() && !safePeriod.isBlank()
+                        && safePeriod.compareTo(existingCasPeriod) < 0) {
+                    log.info("Skipping older CAS statement ({}) because newer period ({}) is already loaded", safePeriod, existingCasPeriod);
+                    return new int[]{txnsAdded, 0};
+                }
                 if (userId != null) {
                     jdbc.update("DELETE FROM holdings WHERE user_id = ? AND source = 'CAS_PDF'", userId);
                 } else {
@@ -741,25 +756,45 @@ public class StatementIngestionService {
                 }
             }
             String holdingSource = isCas ? "CAS_PDF" : "BANK_PDF";
+            String metaJson = "{\"periodYm\":\"" + safePeriod.replaceAll("[^0-9_-]", "") + "\"}";
             for (StatementParserStrategy.ParsedHolding h : parsed.holdings()) {
                 String acctRef = (h.accountRef() != null && !h.accountRef().isBlank()) ? h.accountRef() : h.name();
+                if (!isCas && !safePeriod.isBlank()) {
+                    String existingPeriod = jdbc.query(
+                            """
+                            SELECT COALESCE(metadata->>'periodYm', '') AS p
+                            FROM holdings
+                            WHERE COALESCE(user_id, 0) = COALESCE(?, 0)
+                              AND asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ?
+                              AND source IN ('CAS_PDF', 'BANK_PDF')
+                            LIMIT 1
+                            """,
+                            rs -> rs.next() ? rs.getString("p") : "",
+                            userId, h.assetType(), h.institution(), acctRef
+                    );
+                    if (existingPeriod != null && !existingPeriod.isBlank() && safePeriod.compareTo(existingPeriod) < 0) {
+                        continue;
+                    }
+                }
                 int updated = jdbc.update(
                         """
                         UPDATE holdings
-                        SET name = ?, current_value = ?, invested_value = ?, source = ?, updated_at = NOW()
+                        SET name = ?, current_value = ?, invested_value = ?, source = ?,
+                            metadata = COALESCE(metadata, '{}'::jsonb) || CAST(? AS jsonb),
+                            updated_at = NOW()
                         WHERE COALESCE(user_id, 0) = COALESCE(?, 0)
                           AND asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ? AND source IN ('CAS_PDF', 'BANK_PDF')
                         """,
-                        h.name(), h.currentValue(), h.investedValue(), holdingSource,
+                        h.name(), h.currentValue(), h.investedValue(), holdingSource, metaJson,
                         userId, h.assetType(), h.institution(), acctRef
                 );
                 if (updated == 0) {
                     jdbc.update(
                             """
-                            INSERT INTO holdings (user_id, asset_type, institution, name, account_ref, current_value, invested_value, source)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            INSERT INTO holdings (user_id, asset_type, institution, name, account_ref, current_value, invested_value, source, metadata)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
                             """,
-                            userId, h.assetType(), h.institution(), h.name(), acctRef, h.currentValue(), h.investedValue(), holdingSource
+                            userId, h.assetType(), h.institution(), h.name(), acctRef, h.currentValue(), h.investedValue(), holdingSource, metaJson
                     );
                     holdingsAdded++;
                 }

@@ -28,7 +28,7 @@ export function ReportsPage({ onDataChanged }: { onDataChanged: () => void }) {
         </div>
       </div>
 
-      {msg && <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-500">{msg}</div>}
+      {msg && <div className="rounded-xl border border-[var(--fv-gold)]/35 bg-[var(--fv-gold-soft)] px-3 py-2 text-[12px] text-[var(--fv-gold)]">{msg}</div>}
       {err && <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500">{err}</div>}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

@@ -7,7 +7,6 @@ import {
   KeyRound,
   Landmark,
   LogOut,
-  Mail,
   PieChart,
   Settings,
   Shield,
@@ -43,11 +42,8 @@ const NAV_GROUPS: Array<{
     ],
   },
   {
-    title: 'Security & Data',
-    items: [
-      { id: 'vault', label: 'Vault', icon: KeyRound },
-      { id: 'sync', label: 'Mail Sync', icon: Mail },
-    ],
+    title: 'Security',
+    items: [{ id: 'vault', label: 'Vault', icon: KeyRound }],
   },
   {
     title: 'Assistant',
@@ -87,8 +83,12 @@ export function Sidebar({ active, onSelect, userName, onSignOut }: SidebarProps)
           className="flex h-[64px] items-center gap-3 border-b px-4"
         >
           <div
-            style={{ backgroundColor: 'var(--fv-accent-soft)', color: 'var(--fv-accent)' }}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--fv-border-strong)]"
+            style={{
+              background: 'var(--fv-btn-primary-bg)',
+              color: 'var(--fv-gold)',
+              boxShadow: '0 4px 12px rgba(158, 42, 71, 0.3)',
+            }}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[rgba(216,177,104,0.35)]"
           >
             <Shield className="h-[18px] w-[18px]" strokeWidth={1.9} />
           </div>
@@ -116,8 +116,13 @@ export function Sidebar({ active, onSelect, userName, onSignOut }: SidebarProps)
                       style={
                         isActive
                           ? {
-                              backgroundColor: isGold ? 'var(--fv-gold-soft)' : 'var(--fv-accent-soft)',
-                              color: isGold ? 'var(--fv-gold)' : 'var(--fv-accent)',
+                              background: isGold
+                                ? 'linear-gradient(90deg, rgba(216, 177, 104, 0.22), rgba(216, 177, 104, 0.08))'
+                                : 'linear-gradient(90deg, rgba(179, 55, 86, 0.28), rgba(123, 30, 52, 0.10))',
+                              color: isGold ? 'var(--fv-gold)' : 'var(--fv-ink)',
+                              boxShadow: isGold
+                                ? 'inset 2.5px 0 0 var(--fv-gold)'
+                                : 'inset 2.5px 0 0 var(--fv-accent)',
                             }
                           : undefined
                       }
@@ -215,7 +220,11 @@ export function Sidebar({ active, onSelect, userName, onSignOut }: SidebarProps)
           className="flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left transition-colors hover:bg-[var(--fv-elevated)]"
         >
           <div
-            style={{ backgroundColor: 'var(--fv-accent)', color: '#FAF9F6' }}
+            style={{
+              background: 'linear-gradient(135deg, #AD3250 0%, #68172B 100%)',
+              color: '#FBF6EF',
+              border: '1px solid rgba(216, 177, 104, 0.42)',
+            }}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold shadow-sm"
           >
             {initials}

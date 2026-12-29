@@ -132,7 +132,7 @@ class StatementParsersTest {
     }
 
     @Test
-    void extractsIdfcConsolidatedAndBomBalances() throws Exception {
+    void extractsIdfcIndividualDepositsWithoutConsolidatedRowsAndBomBalances() throws Exception {
         GenericBankStatementParserStrategy bankParser = new GenericBankStatementParserStrategy();
         Map<String, Object> idfcRaw = Map.of(
                 "pages", List.of(Map.of(
@@ -144,14 +144,21 @@ class StatementParsersTest {
                                 Savings INR 50,000.50 CR Loans NA NA
                                 Fixed Deposit INR 75,000.00 CR
                                 Recurring Deposit INR 25,000.00 CR
+                                Fixed Deposit A/c 109900112233 INR 50,000.00 CR
+                                Recurring Deposit No. 109900445566 INR 25,000.00 CR
                                 SAVINGS ACCOUNT DETAILS FOR A/C : 10200000001
                                 """
                 ))
         );
         var idfcParsed = bankParser.parse(idfcRaw, "Other_Bank", "Bank_Account", "2026_12");
         assertThat(idfcParsed.holdings()).hasSize(3);
+        assertThat(idfcParsed.holdings().get(0).assetType()).isEqualTo("BANK");
         assertThat(idfcParsed.holdings().get(0).currentValue()).isEqualByComparingTo("50000.50");
-        assertThat(idfcParsed.holdings().get(1).currentValue()).isEqualByComparingTo("75000.00");
+        assertThat(idfcParsed.holdings().get(1).assetType()).isEqualTo("FD");
+        assertThat(idfcParsed.holdings().get(1).accountRef()).isEqualTo("109900112233");
+        assertThat(idfcParsed.holdings().get(1).currentValue()).isEqualByComparingTo("50000.00");
+        assertThat(idfcParsed.holdings().get(2).assetType()).isEqualTo("RD");
+        assertThat(idfcParsed.holdings().get(2).accountRef()).isEqualTo("109900445566");
         assertThat(idfcParsed.holdings().get(2).currentValue()).isEqualByComparingTo("25000.00");
 
         Map<String, Object> bomRaw = Map.of(

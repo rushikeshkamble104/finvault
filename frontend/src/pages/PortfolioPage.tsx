@@ -1,4 +1,4 @@
-import { type ComponentType, useMemo, useRef, useState } from 'react';
+import { type ComponentType, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   Bar,
@@ -18,15 +18,19 @@ import {
   Coins,
   Download,
   Edit2,
+  History,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
+  Undo2,
   Upload,
   Wallet,
   X,
 } from 'lucide-react';
-import { api, formatCompactINR, formatINR, humanizeCode } from '../api/client';
+import { api, formatCompactINR, formatINR, humanizeCode, SecurityAuditEvent } from '../api/client';
 import { CardStack } from '../components/CardStack';
 import { PortfolioAiPanel } from '../components/PortfolioAiPanel';
 import MaturityCalendarRaw from '../diy/portfolio/MaturityCalendar';
@@ -66,16 +70,17 @@ interface PortfolioPageProps {
   budgetSummary?: BudgetSummary | null;
   goldSummary?: GoldSummary | null;
   onNavigate?: (section: NavSection) => void;
+  onOpenTrends?: (intent: { category?: string; allTime?: boolean; scrollToLedger?: boolean }) => void;
   onChanged?: () => void;
 }
 
 const COLORS: Record<string, string> = {
-  BANK: '#6B7C8D',
-  FD: '#4E8C6E',
-  RD: '#3D7559',
-  STOCK: '#8B7259',
-  MF: '#C69C4E',
-  GOLD: '#D3AE62',
+  BANK: '#6E839B',
+  FD: '#9E2A47',
+  RD: '#6D1D33',
+  STOCK: '#B87D56',
+  MF: '#D8B168',
+  GOLD: '#E5C47B',
 };
 
 const CATEGORY_LABEL: Record<AssetType, string> = {
@@ -113,10 +118,12 @@ export function PortfolioPage({
   budgetSummary,
   goldSummary,
   onNavigate,
+  onOpenTrends,
   onChanged,
 }: PortfolioPageProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [reviewFocus, setReviewFocus] = useState<'MISSING_RATE' | 'OUTDATED_MATURITY' | 'INCOMPLETE_BASIS' | 'POSSIBLE_DUPLICATE' | null>(null);
   const [sortBy, setSortBy] = useState<'category' | 'value-desc' | 'name' | 'maturity'>('category');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -124,7 +131,26 @@ export function PortfolioPage({
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [busyExcel, setBusyExcel] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [editLogs, setEditLogs] = useState<SecurityAuditEvent[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [aiCmd, setAiCmd] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiResult, setAiResult] = useState<{
+    applied: boolean;
+    previewOnly: boolean;
+    engine: string;
+    elapsedMs: number;
+    summary: string;
+    commandText: string;
+    changes: Array<{ holdingId: number; assetType: string; institution: string; name: string; summary: string }>;
+    ambiguous: Array<{ clause: string; candidates: Array<{ id: number; assetType: string; institution: string; name: string; currentValue: number }> }>;
+    unresolved: string[];
+    undoToken?: string | null;
+  } | null>(null);
+  const [undoing, setUndoing] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const ledgerRef = useRef<HTMLDivElement>(null);
 
   const holdingsNetWorth = Number(summary?.netWorth ?? 0);
   const holdingsInvested = Number(summary?.totalInvested ?? 0);
@@ -184,13 +210,17 @@ export function PortfolioPage({
     () => holdings.filter((h) => h.assetType === 'BANK').reduce((s, h) => s + Number(h.currentValue || 0), 0),
     [holdings]
   );
+  const fdTotal = useMemo(
+    () => holdings.filter((h) => h.assetType === 'FD').reduce((s, h) => s + Number(h.currentValue || 0), 0),
+    [holdings]
+  );
+  const rdTotal = useMemo(
+    () => holdings.filter((h) => h.assetType === 'RD').reduce((s, h) => s + Number(h.currentValue || 0), 0),
+    [holdings]
+  );
   const depositHoldings = useMemo(
     () => holdings.filter((h) => h.assetType === 'FD' || h.assetType === 'RD'),
     [holdings]
-  );
-  const depositTotal = useMemo(
-    () => depositHoldings.reduce((s, h) => s + Number(h.currentValue || 0), 0),
-    [depositHoldings]
   );
   const depositWeightedYield = useMemo(() => {
     let w = 0;
@@ -253,12 +283,20 @@ export function PortfolioPage({
   );
 
   const filteredHoldings = useMemo(() => {
+    const todayIso = new Date().toISOString().slice(0, 10);
     const adapted = holdings.map((h) => ({
       ...h,
       category: CATEGORY_LABEL[h.assetType] || h.assetType,
       bankName: h.institution,
     }));
-    const filtered = filterAssetsForOverview(adapted, { search, category: categoryFilter });
+    let filtered = filterAssetsForOverview(adapted, { search, category: categoryFilter });
+    if (reviewFocus === 'MISSING_RATE') {
+      filtered = filtered.filter((h) => (h.assetType === 'FD' || h.assetType === 'RD') && (!h.interestRate || Number(h.interestRate) <= 0));
+    } else if (reviewFocus === 'OUTDATED_MATURITY') {
+      filtered = filtered.filter((h) => (h.assetType === 'FD' || h.assetType === 'RD') && Boolean(h.maturityDate) && String(h.maturityDate) < todayIso);
+    } else if (reviewFocus === 'INCOMPLETE_BASIS') {
+      filtered = filtered.filter((h) => Number(h.currentValue || 0) <= 0 || Number(h.investedValue || 0) <= 0);
+    }
     if (sortBy === 'value-desc') {
       return [...filtered].sort((a, b) => Number(b.currentValue || 0) - Number(a.currentValue || 0));
     }
@@ -271,7 +309,43 @@ export function PortfolioPage({
       );
     }
     return sortAssetsForOverview(filtered);
-  }, [holdings, search, categoryFilter, sortBy]);
+  }, [holdings, search, categoryFilter, sortBy, reviewFocus]);
+
+  const handleReviewAnomaly = (anomaly: { code: string; title: string; targetSection?: string }) => {
+    if (anomaly.code === 'UNCATEGORIZED_TXNS') {
+      if (onOpenTrends) {
+        onOpenTrends({ category: 'Uncategorized', allTime: true, scrollToLedger: true });
+      } else {
+        onNavigate?.('trends');
+      }
+      return;
+    }
+    if (anomaly.code === 'GOLD_RATE_MISSING' || anomaly.code === 'GOLD_RATE_STALE' || anomaly.targetSection === 'gold') {
+      onNavigate?.('gold');
+      return;
+    }
+    if (
+      anomaly.code === 'MISSING_RATE' ||
+      anomaly.code === 'OUTDATED_MATURITY' ||
+      anomaly.code === 'INCOMPLETE_BASIS' ||
+      anomaly.code === 'POSSIBLE_DUPLICATE'
+    ) {
+      setSearch('');
+      setCategoryFilter('all');
+      setReviewFocus(anomaly.code);
+      window.setTimeout(() => {
+        ledgerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+      return;
+    }
+    if (anomaly.targetSection === 'trends') {
+      onNavigate?.('trends');
+    } else if (anomaly.targetSection && anomaly.targetSection !== 'portfolio') {
+      onNavigate?.(anomaly.targetSection as NavSection);
+    } else {
+      ledgerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const curBudget = budgetSummary?.currentBudget;
 
@@ -321,7 +395,12 @@ export function PortfolioPage({
       };
       if (editingId != null) {
         await api.updateHolding(editingId, payload);
-        flash('ok', `Updated ${payload.name}.`);
+        if (reviewFocus) {
+          setReviewFocus(null);
+          flash('ok', `Updated ${payload.name} — showing all holdings again.`);
+        } else {
+          flash('ok', `Updated ${payload.name}.`);
+        }
       } else {
         await api.createHolding(payload);
         flash('ok', `Added ${payload.name}.`);
@@ -332,6 +411,70 @@ export function PortfolioPage({
       flash('err', err instanceof Error ? err.message : 'Could not save asset.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!reviewFocus || holdings.length === 0) return;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const stillHasIssue = holdings.some((h) => {
+      if (reviewFocus === 'MISSING_RATE') {
+        return (h.assetType === 'FD' || h.assetType === 'RD') && (!h.interestRate || Number(h.interestRate) <= 0);
+      }
+      if (reviewFocus === 'OUTDATED_MATURITY') {
+        return (h.assetType === 'FD' || h.assetType === 'RD') && Boolean(h.maturityDate) && String(h.maturityDate) < todayIso;
+      }
+      if (reviewFocus === 'INCOMPLETE_BASIS') {
+        return Number(h.currentValue || 0) <= 0 || Number(h.investedValue || 0) <= 0;
+      }
+      return true;
+    });
+    if (!stillHasIssue) {
+      setReviewFocus(null);
+    }
+  }, [holdings, reviewFocus]);
+
+  const runAiCommand = async (previewOnly: boolean, holdingIdHint?: number, overrideText?: string) => {
+    const cmdText = (overrideText ?? aiCmd).trim();
+    if (!cmdText) return;
+    setAiBusy(true);
+    try {
+      const res = await api.runHoldingAiCommand(cmdText, { previewOnly, holdingIdHint });
+      setAiResult({ ...res, commandText: cmdText });
+      if (res.applied) {
+        onChanged?.();
+      }
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'AI update failed.');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleUndoAi = async () => {
+    if (!aiResult?.undoToken) return;
+    setUndoing(true);
+    try {
+      const res = await api.undoHoldingAiCommand(aiResult.undoToken);
+      setAiResult((prev) => (prev ? { ...prev, applied: false, undoToken: null, summary: res.summary } : null));
+      onChanged?.();
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Could not undo AI update.');
+    } finally {
+      setUndoing(false);
+    }
+  };
+
+  const openLogs = async () => {
+    setLogsOpen(true);
+    setLogsLoading(true);
+    try {
+      const rows = await api.getHoldingLogs(50);
+      setEditLogs(rows);
+    } catch {
+      setEditLogs([]);
+    } finally {
+      setLogsLoading(false);
     }
   };
 
@@ -397,14 +540,14 @@ export function PortfolioPage({
   return (
     <div className="space-y-6">
       {/* Unified Portfolio Command Header */}
-      <div className="fv-card flex flex-wrap items-center justify-between gap-4 p-5">
+      <div className="fv-hero flex flex-wrap items-center justify-between gap-4 p-6">
         <div>
           <div className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--fv-gold)]">
             Wealth Command Center
           </div>
           <h1 className="mt-0.5 text-[24px] font-semibold tracking-tight text-[var(--fv-ink)]">Portfolio</h1>
           <p className="mt-0.5 text-[12px] text-[var(--fv-ink-muted)]">
-            {mailCount} mail/PDF-synced · {manualCount} manual · {goldSummary?.holdingsCount ?? 0} gold · {cards.length} card{cards.length === 1 ? '' : 's'}
+            {holdings.length} account{holdings.length === 1 ? '' : 's'} · {goldSummary?.holdingsCount ?? 0} gold · {cards.length} card{cards.length === 1 ? '' : 's'}
           </p>
         </div>
 
@@ -472,9 +615,11 @@ export function PortfolioPage({
           sub={
             goldTotalPnl !== 0
               ? `Includes ${formatINR(goldTotalPnl)} gold P&L`
-              : invested > 0
-                ? `${((gain / invested) * 100).toFixed(1)}% vs invested basis`
-                : 'Add holdings to track'
+              : gain === 0 && invested > 0 && invested === netWorth
+                ? 'Edit cost basis on MF / Stocks / Gold to track P&L'
+                : invested > 0
+                  ? `${((gain / invested) * 100).toFixed(1)}% vs invested basis`
+                  : 'Add holdings to track'
           }
         />
         <StatCard
@@ -558,7 +703,14 @@ export function PortfolioPage({
       </div>
 
       {/* Inline AI Intelligence & Suggestions (replaces floating Smart AI button) */}
-      <PortfolioAiPanel holdings={holdings} summary={summary} goldSummary={goldSummary} onNavigate={onNavigate} />
+      <PortfolioAiPanel
+        holdings={holdings}
+        summary={summary}
+        goldSummary={goldSummary}
+        onNavigate={onNavigate}
+        onReviewAnomaly={handleReviewAnomaly}
+        onChanged={onChanged}
+      />
 
       {/* Analytics Grid: Allocation Pie, Category Breakdown + Investments Chart, Maturity Calendar */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_300px]">
@@ -601,16 +753,20 @@ export function PortfolioPage({
             <h2 className="mb-3 text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">
               Category Breakdown
             </h2>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="fv-subcard p-3">
                 <div className="text-[10.5px] text-[var(--fv-ink-muted)]">Bank Balance</div>
                 <div className="tabular-nums mt-1 text-[14px] font-semibold text-[var(--fv-ink)]">{formatCompactINR(bankTotal)}</div>
               </div>
               <div className="fv-subcard p-3">
-                <div className="text-[10.5px] text-[var(--fv-ink-muted)]">FD / RD Total</div>
-                <div className="tabular-nums mt-1 text-[14px] font-semibold text-[var(--fv-ink)]">{formatCompactINR(depositTotal)}</div>
+                <div className="text-[10.5px] text-[var(--fv-ink-muted)]">Fixed Deposits</div>
+                <div className="tabular-nums mt-1 text-[14px] font-semibold text-[var(--fv-ink)]">{formatCompactINR(fdTotal)}</div>
               </div>
-              <div className="fv-subcard col-span-2 p-3 sm:col-span-1">
+              <div className="fv-subcard p-3">
+                <div className="text-[10.5px] text-[var(--fv-ink-muted)]">Recurring Deposits</div>
+                <div className="tabular-nums mt-1 text-[14px] font-semibold text-[var(--fv-ink)]">{formatCompactINR(rdTotal)}</div>
+              </div>
+              <div className="fv-subcard p-3">
                 <div className="text-[10.5px] text-[var(--fv-ink-muted)]">Annual Interest</div>
                 <div className="tabular-nums mt-1 text-[14px] font-semibold text-[var(--fv-accent)]">{formatCompactINR(projectedAnnualInterest)}</div>
               </div>
@@ -636,8 +792,8 @@ export function PortfolioPage({
                       borderRadius: 10,
                     }}
                   />
-                  <Bar dataKey="Invested" fill="#8A8379" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Current" fill="#4E8C6E" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Invested" fill="#7D6B71" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Current" fill="#9E2A47" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -678,8 +834,8 @@ export function PortfolioPage({
                   }}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="Basis" fill="#8A8379" radius={[5, 5, 0, 0]} />
-                <Bar dataKey="Actual" fill="#4E8C6E" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="Basis" fill="#7D6B71" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="Actual" fill="#D8B168" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -687,15 +843,22 @@ export function PortfolioPage({
       )}
 
       {/* Unified Assets & Accounts Ledger */}
-      <div className="fv-card p-5">
+      <div ref={ledgerRef} id="fv-assets-ledger" className="fv-card scroll-mt-5 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-[14px] font-semibold text-[var(--fv-ink)]">Assets &amp; Accounts Ledger</h2>
             <p className="text-[11.5px] text-[var(--fv-ink-muted)]">
-              Combined view of Mail/CAS-synced and manually added accounts.
+              Individual accounts and deposits (FD &amp; RD kept separate). All manual edits are recorded in Edit Logs.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void openLogs()}
+              className="fv-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px]"
+            >
+              <History className="h-3.5 w-3.5" /> Edit Logs
+            </button>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--fv-ink-muted)]" />
               <input
@@ -708,7 +871,10 @@ export function PortfolioPage({
             </div>
             <select
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+              onChange={(e) => {
+                setReviewFocus(null);
+                setCategoryFilter(e.target.value);
+              }}
               className="fv-input px-2.5 py-1.5 text-[12px]"
             >
               {ASSET_FILTER_OPTIONS.map((opt) => (
@@ -730,12 +896,164 @@ export function PortfolioPage({
           </div>
         </div>
 
+        <div className="mt-3 rounded-xl border border-[var(--fv-accent)]/25 bg-[var(--fv-elevated)]/65 p-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runAiCommand(false);
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <div className="flex min-w-[260px] flex-1 items-center gap-2">
+              <Sparkles className="h-4 w-4 shrink-0 text-[var(--fv-accent)]" />
+              <input
+                type="text"
+                aria-label="Quick AI portfolio update command"
+                value={aiCmd}
+                onChange={(e) => setAiCmd(e.target.value)}
+                placeholder='Quick AI Edit — e.g. "update IDFC bank balance to 80000 and target to 500000 and IDFC 50000 FD rate to 7%"'
+                className="fv-input w-full px-3 py-1.5 text-[12px]"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={aiBusy || !aiCmd.trim()}
+              onClick={() => void runAiCommand(true)}
+              className="fv-btn-secondary px-3 py-1.5 text-[12px]"
+            >
+              Preview
+            </button>
+            <button
+              type="submit"
+              disabled={aiBusy || !aiCmd.trim()}
+              className="fv-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px]"
+            >
+              {aiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              {aiBusy ? 'Updating…' : 'Update'}
+            </button>
+          </form>
+
+          {aiResult && (
+            <div className="mt-2.5 space-y-2 rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-3 py-2.5 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-[var(--fv-ink)]">{aiResult.summary}</span>
+                  <span
+                    style={{ backgroundColor: 'var(--fv-accent-soft)', color: 'var(--fv-accent)' }}
+                    className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  >
+                    {aiResult.engine === 'fast-rules'
+                      ? `Instant · ${aiResult.elapsedMs}ms · 0 tokens`
+                      : `${aiResult.engine} · ${aiResult.elapsedMs}ms`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {aiResult.previewOnly && aiResult.changes.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={aiBusy}
+                      onClick={() => void runAiCommand(false, undefined, aiResult.commandText)}
+                      className="fv-btn-primary px-2.5 py-1 text-[11px]"
+                    >
+                      Apply Changes
+                    </button>
+                  )}
+                  {aiResult.undoToken && (
+                    <button
+                      type="button"
+                      disabled={undoing}
+                      onClick={() => void handleUndoAi()}
+                      className="fv-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      {undoing ? 'Reverting…' : 'Undo'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAiResult(null)}
+                    className="text-[11px] text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+
+              {aiResult.changes.length > 0 && (
+                <ul className="space-y-1 text-[11.5px] text-[var(--fv-ink-secondary)]">
+                  {aiResult.changes.map((c) => (
+                    <li key={c.holdingId} className="flex flex-wrap items-center justify-between gap-2 rounded bg-[var(--fv-elevated)]/70 px-2.5 py-1">
+                      <span className="font-medium text-[var(--fv-ink)]">
+                        {c.assetType} · {c.institution} — {c.name}
+                      </span>
+                      <span className="tabular-nums font-mono text-[11px] text-[var(--fv-accent)]">{c.summary}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {aiResult.ambiguous.length > 0 && (
+                <div className="space-y-1.5 text-[11.5px]">
+                  {aiResult.ambiguous.map((a, idx) => (
+                    <div key={idx} className="rounded bg-[var(--fv-gold-soft)]/50 px-2.5 py-2">
+                      <div className="mb-1 text-[var(--fv-gold)]">Multiple matches for “{a.clause}” — choose one:</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {a.candidates.map((cand) => (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            onClick={() => void runAiCommand(aiResult.previewOnly, cand.id, a.clause)}
+                            className="fv-btn-secondary px-2 py-1 text-[11px]"
+                          >
+                            {cand.assetType} · {cand.institution} — {cand.name} ({formatINR(cand.currentValue)})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {aiResult.unresolved.length > 0 && (
+                <div className="text-[11px] text-[var(--fv-ink-muted)]">
+                  Could not match: {aiResult.unresolved.join(' · ')}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {reviewFocus && (
+          <div
+            style={{
+              backgroundColor: 'var(--fv-gold-soft)',
+              borderColor: 'color-mix(in srgb, var(--fv-gold) 35%, transparent)',
+              color: 'var(--fv-gold)',
+            }}
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-[12px]"
+          >
+            <span>
+              {reviewFocus === 'MISSING_RATE' && 'Showing FD/RD deposit(s) missing an interest rate — click the Edit icon on a row to add its p.a. rate.'}
+              {reviewFocus === 'OUTDATED_MATURITY' && 'Showing FD/RD deposit(s) past maturity date — review renewal date or close.'}
+              {reviewFocus === 'INCOMPLETE_BASIS' && 'Showing holding(s) with zero current or invested value.'}
+              {reviewFocus === 'POSSIBLE_DUPLICATE' && 'Reviewing all holdings for possible duplicate mail/manual entries.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReviewFocus(null)}
+              className="font-semibold underline underline-offset-2 hover:opacity-80"
+            >
+              Show all
+            </button>
+          </div>
+        )}
+
         <div className="mt-4 overflow-x-auto">
           {filteredHoldings.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--fv-border-strong)] p-8 text-center">
               <p className="text-[13px] font-medium text-[var(--fv-ink)]">No matching assets yet.</p>
               <p className="mt-1 text-[12px] text-[var(--fv-ink-muted)]">
-                Sync bank/CAS statements via Mail Sync, import an Excel workbook, or click Add Asset.
+                Sync bank/CAS statements via Settings → Mail Sync, import an Excel workbook, or click Add Asset.
               </p>
               <div className="mt-3 flex flex-wrap justify-center gap-2">
                 <button type="button" onClick={openAdd} className="fv-btn-primary px-3.5 py-1.5 text-[12px]">
@@ -744,13 +1062,12 @@ export function PortfolioPage({
               </div>
             </div>
           ) : (
-            <table className="w-full min-w-[720px] border-collapse text-left text-[12.5px]">
+            <table className="w-full min-w-[660px] border-collapse text-left text-[12.5px]">
               <thead>
                 <tr className="border-b border-[var(--fv-border)] text-[11px] uppercase tracking-[0.06em] text-[var(--fv-ink-muted)]">
                   <th className="py-2.5 pr-3">Account / Holding</th>
                   <th className="py-2.5 pr-3">Institution</th>
                   <th className="py-2.5 pr-3">Type</th>
-                  <th className="py-2.5 pr-3">Source</th>
                   <th className="py-2.5 pr-3 text-right">Basis / Target</th>
                   <th className="py-2.5 pr-3 text-right">Current Value</th>
                   <th className="py-2.5 pr-3 text-right">Rate / Maturity</th>
@@ -759,7 +1076,11 @@ export function PortfolioPage({
               </thead>
               <tbody>
                 {filteredHoldings.map((h) => (
-                  <tr key={h.id} className="border-b border-[var(--fv-border)]/70 transition-colors hover:bg-[var(--fv-elevated)]/60">
+                  <tr
+                    key={h.id}
+                    style={reviewFocus ? { backgroundColor: 'color-mix(in srgb, var(--fv-gold-soft) 45%, transparent)' } : undefined}
+                    className="border-b border-[var(--fv-border)]/70 transition-colors hover:bg-[var(--fv-elevated)]/60"
+                  >
                     <td className="py-2.5 pr-3 font-medium text-[var(--fv-ink)]">{h.name}</td>
                     <td className="py-2.5 pr-3 text-[var(--fv-ink-secondary)]">{h.institution}</td>
                     <td className="py-2.5 pr-3">
@@ -769,17 +1090,6 @@ export function PortfolioPage({
                       >
                         <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS[h.assetType] ?? '#8A8379' }} />
                         {h.assetType}
-                      </span>
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
-                        style={{
-                          backgroundColor: h.source === 'MANUAL' ? 'var(--fv-gold-soft)' : 'var(--fv-accent-soft)',
-                          color: h.source === 'MANUAL' ? 'var(--fv-gold)' : 'var(--fv-accent)',
-                        }}
-                      >
-                        {humanizeCode(h.source)}
                       </span>
                     </td>
                     <td className="tabular-nums py-2.5 pr-3 text-right text-[var(--fv-ink-secondary)]">
@@ -821,6 +1131,70 @@ export function PortfolioPage({
       </div>
 
       {cards.length > 0 && <CardStack cards={cards} title="Credit Cards" />}
+
+      {/* Manual Edit Audit Log Modal */}
+      {logsOpen && (
+        <div className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+          <div className="fv-card animate-modal-pop w-full max-w-2xl p-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-[16px] font-semibold text-[var(--fv-ink)]">Asset Edit History</h3>
+                <p className="text-[11.5px] text-[var(--fv-ink-muted)]">
+                  Recorded manual additions, edits, and deletions on your accounts &amp; holdings.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLogsOpen(false)}
+                className="rounded-lg p-1 text-[var(--fv-ink-muted)] hover:bg-[var(--fv-elevated)] hover:text-[var(--fv-ink)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 max-h-[60vh] overflow-y-auto">
+              {logsLoading ? (
+                <p className="py-8 text-center text-[12.5px] text-[var(--fv-ink-muted)]">Loading edit history…</p>
+              ) : editLogs.length === 0 ? (
+                <p className="py-8 text-center text-[12.5px] text-[var(--fv-ink-muted)]">
+                  No manual edits logged yet. Every Add, Edit, or Delete action will appear here automatically.
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--fv-border)]/70">
+                  {editLogs.map((log) => (
+                    <div key={log.id} className="flex flex-col gap-1 py-2.5 text-[12px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                          style={{
+                            backgroundColor:
+                              log.event_type === 'HOLDING_DELETED'
+                                ? 'var(--fv-danger-soft)'
+                                : log.event_type === 'HOLDING_CREATED'
+                                  ? 'var(--fv-accent-soft)'
+                                  : 'var(--fv-gold-soft)',
+                            color:
+                              log.event_type === 'HOLDING_DELETED'
+                                ? 'var(--fv-danger)'
+                                : log.event_type === 'HOLDING_CREATED'
+                                  ? 'var(--fv-accent)'
+                                  : 'var(--fv-gold)',
+                          }}
+                        >
+                          {log.event_type.replace('HOLDING_', '')}
+                        </span>
+                        <span className="tabular-nums text-[11px] text-[var(--fv-ink-muted)]">
+                          {new Date(log.created_at).toLocaleString('en-IN')} · {log.client_mode || 'WEB'}
+                        </span>
+                      </div>
+                      <div className="text-[var(--fv-ink)]">{log.detail}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add / Edit Asset Modal */}
       {modalOpen && (

@@ -118,7 +118,7 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                 formatter={(val: number) => formatINR(val)}
                 contentStyle={{ backgroundColor: 'var(--fv-tooltip-bg)', borderColor: 'var(--fv-tooltip-border)', borderRadius: 10 }}
               />
-              <Bar dataKey="value" name="Value" fill="#4E8C6E" radius={[6, 6, 0, 0]} />
+              <Bar dataKey="value" name="Value" fill="#9E2A47" radius={[6, 6, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>

@@ -248,6 +248,86 @@ public class AuthController {
         return ResponseEntity.ok(Map.of("lockedDown", true));
     }
 
+    @PostMapping("/security/delete-account")
+    public ResponseEntity<?> deleteAccount(
+            @RequestBody DeleteAccountRequest req,
+            HttpServletRequest httpReq,
+            HttpServletResponse httpResp
+    ) {
+        AuthService.SessionPrincipal principal = (AuthService.SessionPrincipal) httpReq.getAttribute(AuthFilter.PRINCIPAL_ATTR);
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Sign in required."));
+        }
+        try {
+            AuthService.DeleteAccountResult res = authService.deleteAccount(
+                    principal.userId(),
+                    req.currentPassword(),
+                    req.confirmation()
+            );
+            int filesRemoved;
+            boolean vaultWiped;
+            if (res.isLastUser()) {
+                vaultWiped = vaultCrypto.wipeVault();
+                filesRemoved = wipeStorageRootContents();
+            } else {
+                vaultCrypto.lockVault();
+                vaultWiped = false;
+                filesRemoved = deleteFilesInsideRoot(res.filePathsToDelete());
+            }
+            clearCookie(httpResp);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("deleted", true);
+            body.put("isLastUser", res.isLastUser());
+            body.put("filesRemoved", filesRemoved);
+            body.put("vaultWiped", vaultWiped);
+            return ResponseEntity.ok(body);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        } catch (SecurityException e) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    private int wipeStorageRootContents() {
+        int removed = 0;
+        try {
+            Path root = storageService.getRootPath().toRealPath();
+            List<Path> toDelete;
+            try (var walk = Files.walk(root)) {
+                toDelete = walk
+                        .filter(p -> !p.equals(root))
+                        .sorted(Comparator.reverseOrder())
+                        .toList();
+            }
+            for (Path p : toDelete) {
+                try {
+                    Path safe = storageService.assertInsideRoot(p);
+                    if (!safe.equals(root) && Files.deleteIfExists(safe)) {
+                        removed++;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return removed;
+    }
+
+    private int deleteFilesInsideRoot(List<String> paths) {
+        int removed = 0;
+        for (String raw : paths) {
+            if (raw == null || raw.isBlank()) continue;
+            try {
+                Path safe = storageService.assertInsideRoot(Path.of(raw));
+                if (Files.isRegularFile(safe) && Files.deleteIfExists(safe)) {
+                    removed++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return removed;
+    }
+
     @GetMapping("/security/audit")
     public List<Map<String, Object>> auditLog(@RequestParam(defaultValue = "40") int limit) {
         return audit.recent(limit);
@@ -350,5 +430,8 @@ public class AuthController {
     }
 
     public record ChangePasswordRequest(String currentPassword, String newPassword) {
+    }
+
+    public record DeleteAccountRequest(String currentPassword, String confirmation) {
     }
 }

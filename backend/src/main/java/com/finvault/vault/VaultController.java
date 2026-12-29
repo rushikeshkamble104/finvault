@@ -291,13 +291,15 @@ public class VaultController {
     }
 
     @PostMapping("/scan-from-mail")
-    public Map<String, Object> scanFromMail() {
-        return discoveryService.scanAndReconcileVault();
+    public Map<String, Object> scanFromMail(HttpServletRequest req) {
+        Long userId = com.finvault.security.AuthController.extractUserId(req).orElse(null);
+        return discoveryService.scanAndReconcileVault(userId);
     }
 
     @GetMapping("/detected-banks")
-    public List<Map<String, Object>> detectedBanks() {
-        return discoveryService.discoverBanks();
+    public List<Map<String, Object>> detectedBanks(HttpServletRequest req) {
+        Long userId = com.finvault.security.AuthController.extractUserId(req).orElse(null);
+        return discoveryService.discoverBanks(userId);
     }
 
     @GetMapping("/documents")
@@ -320,13 +322,19 @@ public class VaultController {
     }
 
     @PostMapping("/documents/sync")
-    public Map<String, Object> syncVaultDocuments() {
-        return Map.of("synced", discoveryService.syncAllDocumentsToVaultDb());
+    public Map<String, Object> syncVaultDocuments(HttpServletRequest req) {
+        Long userId = com.finvault.security.AuthController.extractUserId(req).orElse(null);
+        return Map.of("synced", discoveryService.syncAllDocumentsToVaultDb(userId));
+    }
+
+    public List<Map<String, Object>> detectedCardsFromStatements() {
+        return discoveryService.discoverCreditCards();
     }
 
     @GetMapping("/detected-cards")
-    public List<Map<String, Object>> detectedCardsFromStatements() {
-        return discoveryService.discoverCreditCards();
+    public List<Map<String, Object>> detectedCardsFromStatements(HttpServletRequest req) {
+        Long userId = com.finvault.security.AuthController.extractUserId(req).orElse(null);
+        return discoveryService.discoverCreditCards(userId);
     }
 
     private Map<String, Object> summarizeSecret(String json) {

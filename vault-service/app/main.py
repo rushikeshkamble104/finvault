@@ -126,6 +126,11 @@ def lock_vault() -> dict[str, Any]:
     return engine.lock()
 
 
+@app.post("/api/vault/wipe")
+def wipe_vault() -> dict[str, Any]:
+    return engine.wipe_all()
+
+
 @app.get("/api/vault/readiness")
 def readiness() -> dict[str, Any]:
     return engine.readiness()

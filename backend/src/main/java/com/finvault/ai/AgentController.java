@@ -41,6 +41,13 @@ public class AgentController {
         return ResponseEntity.accepted().body(backgroundAi.triggerAsync(userId));
     }
 
+    @PostMapping("/portfolio-insights/stop")
+    public ResponseEntity<Map<String, Object>> stopPortfolioInsights(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq)
+                .orElseThrow(() -> new SecurityException("Authentication required."));
+        return ResponseEntity.ok(backgroundAi.stopAudit(userId));
+    }
+
     @PostMapping("/portfolio-insights/apply-fix")
     public ResponseEntity<?> applyPortfolioFix(@RequestBody Map<String, Object> body, HttpServletRequest httpReq) {
         Long userId = AuthController.extractUserId(httpReq)
