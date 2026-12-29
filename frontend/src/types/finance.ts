@@ -177,6 +177,7 @@ export interface GoldSummary {
   netWeightGrams: number;
   goldOnlyCostBasis: number;
   sellProceeds: number;
+  matchedSellProceeds?: number;
   allInOutlay: number;
   totalMakingCharges: number;
   totalGst: number;

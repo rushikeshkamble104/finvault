@@ -157,7 +157,7 @@ export function PortfolioPage({
   const goldCurrentValue = Number(goldSummary?.currentValue ?? 0);
   const goldActiveBasis =
     Number(goldSummary?.netWeightGrams ?? 0) > 0
-      ? Math.max(0, Number(goldSummary?.goldOnlyCostBasis ?? 0) - Number(goldSummary?.sellProceeds ?? 0))
+      ? Math.max(0, Number(goldSummary?.goldOnlyCostBasis ?? 0) - Number(goldSummary?.matchedSellProceeds ?? goldSummary?.sellProceeds ?? 0))
       : 0;
   const goldTotalPnl =
     goldSummary?.profitLoss !== null && goldSummary?.profitLoss !== undefined
@@ -507,7 +507,7 @@ export function PortfolioPage({
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array' });
-      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const sheet = wb.Sheets['Holdings & Assets'] ?? wb.Sheets[wb.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
       let count = 0;
       for (const r of rows) {
@@ -575,9 +575,10 @@ export function PortfolioPage({
             type="button"
             disabled={busyExcel}
             onClick={handleExportExcel}
+            title="Export Holdings, Gold Inventory & Summary to Excel"
             className="fv-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-[12.5px]"
           >
-            <Download className="h-3.5 w-3.5" /> Export
+            <Download className="h-3.5 w-3.5" /> Export Excel
           </button>
           <button
             type="button"

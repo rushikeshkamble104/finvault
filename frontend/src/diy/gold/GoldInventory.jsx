@@ -10,6 +10,7 @@ import {
   tryUnlockPersistedVault,
 } from '../apiBridge';
 import { parseGoldWorkbook, planGoldImport } from '../utils/goldImport';
+import { exportGoldInventoryExcel } from '../utils/goldExport';
 import {
   CartesianGrid,
   Cell,
@@ -589,6 +590,24 @@ export default function GoldInventory() {
       setStatus({ state: 'ok', message: 'Full receipt Excel template downloaded.' });
     } catch (error) {
       setStatus({ state: 'error', message: error.message || 'Could not download the template.' });
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (!valuedHoldings.length) {
+      setStatus({ state: 'error', message: 'No saved gold holdings to export.' });
+      return;
+    }
+    try {
+      const filename = exportGoldInventoryExcel({
+        holdings: valuedHoldings,
+        totals,
+        rates,
+        filenamePrefix: 'finvault_gold_inventory',
+      });
+      setStatus({ state: 'ok', message: `Exported ${valuedHoldings.length} gold holding${valuedHoldings.length === 1 ? '' : 's'} to ${filename}.` });
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message || 'Could not export gold inventory.' });
     }
   };
 
@@ -1279,6 +1298,14 @@ export default function GoldInventory() {
             disabled={!userId}
           >
             Add a holding
+          </button>
+          <button
+            className="gold-btn gold-hero-ghost"
+            type="button"
+            onClick={handleExportExcel}
+            disabled={valuedHoldings.length === 0}
+          >
+            Export Excel
           </button>
           <button
             className="gold-btn gold-hero-ghost"

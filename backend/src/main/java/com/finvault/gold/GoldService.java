@@ -283,6 +283,13 @@ public class GoldService {
         return result;
     }
 
+    private static String normalizePurityKey(String purity) {
+        if (purity == null || purity.isBlank()) return "UNKNOWN";
+        String key = purity.trim().toUpperCase(Locale.ROOT).replaceAll("[\\s().%_-]", "");
+        if ("995".equals(key) || "9950".equals(key)) return "24K995";
+        return key.isEmpty() ? "UNKNOWN" : key;
+    }
+
     public Map<String, Object> getUserGoldSummary(Long userId) {
         List<GoldResponse> goldHoldings = getUserGoldHoldings(userId);
         Map<String, BigDecimal> rates = Map.of();
@@ -292,15 +299,17 @@ public class GoldService {
         BigDecimal soldWeight = BigDecimal.ZERO;
         BigDecimal totalPurchaseAmount = BigDecimal.ZERO;
         BigDecimal totalSellProceeds = BigDecimal.ZERO;
+        BigDecimal matchedSellProceeds = BigDecimal.ZERO;
         Map<String, BigDecimal> netWeightByPurity = new LinkedHashMap<>();
-        boolean completeValuation = true;
+        Map<String, BigDecimal> boughtWeightByPurity = new LinkedHashMap<>();
+        int buyCount = 0;
+        int buyValued = 0;
         boolean completePurchaseBasis = true;
 
         for (GoldResponse gold : goldHoldings) {
             boolean isSell = "SELL".equalsIgnoreCase(gold.getTransactionType());
-            String purityKey = gold.getPurity() == null ? "UNKNOWN" : gold.getPurity().trim().toUpperCase(Locale.ROOT);
+            String purityKey = normalizePurityKey(gold.getPurity());
             BigDecimal weight = gold.getPurchaseWeightGrams() == null ? BigDecimal.ZERO : gold.getPurchaseWeightGrams();
-            if (gold.getCurrentGoldRate() == null) completeValuation = false;
             if (isSell) {
                 soldWeight = soldWeight.add(weight);
                 netWeightByPurity.merge(purityKey, weight.negate(), BigDecimal::add);
@@ -308,7 +317,10 @@ public class GoldService {
                     totalSellProceeds = totalSellProceeds.add(gold.getPurchaseAmount());
                 }
             } else {
+                buyCount++;
+                if (gold.getCurrentGoldRate() != null) buyValued++;
                 boughtWeight = boughtWeight.add(weight);
+                boughtWeightByPurity.merge(purityKey, weight, BigDecimal::add);
                 netWeightByPurity.merge(purityKey, weight, BigDecimal::add);
                 if (gold.getPurchaseAmount() == null || gold.getPurchaseAmount().compareTo(BigDecimal.ZERO) <= 0) {
                     completePurchaseBasis = false;
@@ -317,6 +329,17 @@ public class GoldService {
                 }
             }
         }
+        // Only offset P&L with SELL proceeds for purities that also have BUY records.
+        for (GoldResponse gold : goldHoldings) {
+            if (!"SELL".equalsIgnoreCase(gold.getTransactionType())) continue;
+            if (gold.getPurchaseAmount() == null || gold.getPurchaseAmount().compareTo(BigDecimal.ZERO) <= 0) continue;
+            String purityKey = normalizePurityKey(gold.getPurity());
+            if (boughtWeightByPurity.getOrDefault(purityKey, BigDecimal.ZERO).compareTo(BigDecimal.ZERO) > 0) {
+                matchedSellProceeds = matchedSellProceeds.add(gold.getPurchaseAmount());
+            }
+        }
+
+        boolean completeValuation = buyCount > 0 && buyValued == buyCount;
         BigDecimal totalWeight = boughtWeight.subtract(soldWeight);
         BigDecimal totalCurrentValue = BigDecimal.ZERO;
         if (completeValuation) {
@@ -330,7 +353,7 @@ public class GoldService {
         }
         boolean completeFinancialSummary = completeValuation && completePurchaseBasis;
         BigDecimal totalProfitLoss = completeFinancialSummary
-                ? totalCurrentValue.add(totalSellProceeds).subtract(totalPurchaseAmount) : null;
+                ? totalCurrentValue.add(matchedSellProceeds).subtract(totalPurchaseAmount) : null;
         BigDecimal overallPct = (completeFinancialSummary && totalPurchaseAmount.compareTo(BigDecimal.ZERO) > 0)
                 ? totalProfitLoss.divide(totalPurchaseAmount, 4, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
                 : null;
@@ -341,13 +364,14 @@ public class GoldService {
         summary.put("grossBoughtWeightGrams", boughtWeight);
         summary.put("totalSoldWeightGrams", soldWeight);
         summary.put("totalSellProceeds", totalSellProceeds);
+        summary.put("matchedSellProceeds", matchedSellProceeds);
         summary.put("totalPurchaseAmount", completePurchaseBasis ? totalPurchaseAmount : null);
         summary.put("totalCurrentValue", completeValuation ? totalCurrentValue : null);
         summary.put("totalProfitLoss", totalProfitLoss);
         summary.put("overallProfitLossPercentage", overallPct);
         summary.put("valuationAvailable", completeValuation);
         summary.put("purchaseBasisAvailable", completePurchaseBasis);
-        summary.put("unpricedCount", goldHoldings.stream().filter(g -> g.getCurrentGoldRate() == null).count());
+        summary.put("unpricedCount", buyCount - buyValued);
         return summary;
     }
 
@@ -364,8 +388,10 @@ public class GoldService {
         Map<String, BigDecimal> byPurityVal = new LinkedHashMap<>();
         for (GoldResponse h : items) {
             if (!Boolean.TRUE.equals(h.getUserVerified())) unverified++;
-            if (h.getMakingCharges() != null) making = making.add(h.getMakingCharges());
-            if (h.getGstAmount() != null) gst = gst.add(h.getGstAmount());
+            if (!"SELL".equalsIgnoreCase(h.getTransactionType())) {
+                if (h.getMakingCharges() != null) making = making.add(h.getMakingCharges());
+                if (h.getGstAmount() != null) gst = gst.add(h.getGstAmount());
+            }
             BigDecimal g = h.getPurchaseWeightGrams() != null ? h.getPurchaseWeightGrams() : BigDecimal.ZERO;
             String purity = h.getPurity() != null ? h.getPurity() : "24K";
             if ("SELL".equalsIgnoreCase(h.getTransactionType())) {
@@ -376,6 +402,7 @@ public class GoldService {
             }
         }
         BigDecimal cost = diy.get("totalPurchaseAmount") instanceof BigDecimal b ? b : BigDecimal.ZERO;
+        BigDecimal matchedSell = diy.get("matchedSellProceeds") instanceof BigDecimal b ? b : BigDecimal.ZERO;
         BigDecimal allInOutlay = cost.add(making).add(gst);
         BigDecimal curVal = diy.get("totalCurrentValue") instanceof BigDecimal b ? b : null;
 
@@ -387,13 +414,14 @@ public class GoldService {
         out.put("netWeightGrams", diy.get("totalWeightGrams"));
         out.put("goldOnlyCostBasis", cost);
         out.put("sellProceeds", diy.get("totalSellProceeds"));
+        out.put("matchedSellProceeds", matchedSell);
         out.put("allInOutlay", allInOutlay);
         out.put("totalMakingCharges", making);
         out.put("totalGst", gst);
         out.put("currentValue", curVal);
         out.put("profitLoss", diy.get("totalProfitLoss"));
         out.put("profitLossPercentage", diy.get("overallProfitLossPercentage"));
-        out.put("allInProfitLoss", curVal != null ? curVal.subtract(allInOutlay) : null);
+        out.put("allInProfitLoss", curVal != null ? curVal.add(matchedSell).subtract(allInOutlay) : null);
         out.put("completeValuation", Boolean.TRUE.equals(diy.get("valuationAvailable")) && !items.isEmpty());
         out.put("completeCostBasis", Boolean.TRUE.equals(diy.get("purchaseBasisAvailable")));
         out.put("purityBreakdown", byPurityGrams.entrySet().stream()
