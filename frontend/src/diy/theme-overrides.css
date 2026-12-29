@@ -31,8 +31,8 @@ html.dark .gold-inventory-page {
   --gold-accent: var(--fv-gold);
   --gold-accent-hover: var(--fv-gold);
   --gold-accent-soft: var(--fv-gold-soft);
-  --gold-positive: var(--fv-accent);
-  --gold-positive-bg: var(--fv-accent-soft);
+  --gold-positive: var(--fv-profit);
+  --gold-positive-bg: var(--fv-profit-soft);
   --gold-negative: var(--fv-danger);
   --gold-negative-bg: var(--fv-danger-soft);
   --gold-warning: var(--fv-warn);
@@ -444,8 +444,8 @@ html.dark .bt-workspace {
   --tool-text-secondary: var(--fv-ink-secondary);
   --tool-text-muted: var(--fv-ink-muted);
   --tool-shadow: var(--fv-shadow-card);
-  --tool-positive: var(--fv-accent);
-  --tool-positive-bg: var(--fv-accent-soft);
+  --tool-positive: var(--fv-profit);
+  --tool-positive-bg: var(--fv-profit-soft);
   --tool-negative: var(--fv-danger);
   --tool-negative-bg: var(--fv-danger-soft);
   --tool-warning: var(--fv-warn);

@@ -69,7 +69,6 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
   const [elapsedSec, setElapsedSec] = useState(0);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [fixNotice, setFixNotice] = useState<string | null>(null);
-  const autoTriggeredRef = useRef(false);
   const runStartMsRef = useRef<number | null>(null);
 
   const loadBg = useCallback(async () => {
@@ -111,21 +110,11 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
     }
   }, [loadBg]);
 
+  // Load persisted intelligence on mount WITHOUT auto-starting Ollama on unlock.
+  // Analysis runs strictly after Mail Sync completes or when the user clicks "Analyze Portfolio".
   useEffect(() => {
-    loadBg().then((data) => {
-      if (
-        data &&
-        data.isStale &&
-        data.status !== 'RUNNING' &&
-        data.status !== 'STOPPED' &&
-        data.status !== 'FAILED' &&
-        !autoTriggeredRef.current
-      ) {
-        autoTriggeredRef.current = true;
-        startBgAudit();
-      }
-    });
-  }, [loadBg, startBgAudit]);
+    void loadBg();
+  }, [loadBg]);
 
   // Live poll and elapsed timer while background local AI audit is RUNNING
   useEffect(() => {
@@ -355,7 +344,7 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
   const running = bg?.status === 'RUNNING';
   const stopped = bg?.status === 'STOPPED';
   const displayedPct = running
-    ? (bg.progressPct === 70 ? Math.min(91, 70 + Math.floor(elapsedSec * 0.8)) : bg.progressPct)
+    ? (bg.progressPct === 20 ? Math.min(92, 20 + Math.floor(elapsedSec * 2.0)) : bg.progressPct)
     : bg?.progressPct ?? 0;
 
   // Live-filter stale persisted anomalies against current holdings so resolved items disappear immediately

@@ -1,5 +1,6 @@
 package com.finvault.gmail;
 
+import com.finvault.ai.PortfolioBackgroundAiService;
 import com.finvault.parser.EmailAlertParserService;
 import com.finvault.parser.StatementIngestionService;
 import com.finvault.security.AuthService;
@@ -29,6 +30,7 @@ public class LocalMailboxSyncService {
     private final EmailAlertParserService emailAlertParser;
     private final FinanceEmailSupport emailSupport;
     private final AuthService authService;
+    private final PortfolioBackgroundAiService backgroundAi;
     private final JdbcTemplate jdbc;
     private final ExecutorService importExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService progressPoller = Executors.newSingleThreadScheduledExecutor();
@@ -40,6 +42,7 @@ public class LocalMailboxSyncService {
             EmailAlertParserService emailAlertParser,
             FinanceEmailSupport emailSupport,
             AuthService authService,
+            PortfolioBackgroundAiService backgroundAi,
             JdbcTemplate jdbc
     ) {
         this.workerClient = workerClient;
@@ -47,6 +50,7 @@ public class LocalMailboxSyncService {
         this.emailAlertParser = emailAlertParser;
         this.emailSupport = emailSupport;
         this.authService = authService;
+        this.backgroundAi = backgroundAi;
         this.jdbc = jdbc;
     }
 
@@ -305,6 +309,9 @@ public class LocalMailboxSyncService {
                         scanned, Math.max(scanned, finalTotal == 1 && scanned == 0 ? 0 : finalTotal),
                         pdfsSaved, emailsParsed, txnsInserted, jobId
                 );
+                if (userId != null && (txnsInserted > 0 || pdfsSaved > 0)) {
+                    backgroundAi.triggerAsync(userId);
+                }
             }
         } catch (Exception ex) {
             pollerTask.cancel(false);

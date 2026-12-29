@@ -1,5 +1,6 @@
 package com.finvault.gmail;
 
+import com.finvault.ai.PortfolioBackgroundAiService;
 import com.finvault.parser.EmailAlertParserService;
 import com.finvault.parser.StatementIngestionService;
 import com.finvault.security.AuthService;
@@ -39,6 +40,7 @@ public class GmailSyncService {
     private final EmailAlertParserService emailAlertParser;
     private final FinanceEmailSupport emailSupport;
     private final AuthService authService;
+    private final PortfolioBackgroundAiService backgroundAi;
     private final JdbcTemplate jdbc;
     private final RestClient restClient;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
@@ -49,6 +51,7 @@ public class GmailSyncService {
             EmailAlertParserService emailAlertParser,
             FinanceEmailSupport emailSupport,
             AuthService authService,
+            PortfolioBackgroundAiService backgroundAi,
             JdbcTemplate jdbc,
             RestClient.Builder restClientBuilder
     ) {
@@ -57,6 +60,7 @@ public class GmailSyncService {
         this.emailAlertParser = emailAlertParser;
         this.emailSupport = emailSupport;
         this.authService = authService;
+        this.backgroundAi = backgroundAi;
         this.jdbc = jdbc;
         this.restClient = restClientBuilder.build();
     }
@@ -238,6 +242,9 @@ public class GmailSyncService {
                         """,
                         scanned, scanned, pdfsSaved, emailsParsed, txnsInserted, jobId
                 );
+            }
+            if (userId != null && (txnsInserted > 0 || pdfsSaved > 0)) {
+                backgroundAi.triggerAsync(userId);
             }
         } catch (Exception ex) {
             if (jobId != null) {

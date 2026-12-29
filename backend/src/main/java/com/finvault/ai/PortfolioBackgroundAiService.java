@@ -128,9 +128,20 @@ public class PortfolioBackgroundAiService {
         out.put("ollamaAvailable", ollamaUp);
         out.put("detectedModel", activeModel);
         out.put("isStale", isStale);
+        List<Map<String, Object>> liveAnomalies = new ArrayList<>();
+        for (Map<String, Object> a : parseListJson(r.get("anomalies_json"))) {
+            if (!"UNCATEGORIZED_TXNS".equals(a.get("code"))) {
+                liveAnomalies.add(a);
+            }
+        }
+        Map<String, Object> liveUncat = buildLiveUncategorizedAnomaly(userId);
+        if (liveUncat != null) {
+            liveAnomalies.add(0, liveUncat);
+        }
+
         out.put("summaryText", r.get("summary_text"));
         out.put("suggestions", parseListJson(r.get("suggestions_json")));
-        out.put("anomalies", parseListJson(r.get("anomalies_json")));
+        out.put("anomalies", liveAnomalies);
         out.put("proposedFixes", parseListJson(r.get("proposed_fixes_json")));
         out.put("errorMessage", r.get("error_message"));
         out.put("analyzedAt", r.get("analyzed_at") == null ? null : String.valueOf(r.get("analyzed_at")));
@@ -161,7 +172,7 @@ public class PortfolioBackgroundAiService {
             }
             activeRuns.replace(userId, existing, next);
         }
-        upsertProgress(userId, "RUNNING", 5, "Queued background portfolio & data-quality audit…", null);
+        upsertProgress(userId, "RUNNING", 2, "Queued portfolio & data-quality analysis…", null);
         Thread t = Thread.ofVirtual().name("portfolio-ai-" + userId).start(() -> {
             try {
                 runAudit(userId, next);
@@ -201,12 +212,12 @@ public class PortfolioBackgroundAiService {
 
     private void runAudit(Long userId, ActiveRun run) {
         if (!isRunActive(userId, run)) return;
-        updateRunningProgress(userId, 15, "Computing deterministic portfolio baseline & fingerprint…", null);
+        updateRunningProgress(userId, 5, "Computing deterministic portfolio baseline & fingerprint…", null);
         String fingerprint = computeFingerprint(userId);
         Map<String, Object> summary = analyticsService.getPortfolioSummary(userId);
         if (!isRunActive(userId, run)) return;
 
-        updateRunningProgress(userId, 35, "Auditing holdings, maturities, duplicates & uncategorized transactions…", null);
+        updateRunningProgress(userId, 12, "Auditing holdings, maturities, duplicates & uncategorized transactions…", null);
         List<Map<String, Object>> anomalies = detectBaselineAnomalies(userId);
         List<Map<String, Object>> uncatMerchants = jdbc.queryForList(
                 """
@@ -221,7 +232,7 @@ public class PortfolioBackgroundAiService {
         );
         if (!isRunActive(userId, run)) return;
 
-        updateRunningProgress(userId, 55, "Checking local Ollama model availability…", null);
+        updateRunningProgress(userId, 16, "Checking local Ollama model availability…", null);
         List<String> models = ollama.listInstalledModels();
         boolean ollamaUp = !models.isEmpty();
         String activeModel = ollamaUp ? ollama.resolveActiveModel() : null;
@@ -232,7 +243,7 @@ public class PortfolioBackgroundAiService {
         String executiveSummary = buildDeterministicSummary(summary, anomalies);
 
         if (ollamaUp && isRunActive(userId, run)) {
-            updateRunningProgress(userId, 70, "Running local AI (" + activeModel + ") refinement (max " + OLLAMA_TIMEOUT_SECONDS + "s)…", provider);
+            updateRunningProgress(userId, 20, "Running local AI (" + activeModel + ") analysis (max " + OLLAMA_TIMEOUT_SECONDS + "s)…", provider);
             try {
                 // Sanitized compact non-sensitive context only (never passwords, PAN, card/account numbers).
                 Map<String, Object> compactSummary = new LinkedHashMap<>();
@@ -423,14 +434,10 @@ public class PortfolioBackgroundAiService {
                     "Mail sync and manual entry may have created duplicates — review in Assets Ledger.", "portfolio"));
         }
 
-        // 5. Uncategorized mail transactions
-        Integer uncat = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM transactions WHERE user_id = ? AND category = 'Uncategorized'",
-                Integer.class, userId);
-        if (uncat != null && uncat > 0) {
-            out.add(anomaly("UNCATEGORIZED_TXNS", "low",
-                    uncat + " uncategorized transaction(s)",
-                    "Run a local AI audit to auto-suggest category rules for recurring merchants.", "trends"));
+        // 5. Uncategorized mail transactions (live count + direct routing to Budget Tracker AI categorizer)
+        Map<String, Object> liveUncat = buildLiveUncategorizedAnomaly(userId);
+        if (liveUncat != null) {
+            out.add(liveUncat);
         }
 
         // 6. Stale gold rate snapshot
@@ -450,6 +457,37 @@ public class PortfolioBackgroundAiService {
             }
         }
         return out;
+    }
+
+    private Map<String, Object> buildLiveUncategorizedAnomaly(Long userId) {
+        Map<String, Object> counts = jdbc.queryForMap(
+                """
+                SELECT COUNT(*) AS total_uncat,
+                       COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(merchant,''))) IN (
+                         'customer','dear customer','valued customer','cardmember','cardholder',
+                         'au bank card','icici bank card','idfc first bank','bank/card alert',
+                         'upi transfer','every step','every step of the way',
+                         'credit card bill payment','is due','unknown','bank','cash','first','dev','n/a','ltd'
+                       ) OR LENGTH(TRIM(COALESCE(merchant,''))) < 3
+                         OR merchant ~* '^upi:\\s*\\d+$'
+                         OR merchant ~* '^bank/\\d+') AS generic_uncat
+                FROM transactions
+                WHERE user_id = ? AND category = 'Uncategorized'
+                """,
+                userId
+        );
+        int total = counts.get("total_uncat") instanceof Number n ? n.intValue() : 0;
+        if (total <= 0) return null;
+        int generic = counts.get("generic_uncat") instanceof Number n ? n.intValue() : 0;
+        int actionable = Math.max(0, total - generic);
+        String detail = actionable > 0
+                ? String.format(Locale.US, "%,d identifiable transaction(s) ready for Local AI in Budget Tracker%s",
+                        actionable,
+                        generic > 0 ? String.format(Locale.US, " · %,d older bank alert(s) lack merchant names (re-sync mail to recover).", generic) : ".")
+                : String.format(Locale.US, "%,d older bank alert(s) lack merchant names — re-sync mail in Settings → Mail Sync to recover merchants.", generic);
+        return anomaly("UNCATEGORIZED_TXNS", "low",
+                String.format(Locale.US, "%,d uncategorized transaction(s)", total),
+                detail, "budget");
     }
 
     private List<Map<String, Object>> buildDeterministicSuggestions(Map<String, Object> summary,

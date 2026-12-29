@@ -135,10 +135,24 @@ export function BudgetPage() {
     }
   };
 
+  const [highlightCategorizer, setHighlightCategorizer] = useState(false);
+
   useEffect(() => {
     void load();
     api.getOllamaCategorizerHealth().then(setAiHealth).catch(() => {});
     api.getOllamaCategorizerStatus().then(setAiStatus).catch(() => {});
+    try {
+      if (window.sessionStorage.getItem('fv_focus_ai_categorizer') === '1') {
+        window.sessionStorage.removeItem('fv_focus_ai_categorizer');
+        setHighlightCategorizer(true);
+        window.setTimeout(() => {
+          document.getElementById('fv-ai-categorizer')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 120);
+        window.setTimeout(() => setHighlightCategorizer(false), 3200);
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   useEffect(() => {
@@ -512,7 +526,7 @@ export function BudgetPage() {
                 {salaryCheck.varianceVsAvg != null && Math.abs(Number(salaryCheck.varianceVsAvg)) >= 1 && (
                   <span
                     className="tabular-nums text-[11.5px] font-medium"
-                    style={{ color: Number(salaryCheck.varianceVsAvg) >= 0 ? 'var(--fv-accent)' : 'var(--fv-warn)' }}
+                    style={{ color: Number(salaryCheck.varianceVsAvg) >= 0 ? 'var(--fv-profit)' : 'var(--fv-warn)' }}
                   >
                     ({Number(salaryCheck.varianceVsAvg) >= 0 ? '+' : ''}
                     {formatINR(Number(salaryCheck.varianceVsAvg))} vs median)
@@ -587,7 +601,11 @@ export function BudgetPage() {
         )}
       </div>
 
-      <div className="fv-card p-5">
+      <div
+        id="fv-ai-categorizer"
+        style={highlightCategorizer ? { borderColor: 'var(--fv-gold)', boxShadow: '0 0 0 3px var(--fv-gold-soft)' } : undefined}
+        className="fv-card p-5 transition-all"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -762,7 +780,7 @@ export function BudgetPage() {
         <div className="fv-card p-5">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">Cash Balance</div>
           <div
-            style={{ color: cashBalance >= 0 ? 'var(--fv-accent)' : 'var(--fv-danger)' }}
+            style={{ color: cashBalance > 0 ? 'var(--fv-profit)' : cashBalance < 0 ? 'var(--fv-danger)' : 'var(--fv-ink)' }}
             className="tabular-nums mt-2 text-[22px] font-semibold"
           >
             {formatINR(cashBalance)}
@@ -774,7 +792,7 @@ export function BudgetPage() {
         <div className="fv-card p-5">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">Savings Rate</div>
           <div
-            style={{ color: savingsRate >= 20 ? 'var(--fv-accent)' : savingsRate >= 0 ? 'var(--fv-gold)' : 'var(--fv-danger)' }}
+            style={{ color: savingsRate >= 20 ? 'var(--fv-profit)' : savingsRate >= 0 ? 'var(--fv-gold)' : 'var(--fv-danger)' }}
             className="tabular-nums mt-2 text-[22px] font-semibold"
           >
             {liveIncome > 0 ? `${savingsRate.toFixed(1)}%` : '—'}

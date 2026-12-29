@@ -107,6 +107,7 @@ export function BudgetAiPanel({ monthKey, refreshKey = 0 }: BudgetAiPanelProps) 
 
   const toneStyles: Record<string, { bg: string; color: string; border: string }> = {
     accent: { bg: 'var(--fv-accent-soft)', color: 'var(--fv-accent)', border: 'rgba(179, 55, 86, 0.30)' },
+    profit: { bg: 'var(--fv-profit-soft)', color: 'var(--fv-profit)', border: 'rgba(60, 195, 140, 0.32)' },
     gold: { bg: 'var(--fv-gold-soft)', color: 'var(--fv-gold)', border: 'rgba(216, 177, 104, 0.35)' },
     warn: { bg: 'var(--fv-warn-soft)', color: 'var(--fv-warn)', border: 'rgba(224, 180, 98, 0.32)' },
     danger: { bg: 'var(--fv-danger-soft)', color: 'var(--fv-danger)', border: 'rgba(224, 107, 101, 0.34)' },
@@ -240,7 +241,8 @@ export function BudgetAiPanel({ monthKey, refreshKey = 0 }: BudgetAiPanelProps) 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
             {data.pillars.map((p, idx) => {
               const Icon = pillarIcons[idx] ?? PiggyBank;
-              const st = toneStyles[p.tone] ?? toneStyles.neutral;
+              const isPositiveSurplus = p.title === 'Surplus & Runway' && p.metric.startsWith('+') && p.metric !== '+₹0';
+              const st = isPositiveSurplus ? toneStyles.profit : (toneStyles[p.tone] ?? toneStyles.neutral);
               return (
                 <div key={p.title} style={{ borderColor: st.border }} className="fv-subcard flex flex-col justify-between gap-2 p-3.5">
                   <div className="flex items-center justify-between gap-2">
@@ -400,7 +402,7 @@ export function BudgetAiPanel({ monthKey, refreshKey = 0 }: BudgetAiPanelProps) 
                               ) : (
                                 <span
                                   style={{
-                                    color: c.status === 'SPIKE' ? 'var(--fv-danger)' : c.status === 'SAVED' ? 'var(--fv-gold)' : 'var(--fv-ink-secondary)',
+                                    color: c.status === 'SPIKE' ? 'var(--fv-danger)' : c.status === 'SAVED' ? 'var(--fv-profit)' : 'var(--fv-ink-secondary)',
                                   }}
                                   className="inline-flex items-center gap-0.5 font-semibold"
                                 >

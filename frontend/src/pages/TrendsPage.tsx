@@ -695,9 +695,9 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
               )}
               {ledgerLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--fv-accent)]" />}
               <span className="tabular-nums text-[11.5px] text-[var(--fv-ink-secondary)]">
-                In <strong style={{ color: 'var(--fv-accent)' }}>{formatCompactINR(ledgerTotals.inflow)}</strong>
+                In <strong style={{ color: 'var(--fv-profit)' }}>{formatCompactINR(ledgerTotals.inflow)}</strong>
                 {' · '}Out <strong style={{ color: 'var(--fv-danger)' }}>{formatCompactINR(ledgerTotals.outflow)}</strong>
-                {' · '}Net <strong>{formatCompactINR(ledgerTotals.net)}</strong>
+                {' · '}Net <strong style={{ color: ledgerTotals.net > 0 ? 'var(--fv-profit)' : ledgerTotals.net < 0 ? 'var(--fv-danger)' : 'var(--fv-ink)' }}>{ledgerTotals.net > 0 ? '+' : ''}{formatCompactINR(ledgerTotals.net)}</strong>
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-[12px]">
@@ -981,7 +981,7 @@ export function TrendsPage({ trends, initialIntent, onNavigate }: TrendsPageProp
                       {t.source_label && t.source && t.source !== 'EMAIL_BODY' ? ` (${t.source === 'PDF' ? 'PDF' : 'Manual'})` : ''}
                     </td>
                     <td
-                      style={{ color: t.txn_type === 'CREDIT' ? 'var(--fv-accent)' : 'var(--fv-danger)' }}
+                      style={{ color: t.txn_type === 'CREDIT' ? 'var(--fv-profit)' : 'var(--fv-danger)' }}
                       className="whitespace-nowrap px-4 py-2.5 text-right font-semibold"
                     >
                       {t.txn_type === 'CREDIT' ? '+' : '-'}{formatINR(t.amount)}

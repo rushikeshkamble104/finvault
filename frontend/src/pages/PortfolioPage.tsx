@@ -313,11 +313,12 @@ export function PortfolioPage({
 
   const handleReviewAnomaly = (anomaly: { code: string; title: string; targetSection?: string }) => {
     if (anomaly.code === 'UNCATEGORIZED_TXNS') {
-      if (onOpenTrends) {
-        onOpenTrends({ category: 'Uncategorized', allTime: true, scrollToLedger: true });
-      } else {
-        onNavigate?.('trends');
+      try {
+        window.sessionStorage.setItem('fv_focus_ai_categorizer', '1');
+      } catch {
+        // ignore storage errors
       }
+      onNavigate?.('budget');
       return;
     }
     if (anomaly.code === 'GOLD_RATE_MISSING' || anomaly.code === 'GOLD_RATE_STALE' || anomaly.targetSection === 'gold') {
@@ -610,8 +611,8 @@ export function PortfolioPage({
         />
         <StatCard
           label="Total P&L"
-          value={formatINR(gain)}
-          tone={gain >= 0 ? 'accent' : 'danger'}
+          value={`${gain > 0 ? '+' : ''}${formatINR(gain)}`}
+          tone={gain > 0 ? 'profit' : gain < 0 ? 'danger' : 'neutral'}
           sub={
             goldTotalPnl !== 0
               ? `Includes ${formatINR(goldTotalPnl)} gold P&L`
@@ -625,7 +626,7 @@ export function PortfolioPage({
         <StatCard
           label={isCurrentMonth ? 'Cashflow & Savings' : 'Latest Cashflow'}
           value={formatINR(monthlyIncome - monthlySpend)}
-          tone={monthlyIncome - monthlySpend >= 0 ? 'neutral' : 'danger'}
+          tone={monthlyIncome - monthlySpend > 0 ? 'profit' : monthlyIncome - monthlySpend < 0 ? 'danger' : 'neutral'}
           sub={`${cashflowMonth ? `${humanizeCode(cashflowMonth)} · ` : ''}${monthlyIncome > 0 ? `${savingsRate.toFixed(0)}% saved · ` : ''}In ${formatCompactINR(monthlyIncome)} · Out ${formatCompactINR(monthlySpend)}`}
         />
         <StatCard
@@ -1317,14 +1318,16 @@ function StatCard({
   label: string;
   value: string;
   sub: string;
-  tone?: 'neutral' | 'accent' | 'danger';
+  tone?: 'neutral' | 'accent' | 'profit' | 'danger';
 }) {
   const color =
-    tone === 'accent'
-      ? 'var(--fv-accent)'
-      : tone === 'danger'
-        ? 'var(--fv-danger)'
-        : 'var(--fv-ink)';
+    tone === 'profit'
+      ? 'var(--fv-profit)'
+      : tone === 'accent'
+        ? 'var(--fv-accent)'
+        : tone === 'danger'
+          ? 'var(--fv-danger)'
+          : 'var(--fv-ink)';
 
   return (
     <div className="fv-card p-5">

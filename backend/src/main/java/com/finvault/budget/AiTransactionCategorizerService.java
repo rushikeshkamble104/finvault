@@ -160,35 +160,39 @@ public class AiTransactionCategorizerService {
         return getStatus();
     }
 
+    private final Object startLock = new Object();
+
     public Map<String, Object> start(Long userId, int maxMerchants) {
-        if ("RUNNING".equals(status.get())) {
+        synchronized (startLock) {
+            if ("RUNNING".equals(status.get())) {
+                return getStatus();
+            }
+            stopRequested.set(false);
+            lastError.set(null);
+            recentMappings.clear();
+            totalUncatStart.set(0);
+            rulesUpdatedCount.set(0);
+            merchantsTotal.set(0);
+            merchantsProcessed.set(0);
+            actionableTxnsTotal.set(0);
+            txnsProcessed.set(0);
+            batchesTotal.set(0);
+            batchesDone.set(0);
+            txnsUpdated.set(0);
+            skippedNoise.set(0);
+            skippedUncertain.set(0);
+            failedBatches.set(0);
+            currentMerchant.set("");
+            currentStage.set("Scanning uncategorized transactions…");
+            startedAtMs.set(System.currentTimeMillis());
+            status.set("RUNNING");
+
+            // 0 or negative means process ALL actionable uncategorized merchants (safety ceiling 10,000)
+            int safeMax = maxMerchants <= 0 ? 10_000 : Math.max(6, Math.min(maxMerchants, 10_000));
+            Thread t = Thread.ofVirtual().name("finvault-ai-categorizer").start(() -> runCategorization(userId, safeMax));
+            workerThread.set(t);
             return getStatus();
         }
-        stopRequested.set(false);
-        lastError.set(null);
-        recentMappings.clear();
-        totalUncatStart.set(0);
-        rulesUpdatedCount.set(0);
-        merchantsTotal.set(0);
-        merchantsProcessed.set(0);
-        actionableTxnsTotal.set(0);
-        txnsProcessed.set(0);
-        batchesTotal.set(0);
-        batchesDone.set(0);
-        txnsUpdated.set(0);
-        skippedNoise.set(0);
-        skippedUncertain.set(0);
-        failedBatches.set(0);
-        currentMerchant.set("");
-        currentStage.set("Scanning uncategorized transactions…");
-        startedAtMs.set(System.currentTimeMillis());
-        status.set("RUNNING");
-
-        // 0 or negative means process ALL actionable uncategorized merchants (safety ceiling 10,000)
-        int safeMax = maxMerchants <= 0 ? 10_000 : Math.max(6, Math.min(maxMerchants, 10_000));
-        Thread t = Thread.ofVirtual().name("finvault-ai-categorizer").start(() -> runCategorization(userId, safeMax));
-        workerThread.set(t);
-        return getStatus();
     }
 
     void runCategorization(Long userId, int maxMerchants) {
@@ -392,18 +396,8 @@ public class AiTransactionCategorizerService {
                             txnsUpdated.addAndGet(updated);
                             if (recentMappings.size() >= 18) recentMappings.remove(recentMappings.size() - 1);
                             recentMappings.add(0, Map.of("merchant", dbMerchant, "category", cat, "txns", updated));
-
-                            String kw = dbMerchant.toUpperCase(Locale.ROOT).trim();
-                            if (kw.length() >= 4 && kw.length() <= 64 && !kw.matches(".*\\d{6,}.*")) {
-                                jdbc.update(
-                                        """
-                                        INSERT INTO category_rules (keyword, category, txn_type, priority)
-                                        VALUES (?, ?, ?, 50)
-                                        ON CONFLICT (keyword) DO NOTHING
-                                        """,
-                                        kw, cat, txnType
-                                );
-                            }
+                            // Do NOT auto-insert unreviewed 4B model guesses into global category_rules —
+                            // prevents a single misclassified timestamped/abbreviated merchant from poisoning future syncs.
                         }
                     } else {
                         skippedUncertain.addAndGet(cnt);

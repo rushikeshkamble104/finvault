@@ -90,11 +90,8 @@ test.describe('03 · Portfolio, Quick AI Edit + Undo, Background Audit + Stop, R
     const uncatItem = page.locator('div', { hasText: /uncategorized transaction/i }).filter({ has: page.getByRole('button', { name: 'Review' }) }).last();
     if (await uncatItem.isVisible().catch(() => false)) {
       await uncatItem.getByRole('button', { name: 'Review' }).click();
-      await expect(page.locator('#fv-trends-ledger')).toBeVisible();
-      await expect(page.getByLabel('Ledger category filter')).toHaveValue('Uncategorized');
-      await expect(page.getByLabel('Ledger year filter')).toHaveValue('');
-      await expect(page.getByLabel('Ledger month filter')).toHaveValue('');
-      await expect(page.getByRole('button', { name: /Auto-categorize in Budget/i })).toBeVisible();
+      await expect(page.locator('#fv-ai-categorizer')).toBeVisible();
+      await expect(page.getByRole('button', { name: /Analyze All with Local AI/i })).toBeVisible();
     }
     monitor.assertClean();
   });

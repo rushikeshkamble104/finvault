@@ -17,6 +17,8 @@
   --fv-accent-soft: rgba(123, 30, 52, 0.10);
   --fv-gold: #9B7228;
   --fv-gold-soft: rgba(155, 114, 40, 0.12);
+  --fv-profit: #117A4F;
+  --fv-profit-soft: rgba(17, 122, 79, 0.11);
   --fv-danger: #C03B36;
   --fv-danger-soft: rgba(192, 59, 54, 0.10);
   --fv-warn: #A06E22;
@@ -50,6 +52,8 @@
   --fv-accent-soft: rgba(179, 55, 86, 0.18);
   --fv-gold: #D8B168;
   --fv-gold-soft: rgba(216, 177, 104, 0.15);
+  --fv-profit: #3CC38C;
+  --fv-profit-soft: rgba(60, 195, 140, 0.15);
   --fv-danger: #E06B65;
   --fv-danger-soft: rgba(224, 107, 101, 0.16);
   --fv-warn: #E0B462;
