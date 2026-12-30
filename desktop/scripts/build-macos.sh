@@ -4,11 +4,17 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_DST="/Applications/FinVault.app"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
+echo "Running clean Maven backend build..."
+(cd "$ROOT/backend" && ./mvnw -q clean package -DskipTests)
+
 echo "Building FinVault frontend..."
 npm --prefix "$ROOT/frontend" ci
 npm --prefix "$ROOT/frontend" run build
-echo "Installing desktop dependencies..."
+
+echo "Installing desktop dependencies & running checks..."
 npm --prefix "$ROOT/desktop" install
+npm --prefix "$ROOT/desktop" test
+
 echo "Packaging macOS app..."
 npm --prefix "$ROOT/desktop" run dist:mac:dir
 

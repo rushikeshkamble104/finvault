@@ -14,24 +14,44 @@ const http = require('http');
 const https = require('https');
 const path = require('path');
 const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
 const { createUpdater } = require('./updater');
 const { createStateStore, isBoundsVisibleOnDisplays } = require('./state');
 const {
   buildInstallPlan,
   detectRequirements,
   findBackendJar,
+  findPostgresBin,
+  findPythonCandidates,
   isAllowedExternalUrl,
+  resolveBestJava,
   runAllowlistedInstall,
+  startLocalPostgresService,
 } = require('./setup');
+const {
+  backupAndResetLocalDatabase,
+  createServiceLogger,
+  diagnoseStartupError,
+  ensureLocalDatabaseExists,
+  ensurePythonServiceEnv,
+  findFreeLoopbackPort,
+  getDbConnectionSettings,
+  killProcessTreeSync,
+  reapStaleProcesses,
+  writePidRegistry,
+} = require('./runtime');
 
-const BACKEND_PORT = Number(process.env.FINVAULT_SERVER_PORT || 8085);
-const WORKER_PORT = Number(process.env.FINVAULT_WORKER_PORT || 8001);
-const VAULT_PORT = Number(process.env.VAULT_PORT || 8002);
+const PREFERRED_BACKEND_PORT = Number(process.env.FINVAULT_SERVER_PORT || 8085);
+const PREFERRED_WORKER_PORT = Number(process.env.FINVAULT_WORKER_PORT || 8001);
+const PREFERRED_VAULT_PORT = Number(process.env.VAULT_PORT || 8002);
 const REMOTE_SERVER_URL = (process.env.FINVAULT_SERVER_URL || '').trim().replace(/\/$/, '');
-const API_BASE_URL = REMOTE_SERVER_URL || `http://127.0.0.1:${BACKEND_PORT}`;
 const IS_DEV = process.env.FINVAULT_DESKTOP_DEV === '1';
 const DEV_URL = process.env.FINVAULT_DEV_URL || 'http://127.0.0.1:5173';
-const AUTO_START_SERVICES = !REMOTE_SERVER_URL && process.env.FINVAULT_NO_AUTOSTART !== '1';
+const USE_EXTERNAL_SERVICES =
+  Boolean(REMOTE_SERVER_URL) ||
+  process.env.FINVAULT_NO_AUTOSTART === '1' ||
+  process.env.FINVAULT_USE_EXTERNAL_SERVICES === '1';
+const AUTO_START_SERVICES = !USE_EXTERNAL_SERVICES;
 
 // Ephemeral per-session CSPRNG tokens protect localhost APIs from other local processes/sites
 const API_TOKEN = REMOTE_SERVER_URL
@@ -39,8 +59,21 @@ const API_TOKEN = REMOTE_SERVER_URL
   : (process.env.FINVAULT_API_TOKEN || crypto.randomBytes(32).toString('hex'));
 const WORKER_TOKEN = process.env.FINVAULT_WORKER_TOKEN || crypto.randomBytes(32).toString('hex');
 const VAULT_TOKEN = process.env.FINVAULT_VAULT_TOKEN || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRETS = [API_TOKEN, WORKER_TOKEN, VAULT_TOKEN].filter(Boolean);
+
+const WORKER_REQUIRED_MODULES = ['fastapi', 'uvicorn', 'pydantic', 'pikepdf', 'pdfplumber', 'fitz'];
+const VAULT_REQUIRED_MODULES = ['fastapi', 'uvicorn', 'pydantic', 'cryptography'];
+
+const activePorts = {
+  backend: PREFERRED_BACKEND_PORT,
+  worker: PREFERRED_WORKER_PORT,
+  vaultService: PREFERRED_VAULT_PORT,
+};
 
 const childProcesses = [];
+const serviceLoggers = {};
+const serviceExitCodes = {};
+
 let mainWindow = null;
 let localServer = null;
 let localOrigin = '';
@@ -48,10 +81,24 @@ let localHostHeader = '';
 let updater = null;
 let stateStore = null;
 let boundsSaveTimer = null;
+let bootstrapInProgress = false;
+let isQuitting = false;
+let quitCleanupDone = false;
+
 let serviceStatus = {
   vaultService: 'stopped',
   worker: 'stopped',
   backend: 'stopped',
+};
+
+let startupState = {
+  phase: 'starting',
+  step: 'Initializing FinVault…',
+  detail: 'Checking local runtime components',
+  percent: 5,
+  diagnosis: null,
+  requirements: null,
+  logsTail: '',
 };
 
 const MIME_TYPES = {
@@ -71,6 +118,39 @@ const MIME_TYPES = {
   '.ttf': 'font/ttf',
 };
 
+function getLogsDir() {
+  return path.join(app.getPath('userData'), 'logs');
+}
+
+function getVenvBaseDir() {
+  return path.join(app.getPath('userData'), 'venvs');
+}
+
+function getPidRegistryPath() {
+  return path.join(app.getPath('userData'), 'runtime-pids.json');
+}
+
+function getBackupDir() {
+  return path.join(app.getPath('userData'), 'backups');
+}
+
+function getActiveBackendUrl() {
+  return REMOTE_SERVER_URL || `http://127.0.0.1:${activePorts.backend}`;
+}
+
+function emitStartupState(patch) {
+  startupState = { ...startupState, ...patch };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('finvault:startup-status', startupState);
+  }
+}
+
+function emitSetupLog(chunk) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('finvault:setup-log', String(chunk || ''));
+  }
+}
+
 function resolveRepoRoot() {
   const candidates = [
     path.resolve(process.resourcesPath || '', 'finvault-services'),
@@ -89,20 +169,11 @@ function resolveRepoRoot() {
   return null;
 }
 
-async function waitForBackendReady(timeoutMs = 12000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await checkHttpUp(`${API_BASE_URL}/api/health`, 1200)) return true;
-    await new Promise((r) => setTimeout(r, 450));
-  }
-  return false;
-}
-
 function checkHttpUp(urlString, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const req = http.get(urlString, { timeout: timeoutMs }, (res) => {
       res.resume();
-      resolve(res.statusCode >= 200 && res.statusCode < 500);
+      resolve(res.statusCode === 200);
     });
     req.on('error', () => resolve(false));
     req.on('timeout', () => {
@@ -112,14 +183,29 @@ function checkHttpUp(urlString, timeoutMs = 1500) {
   });
 }
 
-function postVaultLock() {
+async function waitForServiceReady({ name, url, timeoutMs = 30000 }) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (serviceStatus[name] === 'stopped' || serviceStatus[name] === 'error') {
+      return false;
+    }
+    if (await checkHttpUp(url, 1200)) {
+      serviceStatus[name] = 'running';
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return false;
+}
+
+function postVaultLock(timeoutMs = 800) {
   if (REMOTE_SERVER_URL) return Promise.resolve(false);
   return new Promise((resolve) => {
     const req = http.request(
-      `${API_BASE_URL}/api/vault/lock`,
+      `${getActiveBackendUrl()}/api/vault/lock`,
       {
         method: 'POST',
-        timeout: 2000,
+        timeout: timeoutMs,
         headers: {
           'Content-Type': 'application/json',
           'X-FinVault-Token': API_TOKEN,
@@ -139,156 +225,475 @@ function postVaultLock() {
   });
 }
 
-function findPythonExecutable(serviceDir) {
-  const isWin = process.platform === 'win32';
-  const localVenv = isWin
-    ? path.join(serviceDir, '.venv', 'Scripts', 'python.exe')
-    : path.join(serviceDir, '.venv', 'bin', 'python');
-  if (fs.existsSync(localVenv)) return localVenv;
-  return isWin ? 'python' : 'python3';
+function persistManagedPids() {
+  const entries = childProcesses
+    .filter((item) => item.proc && Number.isInteger(item.proc.pid) && !item.proc.killed && item.proc.exitCode === null)
+    .map((item) => ({
+      name: item.name,
+      pid: item.proc.pid,
+      match: item.match,
+      port: item.port,
+    }));
+  writePidRegistry(getPidRegistryPath(), entries);
 }
 
-function findJavaHome() {
-  if (process.env.JAVA_HOME && fs.existsSync(process.env.JAVA_HOME)) {
-    return process.env.JAVA_HOME;
-  }
-  if (process.platform === 'darwin') {
-    const home = app.getPath('home');
-    const jbr = path.join(
-      home,
-      'Applications',
-      'Android Studio.app',
-      'Contents',
-      'jbr',
-      'Contents',
-      'Home'
-    );
-    if (fs.existsSync(jbr)) return jbr;
-  }
-  return '';
-}
+function spawnManaged(name, cmd, args, options, { match, port }) {
+  const logger = createServiceLogger(getLogsDir(), name, SESSION_SECRETS);
+  serviceLoggers[name] = logger;
+  serviceExitCodes[name] = null;
 
-function spawnManaged(name, cmd, args, options) {
   try {
     const proc = spawn(cmd, args, {
       ...options,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: process.platform !== 'win32',
     });
-    childProcesses.push({ name, proc });
+
+    proc.stdout?.on('data', (buf) => {
+      const text = buf.toString('utf8');
+      logger.append(text);
+    });
+    proc.stderr?.on('data', (buf) => {
+      const text = buf.toString('utf8');
+      logger.append(text);
+    });
+
+    const record = { name, proc, match, port };
+    childProcesses.push(record);
     serviceStatus[name] = 'starting';
-    proc.on('exit', () => {
-      serviceStatus[name] = 'stopped';
+    persistManagedPids();
+
+    proc.on('exit', (code) => {
+      serviceExitCodes[name] = code;
+      if (serviceStatus[name] !== 'stopped') {
+        serviceStatus[name] = 'stopped';
+      }
+      logger.append(`\n[exit] ${name} exited with code ${code}\n`);
+      persistManagedPids();
     });
-    proc.on('error', () => {
+    proc.on('error', (err) => {
       serviceStatus[name] = 'error';
+      logger.append(`\n[error] Failed to spawn ${name}: ${err.message}\n`);
+      persistManagedPids();
     });
     return proc;
-  } catch {
+  } catch (err) {
     serviceStatus[name] = 'error';
+    logger.append(`\n[error] Exception spawning ${name}: ${err.message}\n`);
     return null;
   }
 }
 
-async function startLocalServicesIfNeeded() {
-  if (!AUTO_START_SERVICES) return;
-  const repoRoot = resolveRepoRoot();
-  if (!repoRoot) return;
+function stopManagedServicesSync() {
+  while (childProcesses.length > 0) {
+    const { proc } = childProcesses.pop();
+    killProcessTreeSync(proc);
+  }
+  serviceStatus = {
+    vaultService: 'stopped',
+    worker: 'stopped',
+    backend: 'stopped',
+  };
+  writePidRegistry(getPidRegistryPath(), []);
+}
 
-  const vaultDir = path.join(repoRoot, 'vault-service');
-  const workerDir = path.join(repoRoot, 'worker');
-  const backendDir = path.join(repoRoot, 'backend');
+async function navigateToApp() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (IS_DEV) {
+    await mainWindow.loadURL(DEV_URL);
+    return;
+  }
+  await startLocalUiServer();
+  if (localOrigin) {
+    await mainWindow.loadURL(`${localOrigin}/`);
+  }
+}
 
-  const vaultUp = await checkHttpUp(`http://127.0.0.1:${VAULT_PORT}/health`);
-  if (!vaultUp && fs.existsSync(path.join(vaultDir, 'app', 'main.py'))) {
-    const py = findPythonExecutable(vaultDir);
+async function bootstrapAndStartServices() {
+  if (bootstrapInProgress) return { ready: false };
+  bootstrapInProgress = true;
+
+  try {
+    await startLocalUiServer();
+
+    if (!AUTO_START_SERVICES) {
+      serviceStatus.backend = 'external';
+      serviceStatus.worker = 'external';
+      serviceStatus.vaultService = 'external';
+      emitStartupState({
+        phase: 'ready',
+        step: 'Connected to configured server',
+        detail: getActiveBackendUrl(),
+        percent: 100,
+        diagnosis: null,
+      });
+      await navigateToApp();
+      return { ready: true };
+    }
+
+    const repoRoot = resolveRepoRoot();
+    const bootstrapLogger = createServiceLogger(getLogsDir(), 'bootstrap', SESSION_SECRETS);
+
+    emitStartupState({
+      phase: 'starting',
+      step: 'Checking system requirements…',
+      detail: 'Verifying Java, PostgreSQL, Python, and FinVault bundle',
+      percent: 10,
+      diagnosis: null,
+      logsTail: '',
+    });
+
+    const javaInfo = await resolveBestJava('');
+    const reqs = await detectRequirements({
+      repoRoot,
+      javaHome: javaInfo.javaHome,
+      venvBaseDir: getVenvBaseDir(),
+    });
+
+    if (!reqs.allRequiredReady) {
+      emitStartupState({
+        phase: 'setup',
+        step: 'Finish setup to launch FinVault',
+        detail: `${reqs.missingRequiredCount} required item(s) need attention.`,
+        percent: 15,
+        requirements: reqs,
+        diagnosis: null,
+      });
+      return { ready: false };
+    }
+
+    if (!repoRoot) {
+      emitStartupState({
+        phase: 'error',
+        step: 'App bundle incomplete',
+        detail: 'Could not locate FinVault service files.',
+        percent: 15,
+        diagnosis: {
+          code: 'BUNDLE_MISSING',
+          title: 'FinVault Core Files Missing',
+          detail: 'Reinstall FinVault from the official installer or build backend/ cleanly.',
+          actions: ['open_logs', 'open_guide'],
+        },
+        requirements: reqs,
+      });
+      return { ready: false };
+    }
+
+    // 1. Clean up any orphaned FinVault processes from a previous crashed session
+    emitStartupState({
+      phase: 'starting',
+      step: 'Cleaning up previous session…',
+      detail: 'Ensuring no stale helper processes remain',
+      percent: 22,
+      requirements: reqs,
+    });
+    stopManagedServicesSync();
+    const reaped = reapStaleProcesses(getPidRegistryPath());
+    if (reaped.length > 0) {
+      bootstrapLogger.append(`[bootstrap] Reaped stale FinVault PIDs: ${reaped.join(', ')}\n`);
+    }
+
+    // 2. Select conflict-free loopback ports so tokens always match across all 3 services
+    const usedPorts = new Set();
+    activePorts.vaultService = await findFreeLoopbackPort(PREFERRED_VAULT_PORT, usedPorts);
+    usedPorts.add(activePorts.vaultService);
+    activePorts.worker = await findFreeLoopbackPort(PREFERRED_WORKER_PORT, usedPorts);
+    usedPorts.add(activePorts.worker);
+    activePorts.backend = await findFreeLoopbackPort(PREFERRED_BACKEND_PORT, usedPorts);
+    usedPorts.add(activePorts.backend);
+
+    bootstrapLogger.append(
+      `[bootstrap] Selected local ports backend=${activePorts.backend}, worker=${activePorts.worker}, vault=${activePorts.vaultService}\n`
+    );
+
+    // 3. Auto-create local database if PostgreSQL is reachable and "finvault" doesn't exist yet
+    const db = getDbConnectionSettings();
+    const psqlBin = findPostgresBin('psql');
+    if (psqlBin) {
+      emitStartupState({
+        phase: 'starting',
+        step: 'Checking local database…',
+        detail: `Connecting to PostgreSQL on ${db.host}:${db.port}`,
+        percent: 30,
+      });
+      const dbCheck = await ensureLocalDatabaseExists({
+        psqlBin,
+        db,
+        onLog: (chunk) => {
+          bootstrapLogger.append(chunk);
+          emitSetupLog(chunk);
+        },
+      });
+      if (!dbCheck.ok && dbCheck.authFailed) {
+        emitStartupState({
+          phase: 'error',
+          step: 'Database sign-in failed',
+          detail: 'PostgreSQL rejected the default credentials.',
+          percent: 30,
+          diagnosis: diagnoseStartupError({ serviceName: 'backend', logText: dbCheck.error || 'password authentication failed' }),
+          requirements: reqs,
+          logsTail: dbCheck.error || '',
+        });
+        return { ready: false };
+      }
+    }
+
+    // 4. Auto-bootstrap isolated Python environments in writable userData (safe for Program Files & macOS .app)
+    const vaultDir = path.join(repoRoot, 'vault-service');
+    const workerDir = path.join(repoRoot, 'worker');
+    const backendDir = path.join(repoRoot, 'backend');
+    const pyCandidates = findPythonCandidates();
+    const venvBaseDir = getVenvBaseDir();
+
+    emitStartupState({
+      phase: 'starting',
+      step: 'Preparing Vault helper runtime…',
+      detail: 'Checking isolated Python dependencies',
+      percent: 42,
+    });
+    const vaultEnv = await ensurePythonServiceEnv({
+      serviceName: 'vault-service',
+      serviceDir: vaultDir,
+      venvBaseDir,
+      systemPythonCandidates: pyCandidates,
+      requiredModules: VAULT_REQUIRED_MODULES,
+      onProgress: (msg) => emitStartupState({ step: msg, detail: 'One-time automatic setup' }),
+      onLog: (chunk) => {
+        bootstrapLogger.append(chunk);
+        emitSetupLog(chunk);
+      },
+    });
+    if (!vaultEnv.ok) {
+      emitStartupState({
+        phase: 'error',
+        step: 'Vault setup failed',
+        detail: vaultEnv.error,
+        percent: 42,
+        diagnosis: {
+          code: vaultEnv.code || 'PYTHON_DEPS_MISSING',
+          title: 'Vault Helper Setup Failed',
+          detail: vaultEnv.error,
+          actions: ['retry', 'open_logs', 'open_guide'],
+        },
+        requirements: reqs,
+        logsTail: bootstrapLogger.getTail(),
+      });
+      return { ready: false };
+    }
+
+    emitStartupState({
+      phase: 'starting',
+      step: 'Preparing PDF worker runtime…',
+      detail: 'Checking isolated Python dependencies',
+      percent: 55,
+    });
+    const workerEnv = await ensurePythonServiceEnv({
+      serviceName: 'worker',
+      serviceDir: workerDir,
+      venvBaseDir,
+      systemPythonCandidates: pyCandidates,
+      requiredModules: WORKER_REQUIRED_MODULES,
+      onProgress: (msg) => emitStartupState({ step: msg, detail: 'One-time automatic setup' }),
+      onLog: (chunk) => {
+        bootstrapLogger.append(chunk);
+        emitSetupLog(chunk);
+      },
+    });
+    if (!workerEnv.ok) {
+      emitStartupState({
+        phase: 'error',
+        step: 'PDF worker setup failed',
+        detail: workerEnv.error,
+        percent: 55,
+        diagnosis: {
+          code: workerEnv.code || 'PYTHON_DEPS_MISSING',
+          title: 'PDF Worker Setup Failed',
+          detail: workerEnv.error,
+          actions: ['retry', 'open_logs', 'open_guide'],
+        },
+        requirements: reqs,
+        logsTail: bootstrapLogger.getTail(),
+      });
+      return { ready: false };
+    }
+
+    // 5. Launch Vault Service & PDF Worker with matching session tokens
+    emitStartupState({
+      phase: 'starting',
+      step: 'Starting local helper services…',
+      detail: 'Launching Vault and PDF worker on isolated loopback ports',
+      percent: 68,
+    });
+
     spawnManaged(
       'vaultService',
-      py,
-      ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(VAULT_PORT)],
+      vaultEnv.python,
+      ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(activePorts.vaultService)],
       {
         cwd: vaultDir,
         env: {
           ...process.env,
           FINVAULT_VAULT_TOKEN: VAULT_TOKEN,
-          VAULT_PORT: String(VAULT_PORT),
+          VAULT_PORT: String(activePorts.vaultService),
         },
-      }
+      },
+      { match: `port ${activePorts.vaultService}`, port: activePorts.vaultService }
     );
-  } else if (vaultUp) {
-    serviceStatus.vaultService = 'external';
-  }
 
-  const workerUp = await checkHttpUp(`http://127.0.0.1:${WORKER_PORT}/health`);
-  if (!workerUp && fs.existsSync(path.join(workerDir, 'app', 'main.py'))) {
-    const py = findPythonExecutable(workerDir);
     spawnManaged(
       'worker',
-      py,
-      ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(WORKER_PORT)],
+      workerEnv.python,
+      ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(activePorts.worker)],
       {
         cwd: workerDir,
         env: {
           ...process.env,
           FINVAULT_WORKER_TOKEN: WORKER_TOKEN,
         },
-      }
+      },
+      { match: `port ${activePorts.worker}`, port: activePorts.worker }
     );
-  } else if (workerUp) {
-    serviceStatus.worker = 'external';
-  }
 
-  const backendUp = await checkHttpUp(`${API_BASE_URL}/api/health`);
-  if (!backendUp && fs.existsSync(backendDir)) {
-    const javaHome = findJavaHome();
-    const env = {
+    const [vaultReady, workerReady] = await Promise.all([
+      waitForServiceReady({
+        name: 'vaultService',
+        url: `http://127.0.0.1:${activePorts.vaultService}/health`,
+        timeoutMs: 25000,
+      }),
+      waitForServiceReady({
+        name: 'worker',
+        url: `http://127.0.0.1:${activePorts.worker}/health`,
+        timeoutMs: 25000,
+      }),
+    ]);
+
+    if (!vaultReady || !workerReady) {
+      const failedName = !vaultReady ? 'vaultService' : 'worker';
+      const tail = serviceLoggers[failedName]?.getTail() || '';
+      stopManagedServicesSync();
+      emitStartupState({
+        phase: 'error',
+        step: `${failedName === 'vaultService' ? 'Vault' : 'PDF worker'} failed to start`,
+        detail: 'Check details below or retry.',
+        percent: 68,
+        diagnosis: diagnoseStartupError({
+          serviceName: failedName,
+          logText: tail,
+          exitCode: serviceExitCodes[failedName],
+        }),
+        requirements: reqs,
+        logsTail: tail,
+      });
+      return { ready: false };
+    }
+
+    // 6. Launch Spring Boot backend with matching ports, origins, and tokens
+    emitStartupState({
+      phase: 'starting',
+      step: 'Starting FinVault engine…',
+      detail: 'Running local database checks and warming up services',
+      percent: 82,
+    });
+
+    const allowedOrigins = [
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+      localOrigin,
+      'null',
+      'file://',
+    ]
+      .filter(Boolean)
+      .join(',');
+
+    const backendEnv = {
       ...process.env,
       FINVAULT_API_TOKEN: API_TOKEN,
       FINVAULT_WORKER_TOKEN: WORKER_TOKEN,
       FINVAULT_VAULT_TOKEN: VAULT_TOKEN,
-      FINVAULT_SERVER_PORT: String(BACKEND_PORT),
-      FINVAULT_WORKER_URL: `http://127.0.0.1:${WORKER_PORT}`,
-      FINVAULT_VAULT_SERVICE_URL: `http://127.0.0.1:${VAULT_PORT}`,
-      FINVAULT_ALLOWED_ORIGINS: 'http://localhost:5173,http://127.0.0.1:5173,null,file://',
-      ...(javaHome ? { JAVA_HOME: javaHome } : {}),
+      FINVAULT_SERVER_PORT: String(activePorts.backend),
+      FINVAULT_WORKER_URL: `http://127.0.0.1:${activePorts.worker}`,
+      FINVAULT_VAULT_SERVICE_URL: `http://127.0.0.1:${activePorts.vaultService}`,
+      FINVAULT_ALLOWED_ORIGINS: allowedOrigins,
+      FINVAULT_GMAIL_REDIRECT_URI:
+        process.env.FINVAULT_GMAIL_REDIRECT_URI ||
+        `http://localhost:${activePorts.backend}/api/gmail/oauth/callback`,
+      ...(javaInfo.javaHome ? { JAVA_HOME: javaInfo.javaHome } : {}),
     };
 
     const jarPath = findBackendJar(repoRoot);
-
     if (jarPath) {
-      const javaBin = javaHome
-        ? path.join(javaHome, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
-        : 'java';
-      spawnManaged('backend', javaBin, ['-Xmx512m', '-jar', jarPath], { cwd: backendDir, env });
+      spawnManaged(
+        'backend',
+        javaInfo.javaBin,
+        ['-Xmx512m', '-jar', jarPath],
+        { cwd: backendDir, env: backendEnv },
+        { match: path.basename(jarPath), port: activePorts.backend }
+      );
     } else {
       const mvnw = path.join(backendDir, process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw');
-      if (fs.existsSync(mvnw)) {
-        spawnManaged(
-          'backend',
-          mvnw,
-          ['spring-boot:run', '-Dspring-boot.run.jvmArguments=-Xmx512m'],
-          { cwd: backendDir, env, shell: process.platform === 'win32' }
-        );
-      }
+      spawnManaged(
+        'backend',
+        mvnw,
+        ['spring-boot:run', '-Dspring-boot.run.jvmArguments=-Xmx512m'],
+        { cwd: backendDir, env: backendEnv, shell: process.platform === 'win32' },
+        { match: 'finvault-backend', port: activePorts.backend }
+      );
     }
-  } else if (backendUp) {
-    serviceStatus.backend = 'external';
-  }
-}
 
-function stopManagedServices() {
-  while (childProcesses.length > 0) {
-    const { proc } = childProcesses.pop();
-    if (!proc || proc.killed) continue;
-    try {
-      if (process.platform === 'win32' && proc.pid) {
-        spawn('taskkill', ['/pid', String(proc.pid), '/f', '/t'], { windowsHide: true });
-      } else {
-        proc.kill('SIGTERM');
-      }
-    } catch {
-      // Ignore already-exited child
+    const backendReady = await waitForServiceReady({
+      name: 'backend',
+      url: `http://127.0.0.1:${activePorts.backend}/api/health`,
+      timeoutMs: 60000,
+    });
+
+    if (!backendReady) {
+      const tail = serviceLoggers.backend?.getTail() || '';
+      stopManagedServicesSync();
+      emitStartupState({
+        phase: 'error',
+        step: 'FinVault engine failed to start',
+        detail: 'See recovery options below.',
+        percent: 82,
+        diagnosis: diagnoseStartupError({
+          serviceName: 'backend',
+          logText: tail,
+          exitCode: serviceExitCodes.backend,
+        }),
+        requirements: reqs,
+        logsTail: tail,
+      });
+      return { ready: false };
     }
+
+    emitStartupState({
+      phase: 'ready',
+      step: 'FinVault is ready',
+      detail: 'Opening your local workspace…',
+      percent: 100,
+      diagnosis: null,
+    });
+
+    await navigateToApp();
+    return { ready: true };
+  } catch (err) {
+    stopManagedServicesSync();
+    emitStartupState({
+      phase: 'error',
+      step: 'Unexpected startup error',
+      detail: err.message,
+      percent: 0,
+      diagnosis: {
+        code: 'UNEXPECTED',
+        title: 'Startup Interrupted',
+        detail: err.message || 'An unexpected error occurred while starting FinVault.',
+        actions: ['retry', 'open_logs', 'open_guide'],
+      },
+      logsTail: '',
+    });
+    return { ready: false };
+  } finally {
+    bootstrapInProgress = false;
   }
 }
 
@@ -322,9 +727,10 @@ function listenLoopback(server, ports) {
 }
 
 function proxyApiRequest(req, res) {
+  const backendBase = getActiveBackendUrl();
   let targetUrl;
   try {
-    targetUrl = new URL(req.url || '/', API_BASE_URL);
+    targetUrl = new URL(req.url || '/', backendBase);
   } catch {
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Invalid API request path' }));
@@ -366,7 +772,7 @@ function proxyApiRequest(req, res) {
   proxyReq.on('error', () => {
     if (!res.headersSent) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: `Unable to reach FinVault backend at ${API_BASE_URL}` }));
+      res.end(JSON.stringify({ error: `Unable to reach FinVault backend at ${backendBase}` }));
     } else {
       res.destroy();
     }
@@ -382,7 +788,6 @@ async function startLocalUiServer() {
   const rendererDir = path.resolve(path.dirname(entry));
 
   const server = http.createServer((req, res) => {
-    // Defense-in-depth: block DNS rebinding and cross-origin browser requests to the loopback proxy
     if (localHostHeader && req.headers.host !== localHostHeader) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Forbidden');
@@ -522,7 +927,7 @@ function buildAppMenu() {
                 '2. Turn on the Mobile Device Sync switch.\n' +
                 '3. Click "Pair New Device" to generate a single-use 6-digit code.\n' +
                 '4. On Android FinVault, go to Vault → Pair With Mac and enter the shown IP, port, and code.\n\n' +
-                `Local Services: Backend=${serviceStatus.backend}, Worker=${serviceStatus.worker}, Vault=${serviceStatus.vaultService}`,
+                `Local Services: Backend=${serviceStatus.backend} (:${activePorts.backend}), Worker=${serviceStatus.worker} (:${activePorts.worker}), Vault=${serviceStatus.vaultService} (:${activePorts.vaultService})`,
               buttons: ['OK'],
             });
           },
@@ -557,6 +962,14 @@ function buildAppMenu() {
     {
       label: 'Help',
       submenu: [
+        {
+          label: 'Open Logs Folder',
+          click: () => {
+            const dir = getLogsDir();
+            fs.mkdirSync(dir, { recursive: true });
+            shell.openPath(dir);
+          },
+        },
         {
           label: 'Check for Updates…',
           click: () => {
@@ -595,11 +1008,13 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function createMainWindow({ showSetupFirst = false } = {}) {
+function createMainWindow() {
   const iconPath = path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
   const saved = stateStore ? stateStore.getState() : null;
   const bounds = saved?.windowBounds || { width: 1280, height: 820, x: null, y: null, maximized: false };
   const visible = isBoundsVisibleOnDisplays(bounds, screen.getAllDisplays());
+  const setupFilePath = path.join(__dirname, 'setup-ui.html');
+  const setupFileUrl = pathToFileURL(setupFilePath).href;
 
   mainWindow = new BrowserWindow({
     width: bounds.width,
@@ -652,7 +1067,6 @@ function createMainWindow({ showSetupFirst = false } = {}) {
     });
   });
 
-  // Strict security: prevent arbitrary navigation or popups
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
@@ -669,7 +1083,6 @@ function createMainWindow({ showSetupFirst = false } = {}) {
   });
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    const setupFileUrl = `file://${path.join(__dirname, 'setup-ui.html')}`;
     const allowed =
       (localOrigin && targetUrl.startsWith(`${localOrigin}/`)) ||
       (IS_DEV && targetUrl.startsWith(DEV_URL)) ||
@@ -683,15 +1096,8 @@ function createMainWindow({ showSetupFirst = false } = {}) {
     mainWindow?.show();
   });
 
-  if (showSetupFirst) {
-    mainWindow.loadFile(path.join(__dirname, 'setup-ui.html'));
-  } else if (IS_DEV) {
-    mainWindow.loadURL(DEV_URL);
-  } else if (localOrigin) {
-    mainWindow.loadURL(`${localOrigin}/`);
-  } else {
-    mainWindow.loadFile(path.join(__dirname, 'setup-ui.html'));
-  }
+  // Always show the sleek startup/recovery shell first so the app never flashes "Unable to reach the server."
+  mainWindow.loadFile(setupFilePath);
 }
 
 function registerIpcHandlers() {
@@ -699,11 +1105,57 @@ function registerIpcHandlers() {
 
   ipcMain.on('finvault:get-runtime-config', (event) => {
     event.returnValue = {
-      // Same-origin loopback proxy (or Vite dev proxy) serves /api/* with SameSite=Strict cookies intact
       apiBaseUrl: '',
-      apiToken: (IS_DEV && !REMOTE_SERVER_URL && !isExternalBackend()) ? API_TOKEN : '',
+      apiToken: IS_DEV && !REMOTE_SERVER_URL && !isExternalBackend() ? API_TOKEN : '',
       platform: process.platform,
     };
+  });
+
+  ipcMain.handle('finvault:get-startup-state', () => startupState);
+
+  ipcMain.handle('finvault:open-logs-folder', () => {
+    const dir = getLogsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    shell.openPath(dir);
+    return { opened: true };
+  });
+
+  ipcMain.handle('finvault:start-postgres', async () => {
+    const res = await startLocalPostgresService();
+    return { ok: res.ok, output: res.output || '' };
+  });
+
+  ipcMain.handle('finvault:backup-and-reset-db', async () => {
+    const db = getDbConnectionSettings();
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Back Up & Reset Local Database',
+      message: `Reset local PostgreSQL database "${db.dbName}"?`,
+      detail:
+        'FinVault will attempt to export a SQL backup to your AppData backups folder first, then reset the local schema so FinVault can initialize cleanly.\n\n' +
+        'All existing local records in this database will be cleared from the live app.',
+      buttons: ['Cancel', 'Back Up & Reset'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (confirm.response !== 1) {
+      return { ok: false, cancelled: true };
+    }
+    const logger = createServiceLogger(getLogsDir(), 'recovery', SESSION_SECRETS);
+    const result = await backupAndResetLocalDatabase({
+      psqlBin: findPostgresBin('psql'),
+      pgDumpBin: findPostgresBin('pg_dump'),
+      db,
+      backupDir: getBackupDir(),
+      onLog: (chunk) => {
+        logger.append(chunk);
+        emitSetupLog(chunk);
+      },
+    });
+    if (result.ok) {
+      bootstrapAndStartServices();
+    }
+    return result;
   });
 
   ipcMain.handle('finvault:pick-mailbox-path', async () => {
@@ -742,7 +1194,6 @@ function registerIpcHandlers() {
   ipcMain.handle('finvault:set-auto-update', (_event, enabled) => updater?.setAutoCheck(Boolean(enabled)) || null);
   ipcMain.handle('finvault:open-release-page', () => updater?.openReleasePage() || { opened: false });
 
-  // Persistent app state (resume last section, theme, window bounds, launch at login)
   ipcMain.handle('finvault:get-app-state', () => stateStore?.getState() || null);
   ipcMain.handle('finvault:save-app-state', (_event, patch) => {
     if (!stateStore || !patch || typeof patch !== 'object') return null;
@@ -764,10 +1215,14 @@ function registerIpcHandlers() {
     return stateStore ? stateStore.update({ launchAtLogin: flag }) : { launchAtLogin: flag };
   });
 
-  // First-run requirements check & guided allowlisted installer
-  ipcMain.handle('finvault:check-requirements', () =>
-    detectRequirements({ repoRoot: resolveRepoRoot(), javaHome: findJavaHome() })
-  );
+  ipcMain.handle('finvault:check-requirements', async () => {
+    const javaInfo = await resolveBestJava('');
+    return detectRequirements({
+      repoRoot: resolveRepoRoot(),
+      javaHome: javaInfo.javaHome,
+      venvBaseDir: getVenvBaseDir(),
+    });
+  });
   ipcMain.handle('finvault:install-requirement', async (_event, reqId) => {
     const plan = buildInstallPlan(String(reqId || ''));
     if (!plan || !plan.cmd) {
@@ -789,28 +1244,14 @@ function registerIpcHandlers() {
     if (confirm.response !== 1) {
       return { ok: false, code: 0, cancelled: true, error: 'Installation cancelled.' };
     }
-    return runAllowlistedInstall(String(reqId), (chunk) => {
-      mainWindow?.webContents.send('finvault:setup-log', chunk);
-    });
+    return runAllowlistedInstall(String(reqId), (chunk) => emitSetupLog(chunk));
   });
   ipcMain.handle('finvault:open-external-docs', (_event, rawUrl) => {
     if (!isAllowedExternalUrl(rawUrl)) return { opened: false };
     shell.openExternal(String(rawUrl));
     return { opened: true };
   });
-  ipcMain.handle('finvault:retry-startup', async () => {
-    await startLocalServicesIfNeeded();
-    const ready = REMOTE_SERVER_URL ? true : await waitForBackendReady(10000);
-    if (ready && mainWindow) {
-      if (IS_DEV) {
-        await mainWindow.loadURL(DEV_URL);
-      } else {
-        await startLocalUiServer();
-        if (localOrigin) await mainWindow.loadURL(`${localOrigin}/`);
-      }
-    }
-    return { ready };
-  });
+  ipcMain.handle('finvault:retry-startup', () => bootstrapAndStartServices());
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -834,18 +1275,11 @@ if (!gotSingleInstanceLock) {
     });
     registerIpcHandlers();
     buildAppMenu();
-    await startLocalServicesIfNeeded();
-    await startLocalUiServer();
-    let showSetupFirst = false;
-    if (AUTO_START_SERVICES && !REMOTE_SERVER_URL) {
-      const up = await waitForBackendReady(5500);
-      if (!up) {
-        const reqs = await detectRequirements({ repoRoot: resolveRepoRoot(), javaHome: findJavaHome() });
-        showSetupFirst = !reqs.allRequiredReady;
-      }
-    }
-    createMainWindow({ showSetupFirst });
+    createMainWindow();
     updater.startAutoChecks();
+
+    // Start local services after window is created so live progress & recovery UI display immediately
+    bootstrapAndStartServices();
 
     powerMonitor.on('lock-screen', async () => {
       await postVaultLock();
@@ -859,6 +1293,7 @@ if (!gotSingleInstanceLock) {
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         createMainWindow();
+        bootstrapAndStartServices();
       }
     });
   });
@@ -869,7 +1304,11 @@ if (!gotSingleInstanceLock) {
     }
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    if (quitCleanupDone) return;
+    isQuitting = true;
+    event.preventDefault();
+
     if (localServer) {
       try {
         localServer.close();
@@ -878,7 +1317,12 @@ if (!gotSingleInstanceLock) {
       }
       localServer = null;
     }
-    postVaultLock().finally(() => stopManagedServices());
-    stopManagedServices();
+
+    postVaultLock(800).finally(() => {
+      if (!isQuitting || quitCleanupDone) return;
+      stopManagedServicesSync();
+      quitCleanupDone = true;
+      app.quit();
+    });
   });
 }

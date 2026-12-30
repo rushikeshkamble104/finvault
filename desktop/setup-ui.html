@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>FinVault — Setup &amp; Requirements</title>
+  <title>FinVault — Starting</title>
   <style>
     :root {
       --bg: #13080d;
@@ -21,34 +21,68 @@
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: var(--bg);
+      background: radial-gradient(circle at top center, #261019 0%, var(--bg) 55%);
       color: var(--ink);
       min-height: 100vh;
       display: flex;
       justify-content: center;
+      align-items: center;
       padding: 36px 20px;
     }
+    body.expanded { align-items: flex-start; }
     .shell { width: 100%; max-width: 780px; }
-    .hero { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-    .brand { display: flex; align-items: center; gap: 14px; }
-    .badge {
-      width: 46px; height: 46px; border-radius: 14px;
-      background: rgba(179,55,86,0.2); border: 1px solid var(--border);
-      display: grid; place-items: center; font-weight: 700; color: var(--gold); font-size: 20px;
+    .splash {
+      max-width: 460px;
+      margin: 0 auto;
+      text-align: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 34px 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
     }
-    h1 { margin: 0; font-size: 20px; }
-    .sub { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+    .badge {
+      width: 52px; height: 52px; border-radius: 15px;
+      background: rgba(179,55,86,0.22); border: 1px solid var(--border);
+      display: grid; place-items: center; font-weight: 700; color: var(--gold); font-size: 21px;
+      margin: 0 auto 14px;
+    }
+    .badge-sm { width: 46px; height: 46px; margin: 0; font-size: 20px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+    .sub { margin: 6px 0 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.08);
+      overflow: hidden;
+      margin: 22px 0 10px;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 10%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--maroon), var(--gold));
+      transition: width 0.35s ease;
+    }
+    .status-meta { font-size: 12px; color: var(--muted); }
+    .hidden { display: none !important; }
+    .hero { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 14px; }
     .card {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 16px; padding: 16px; margin-bottom: 14px;
+      border-radius: 16px; padding: 16px 18px; margin-bottom: 14px;
     }
+    .card.error-card { border-color: rgba(240,96,125,0.5); background: rgba(45,16,26,0.92); }
+    .error-title { margin: 0 0 6px; font-size: 15px; font-weight: 700; color: #ffd4de; }
+    .error-detail { margin: 0 0 14px; font-size: 13px; color: var(--ink); line-height: 1.5; }
     .row {
       display: flex; align-items: center; justify-content: space-between; gap: 14px;
       padding: 12px 0; border-bottom: 1px solid rgba(74,37,51,0.55);
     }
     .row:last-child { border-bottom: 0; }
-    .title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-    .detail { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .detail { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
     .pill {
       font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600;
       border: 1px solid var(--border);
@@ -60,115 +94,287 @@
       cursor: pointer; border-radius: 10px; padding: 8px 13px; font-size: 12.5px; font-weight: 600;
       border: 1px solid var(--border); background: var(--elevated); color: var(--ink);
     }
+    button:hover:not(:disabled) { filter: brightness(1.1); }
     button.primary { background: var(--maroon); border-color: var(--maroon); color: #fff8f2; }
+    button.danger { background: rgba(240,96,125,0.16); border-color: rgba(240,96,125,0.5); color: #ffd4de; }
     button.gold { background: rgba(216,177,104,0.15); border-color: rgba(216,177,104,0.45); color: var(--gold); }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     pre {
       background: #0d0509; border: 1px solid var(--border); border-radius: 10px;
-      padding: 12px; max-height: 180px; overflow: auto; font-size: 11.5px; color: #e8d5cd;
-      white-space: pre-wrap; margin: 10px 0 0; display: none;
+      padding: 12px; max-height: 220px; overflow: auto; font-size: 11.5px; color: #e8d5cd;
+      white-space: pre-wrap; margin: 10px 0 0;
     }
-    .footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; }
+    .footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
   </style>
 </head>
 <body>
-  <div class="shell">
+  <div id="splashView" class="splash">
+    <div class="badge">FV</div>
+    <h1>Starting FinVault</h1>
+    <p class="sub" id="splashStep">Initializing local workspace…</p>
+    <div class="progress-track">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+    <div class="status-meta" id="splashDetail">Preparing secure local services</div>
+  </div>
+
+  <div id="setupView" class="shell hidden">
     <div class="hero">
       <div class="brand">
-        <div class="badge">FV</div>
+        <div class="badge badge-sm">FV</div>
         <div>
-          <h1>FinVault Setup Check</h1>
+          <h1 id="heading">FinVault Setup &amp; Recovery</h1>
           <p class="sub" id="summary">Checking local components required to start FinVault…</p>
         </div>
       </div>
       <div class="actions">
-        <button id="guideBtn" class="gold">GitHub Setup Guide</button>
+        <button id="logsBtn">Open Logs Folder</button>
+        <button id="guideBtn" class="gold">Setup Guide</button>
         <button id="refreshBtn">Re-check</button>
       </div>
     </div>
 
+    <div id="diagnosisCard" class="card error-card hidden">
+      <h2 class="error-title" id="diagTitle"></h2>
+      <p class="error-detail" id="diagDetail"></p>
+      <div class="actions" id="diagActions"></div>
+    </div>
+
     <div class="card" id="items"></div>
-    <pre id="log"></pre>
+
+    <div class="card hidden" id="logCard">
+      <div class="title" style="justify-content: space-between;">
+        <span>Diagnostic Output</span>
+        <button id="toggleLogBtn" style="padding: 4px 10px; font-size: 11px;">Hide</button>
+      </div>
+      <pre id="log"></pre>
+    </div>
 
     <div class="footer">
-      <span class="sub" id="hint">Install required items, then launch FinVault.</span>
+      <span class="sub" id="hint">Resolve the highlighted items, then launch FinVault.</span>
       <div class="actions">
         <button id="retryLaunchBtn" class="primary">Retry &amp; Start FinVault</button>
       </div>
     </div>
   </div>
+
   <script>
     const api = window.finvaultDesktop;
+    const splashView = document.getElementById('splashView');
+    const setupView = document.getElementById('setupView');
+    const splashStep = document.getElementById('splashStep');
+    const splashDetail = document.getElementById('splashDetail');
+    const progressFill = document.getElementById('progressFill');
+    const diagnosisCard = document.getElementById('diagnosisCard');
+    const diagTitle = document.getElementById('diagTitle');
+    const diagDetail = document.getElementById('diagDetail');
+    const diagActions = document.getElementById('diagActions');
+    const logCard = document.getElementById('logCard');
     const logEl = document.getElementById('log');
-    let setupDocUrl = 'https://github.com/rushikeshkamble104/finvault/blob/feature/mailcraft-integration/docs/SETUP.md';
+    const toggleLogBtn = document.getElementById('toggleLogBtn');
 
-    if (api && api.onSetupLog) {
-      api.onSetupLog((chunk) => {
-        logEl.style.display = 'block';
-        logEl.textContent += chunk;
-        logEl.scrollTop = logEl.scrollHeight;
-      });
+    let setupDocUrl = 'https://github.com/rushikeshkamble104/finvault/blob/main/docs/SETUP.md';
+
+    function makeEl(tag, className, text) {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined && text !== null) el.textContent = String(text);
+      return el;
     }
 
+    function appendLog(chunk) {
+      if (!chunk) return;
+      logCard.classList.remove('hidden');
+      logEl.textContent += String(chunk);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    toggleLogBtn.onclick = () => {
+      const hidden = logEl.classList.toggle('hidden');
+      toggleLogBtn.textContent = hidden ? 'Show' : 'Hide';
+    };
+
+    document.getElementById('logsBtn').onclick = () => api?.openLogsFolder?.();
     document.getElementById('guideBtn').onclick = () => api?.openExternalDocs?.(setupDocUrl);
-    document.getElementById('refreshBtn').onclick = () => refresh();
-    document.getElementById('retryLaunchBtn').onclick = async () => {
+    document.getElementById('refreshBtn').onclick = () => refreshRequirements();
+    document.getElementById('retryLaunchBtn').onclick = () => triggerRetry();
+
+    async function triggerRetry() {
       const btn = document.getElementById('retryLaunchBtn');
       btn.disabled = true;
-      btn.textContent = 'Starting services…';
+      btn.textContent = 'Starting…';
       await api?.retryStartup?.();
       btn.disabled = false;
       btn.textContent = 'Retry & Start FinVault';
-    };
+    }
 
-    async function refresh() {
-      const container = document.getElementById('items');
-      const summary = document.getElementById('summary');
-      const data = await api?.checkRequirements?.();
+    function showSplash(state) {
+      document.body.classList.remove('expanded');
+      splashView.classList.remove('hidden');
+      setupView.classList.add('hidden');
+      splashStep.textContent = state.step || 'Starting FinVault…';
+      splashDetail.textContent = state.detail || 'Preparing secure local services';
+      const pct = Math.max(5, Math.min(100, Number(state.percent) || 10));
+      progressFill.style.width = `${pct}%`;
+    }
+
+    function renderDiagnosis(diagnosis, logsTail) {
+      diagActions.innerHTML = '';
+      if (!diagnosis) {
+        diagnosisCard.classList.add('hidden');
+        return;
+      }
+      diagnosisCard.classList.remove('hidden');
+      diagTitle.textContent = diagnosis.title || 'FinVault needs attention';
+      diagDetail.textContent = diagnosis.detail || '';
+
+      const actions = Array.isArray(diagnosis.actions) ? diagnosis.actions : [];
+      for (const act of actions) {
+        if (act === 'backup_reset_db') {
+          const b = makeEl('button', 'danger', 'Back Up & Reset Database');
+          b.onclick = async () => {
+            b.disabled = true;
+            b.textContent = 'Working…';
+            const res = await api?.backupAndResetDb?.();
+            if (res && !res.ok && !res.cancelled) {
+              appendLog(`\n[recovery] ${res.error || 'Reset failed'}\n`);
+            }
+            b.disabled = false;
+            b.textContent = 'Back Up & Reset Database';
+          };
+          diagActions.appendChild(b);
+        } else if (act === 'start_postgres') {
+          const b = makeEl('button', 'primary', 'Start PostgreSQL');
+          b.onclick = async () => {
+            b.disabled = true;
+            b.textContent = 'Starting PostgreSQL…';
+            const res = await api?.startPostgres?.();
+            if (res && res.output) appendLog(`\n${res.output}\n`);
+            await refreshRequirements();
+            b.disabled = false;
+            b.textContent = 'Start PostgreSQL';
+          };
+          diagActions.appendChild(b);
+        } else if (act === 'install_java') {
+          const b = makeEl('button', 'primary', 'Install Java 21+');
+          b.onclick = async () => {
+            b.disabled = true;
+            await api?.installRequirement?.('java');
+            await refreshRequirements();
+            b.disabled = false;
+          };
+          diagActions.appendChild(b);
+        } else if (act === 'retry') {
+          const b = makeEl('button', 'primary', 'Retry Launch');
+          b.onclick = () => triggerRetry();
+          diagActions.appendChild(b);
+        } else if (act === 'open_logs') {
+          const b = makeEl('button', '', 'Open Logs Folder');
+          b.onclick = () => api?.openLogsFolder?.();
+          diagActions.appendChild(b);
+        } else if (act === 'open_guide') {
+          const b = makeEl('button', 'gold', 'Setup Guide');
+          b.onclick = () => api?.openExternalDocs?.(setupDocUrl);
+          diagActions.appendChild(b);
+        }
+      }
+
+      if (logsTail) {
+        logCard.classList.remove('hidden');
+        logEl.textContent = String(logsTail);
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+    }
+
+    function renderRequirements(data) {
       if (!data) return;
       setupDocUrl = data.setupDocUrl || setupDocUrl;
+      const summary = document.getElementById('summary');
       summary.textContent = data.allRequiredReady
-        ? `All required components are ready (${data.platform} ${data.arch}). Click Retry & Start FinVault.`
+        ? `All required components are ready (${data.platform} ${data.arch}).`
         : `${data.missingRequiredCount} required item(s) need setup on ${data.platform} (${data.arch}).`;
+
+      const container = document.getElementById('items');
       container.innerHTML = '';
-      for (const item of data.items) {
-        const row = document.createElement('div');
-        row.className = 'row';
-        const left = document.createElement('div');
+
+      for (const item of data.items || []) {
+        const row = makeEl('div', 'row');
+        const left = makeEl('div');
         left.style.flex = '1';
+
+        const title = makeEl('div', 'title');
+        title.appendChild(document.createTextNode(item.name || ''));
         const pillClass = item.installed ? 'ok' : (item.required ? 'miss' : 'opt');
         const pillLabel = item.installed ? 'Ready' : (item.required ? 'Required' : 'Optional');
-        left.innerHTML = `<div class="title">${item.name} <span class="pill ${pillClass}">${pillLabel}</span></div>
-          <div class="detail">${item.detail}</div>
-          ${!item.installed && item.manualSteps ? `<div class="detail">${item.manualSteps}</div>` : ''}`;
-        const right = document.createElement('div');
-        right.className = 'actions';
-        if (!item.installed && item.installable) {
-          const btn = document.createElement('button');
-          btn.className = item.required ? 'primary' : 'gold';
-          btn.textContent = 'Install';
+        title.appendChild(makeEl('span', `pill ${pillClass}`, pillLabel));
+        left.appendChild(title);
+
+        if (item.detail) left.appendChild(makeEl('div', 'detail', item.detail));
+        if (!item.installed && item.manualSteps) {
+          left.appendChild(makeEl('div', 'detail', item.manualSteps));
+        }
+
+        const right = makeEl('div', 'actions');
+        if (!item.installed && item.startable) {
+          const startBtn = makeEl('button', 'primary', 'Start Service');
+          startBtn.onclick = async () => {
+            startBtn.disabled = true;
+            startBtn.textContent = 'Starting…';
+            const res = await api?.startPostgres?.();
+            if (res && res.output) appendLog(`\n${res.output}\n`);
+            await refreshRequirements();
+          };
+          right.appendChild(startBtn);
+        } else if (!item.installed && item.installable) {
+          const btn = makeEl('button', item.required ? 'primary' : 'gold', 'Install');
           btn.onclick = async () => {
             btn.disabled = true;
             btn.textContent = 'Installing…';
-            logEl.style.display = 'block';
+            logCard.classList.remove('hidden');
             await api?.installRequirement?.(item.id);
-            await refresh();
+            await refreshRequirements();
           };
           right.appendChild(btn);
         }
         if (!item.installed && item.docUrl) {
-          const g = document.createElement('button');
-          g.textContent = 'Guide';
+          const g = makeEl('button', '', 'Guide');
           g.onclick = () => api?.openExternalDocs?.(item.docUrl);
           right.appendChild(g);
         }
+
         row.appendChild(left);
         row.appendChild(right);
         container.appendChild(row);
       }
     }
-    refresh();
+
+    async function refreshRequirements() {
+      const data = await api?.checkRequirements?.();
+      renderRequirements(data);
+    }
+
+    function applyState(state) {
+      if (!state) return;
+      if (state.phase === 'starting' || state.phase === 'ready') {
+        showSplash(state);
+        return;
+      }
+      document.body.classList.add('expanded');
+      splashView.classList.add('hidden');
+      setupView.classList.remove('hidden');
+      renderDiagnosis(state.diagnosis, state.logsTail);
+      if (state.requirements) {
+        renderRequirements(state.requirements);
+      } else {
+        refreshRequirements();
+      }
+    }
+
+    api?.onStartupStatus?.((state) => applyState(state));
+    api?.onSetupLog?.((chunk) => appendLog(chunk));
+
+    api?.getStartupState?.().then((state) => applyState(state));
   </script>
 </body>
 </html>

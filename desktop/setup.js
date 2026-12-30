@@ -4,9 +4,14 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
+const {
+  getVenvPythonPath,
+  isRequirementsHashCurrent,
+  verifyPythonImports,
+} = require('./runtime');
 
 const GITHUB_SETUP_URL =
-  'https://github.com/rushikeshkamble104/finvault/blob/feature/mailcraft-integration/docs/SETUP.md';
+  'https://github.com/rushikeshkamble104/finvault/blob/main/docs/SETUP.md';
 const RECOMMENDED_AI_MODEL = 'qwen2.5:1.5b';
 
 const ALLOWED_EXTERNAL_URLS = [
@@ -34,7 +39,7 @@ function runCommandQuick(cmd, args, timeoutMs = 4000) {
       resolve({
         ok: !err,
         output: `${stdout || ''}\n${stderr || ''}`.trim(),
-        code: err && typeof err.code === 'number' ? err.code : (err ? 1 : 0),
+        code: err && typeof err.code === 'number' ? err.code : err ? 1 : 0,
       });
     });
   });
@@ -83,7 +88,8 @@ function httpGetJson(urlString, timeoutMs = 1500) {
 }
 
 function parseJavaMajor(output) {
-  const m = String(output || '').match(/version "(\d+)(?:\.(\d+))?/i) ||
+  const m =
+    String(output || '').match(/version "(\d+)(?:\.(\d+))?/i) ||
     String(output || '').match(/\bopenjdk\s+(\d+)/i);
   if (!m) return 0;
   const first = Number.parseInt(m[1], 10);
@@ -91,25 +97,184 @@ function parseJavaMajor(output) {
   return Number.isFinite(first) ? first : 0;
 }
 
+function listSubdirsSafe(dir) {
+  try {
+    if (!dir || !fs.existsSync(dir)) return [];
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => path.join(dir, d.name))
+      .sort()
+      .reverse();
+  } catch {
+    return [];
+  }
+}
+
+function findJavaHomeCandidates(javaHomeHint = '') {
+  const candidates = [];
+  if (javaHomeHint) candidates.push(javaHomeHint);
+  if (process.env.JAVA_HOME) candidates.push(process.env.JAVA_HOME);
+
+  if (process.platform === 'win32') {
+    const roots = [
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Eclipse Adoptium'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Java'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Microsoft'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'BellSoft'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Zulu'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Eclipse Adoptium'),
+    ].filter(Boolean);
+    for (const root of roots) {
+      candidates.push(...listSubdirsSafe(root));
+    }
+  } else if (process.platform === 'darwin') {
+    const home = os.homedir();
+    candidates.push(
+      path.join(home, 'Applications', 'Android Studio.app', 'Contents', 'jbr', 'Contents', 'Home'),
+      '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
+      '/opt/homebrew/opt/openjdk@21',
+      '/opt/homebrew/opt/openjdk@25',
+      '/opt/homebrew/opt/openjdk',
+      '/usr/local/opt/openjdk@21',
+      '/usr/local/opt/openjdk'
+    );
+    for (const jvmDir of listSubdirsSafe('/Library/Java/JavaVirtualMachines')) {
+      candidates.push(path.join(jvmDir, 'Contents', 'Home'));
+    }
+  } else {
+    candidates.push(...listSubdirsSafe('/usr/lib/jvm'));
+  }
+
+  return [...new Set(candidates.filter((p) => p && fs.existsSync(p)))];
+}
+
 function findJavaCandidate(javaHomeHint = '') {
   const isWin = process.platform === 'win32';
   const exe = isWin ? 'java.exe' : 'java';
-  const candidates = [];
-  if (javaHomeHint) candidates.push(path.join(javaHomeHint, 'bin', exe));
-  if (process.env.JAVA_HOME) candidates.push(path.join(process.env.JAVA_HOME, 'bin', exe));
-  if (process.platform === 'darwin') {
-    const home = os.homedir();
-    candidates.push(
-      path.join(home, 'Applications', 'Android Studio.app', 'Contents', 'jbr', 'Contents', 'Home', 'bin', exe),
-      '/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java',
-      '/opt/homebrew/opt/openjdk@21/bin/java',
-      '/opt/homebrew/opt/openjdk/bin/java',
-      '/usr/local/opt/openjdk@21/bin/java'
-    );
+  for (const home of findJavaHomeCandidates(javaHomeHint)) {
+    const bin = path.join(home, 'bin', exe);
+    if (fs.existsSync(bin)) return bin;
   }
-  candidates.push(exe);
+  return exe;
+}
+
+async function resolveBestJava(javaHomeHint = '') {
+  const isWin = process.platform === 'win32';
+  const exe = isWin ? 'java.exe' : 'java';
+  const homes = findJavaHomeCandidates(javaHomeHint);
+  const candidates = homes.map((h) => ({ home: h, bin: path.join(h, 'bin', exe) })).filter((c) => fs.existsSync(c.bin));
+  candidates.push({ home: '', bin: exe });
+
+  let bestMajor = 0;
+  let best = { ok: false, major: 0, javaHome: '', javaBin: exe };
   for (const c of candidates) {
-    if (c === exe || fs.existsSync(c)) return c;
+    const res = await runCommandQuick(c.bin, ['-version']);
+    if (!res.ok) continue;
+    const major = parseJavaMajor(res.output);
+    if (major >= 21) {
+      return { ok: true, major, javaHome: c.home, javaBin: c.bin };
+    }
+    if (major > bestMajor) {
+      bestMajor = major;
+      best = { ok: false, major, javaHome: c.home, javaBin: c.bin };
+    }
+  }
+  return best;
+}
+
+function isWindowsStorePythonAlias(p) {
+  return process.platform === 'win32' && /\\Microsoft\\WindowsApps\\python/i.test(String(p || ''));
+}
+
+function findPythonCandidates() {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const localBase = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Python') : '';
+    for (const dir of listSubdirsSafe(localBase)) {
+      const py = path.join(dir, 'python.exe');
+      if (fs.existsSync(py)) candidates.push({ cmd: py, prefixArgs: [] });
+    }
+    const pfBase = process.env.ProgramFiles || '';
+    if (pfBase) {
+      try {
+        for (const entry of fs.readdirSync(pfBase)) {
+          if (/^Python3\d+/i.test(entry)) {
+            const py = path.join(pfBase, entry, 'python.exe');
+            if (fs.existsSync(py)) candidates.push({ cmd: py, prefixArgs: [] });
+          }
+        }
+      } catch {
+        // Ignore unreadable Program Files
+      }
+    }
+    candidates.push({ cmd: 'py', prefixArgs: ['-3'] });
+    candidates.push({ cmd: 'python', prefixArgs: [] });
+    candidates.push({ cmd: 'python3', prefixArgs: [] });
+  } else if (process.platform === 'darwin') {
+    const fixed = [
+      '/opt/homebrew/bin/python3',
+      '/usr/local/bin/python3',
+      '/usr/bin/python3',
+    ];
+    for (const py of fixed) {
+      if (fs.existsSync(py)) candidates.push({ cmd: py, prefixArgs: [] });
+    }
+    candidates.push({ cmd: 'python3', prefixArgs: [] });
+  } else {
+    for (const py of ['/usr/bin/python3', '/usr/local/bin/python3']) {
+      if (fs.existsSync(py)) candidates.push({ cmd: py, prefixArgs: [] });
+    }
+    candidates.push({ cmd: 'python3', prefixArgs: [] });
+  }
+
+  const seen = new Set();
+  return candidates.filter((c) => {
+    if (isWindowsStorePythonAlias(c.cmd)) return false;
+    const key = `${c.cmd} ${c.prefixArgs.join(' ')}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function findPostgresBin(toolName = 'psql') {
+  const isWin = process.platform === 'win32';
+  const exe = isWin ? `${toolName}.exe` : toolName;
+  const candidates = [];
+
+  if (isWin) {
+    for (const verDir of listSubdirsSafe(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'PostgreSQL'))) {
+      candidates.push(path.join(verDir, 'bin', exe));
+    }
+    if (process.env['ProgramFiles(x86)']) {
+      for (const verDir of listSubdirsSafe(path.join(process.env['ProgramFiles(x86)'], 'PostgreSQL'))) {
+        candidates.push(path.join(verDir, 'bin', exe));
+      }
+    }
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      `/opt/homebrew/bin/${exe}`,
+      `/usr/local/bin/${exe}`,
+      `/Applications/Postgres.app/Contents/Versions/latest/bin/${exe}`
+    );
+    for (const optDir of listSubdirsSafe('/opt/homebrew/opt')) {
+      if (/^postgresql/i.test(path.basename(optDir))) {
+        candidates.push(path.join(optDir, 'bin', exe));
+      }
+    }
+    for (const libDir of listSubdirsSafe('/Library/PostgreSQL')) {
+      candidates.push(path.join(libDir, 'bin', exe));
+    }
+  } else {
+    for (const pgVer of listSubdirsSafe('/usr/lib/postgresql')) {
+      candidates.push(path.join(pgVer, 'bin', exe));
+    }
+    candidates.push(`/usr/bin/${exe}`);
+  }
+
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
   }
   return exe;
 }
@@ -151,7 +316,12 @@ function buildInstallPlan(reqId, platform = process.platform, pkgMgr = detectPac
       return { cmd: pkgMgr.bin, args: ['install', 'openjdk@21'], display: 'brew install openjdk@21', docUrl: 'https://adoptium.net/' };
     }
     if (platform === 'win32') {
-      return { cmd: 'winget', args: ['install', '--id', 'EclipseAdoptium.Temurin.21.JDK', '-e', '--accept-package-agreements', '--accept-source-agreements'], display: 'winget install EclipseAdoptium.Temurin.21.JDK', docUrl: 'https://adoptium.net/' };
+      return {
+        cmd: 'winget',
+        args: ['install', '--id', 'EclipseAdoptium.Temurin.21.JDK', '-e', '--accept-package-agreements', '--accept-source-agreements'],
+        display: 'winget install EclipseAdoptium.Temurin.21.JDK',
+        docUrl: 'https://adoptium.net/',
+      };
     }
     return { cmd: null, args: [], display: 'Install JDK 21+ from adoptium.net', docUrl: 'https://adoptium.net/' };
   }
@@ -160,7 +330,12 @@ function buildInstallPlan(reqId, platform = process.platform, pkgMgr = detectPac
       return { cmd: pkgMgr.bin, args: ['install', 'postgresql@16'], display: 'brew install postgresql@16', docUrl: 'https://www.postgresql.org/download/macosx/' };
     }
     if (platform === 'win32') {
-      return { cmd: 'winget', args: ['install', '--id', 'PostgreSQL.PostgreSQL.16', '-e', '--accept-package-agreements', '--accept-source-agreements'], display: 'winget install PostgreSQL.PostgreSQL.16', docUrl: 'https://www.postgresql.org/download/windows/' };
+      return {
+        cmd: 'winget',
+        args: ['install', '--id', 'PostgreSQL.PostgreSQL.16', '-e', '--accept-package-agreements', '--accept-source-agreements'],
+        display: 'winget install PostgreSQL.PostgreSQL.16',
+        docUrl: 'https://www.postgresql.org/download/windows/',
+      };
     }
     return { cmd: null, args: [], display: 'Install PostgreSQL 16+ from postgresql.org', docUrl: 'https://www.postgresql.org/download/' };
   }
@@ -169,7 +344,12 @@ function buildInstallPlan(reqId, platform = process.platform, pkgMgr = detectPac
       return { cmd: pkgMgr.bin, args: ['install', 'python@3.11'], display: 'brew install python@3.11', docUrl: 'https://www.python.org/downloads/' };
     }
     if (platform === 'win32') {
-      return { cmd: 'winget', args: ['install', '--id', 'Python.Python.3.11', '-e', '--accept-package-agreements', '--accept-source-agreements'], display: 'winget install Python.Python.3.11', docUrl: 'https://www.python.org/downloads/' };
+      return {
+        cmd: 'winget',
+        args: ['install', '--id', 'Python.Python.3.11', '-e', '--accept-package-agreements', '--accept-source-agreements'],
+        display: 'winget install Python.Python.3.11',
+        docUrl: 'https://www.python.org/downloads/',
+      };
     }
     return { cmd: null, args: [], display: 'Install Python 3.11+ from python.org', docUrl: 'https://www.python.org/downloads/' };
   }
@@ -178,7 +358,12 @@ function buildInstallPlan(reqId, platform = process.platform, pkgMgr = detectPac
       return { cmd: pkgMgr.bin, args: ['install', '--cask', 'ollama'], display: 'brew install --cask ollama', docUrl: 'https://ollama.com/download' };
     }
     if (platform === 'win32') {
-      return { cmd: 'winget', args: ['install', '--id', 'Ollama.Ollama', '-e', '--accept-package-agreements', '--accept-source-agreements'], display: 'winget install Ollama.Ollama', docUrl: 'https://ollama.com/download' };
+      return {
+        cmd: 'winget',
+        args: ['install', '--id', 'Ollama.Ollama', '-e', '--accept-package-agreements', '--accept-source-agreements'],
+        display: 'winget install Ollama.Ollama',
+        docUrl: 'https://ollama.com/download',
+      };
     }
     return { cmd: null, args: [], display: 'Install Ollama from ollama.com/download', docUrl: 'https://ollama.com/download' };
   }
@@ -194,26 +379,78 @@ function buildInstallPlan(reqId, platform = process.platform, pkgMgr = detectPac
   return null;
 }
 
-async function detectRequirements({ repoRoot = null, javaHome = '' } = {}) {
+async function startLocalPostgresService() {
+  if (process.platform === 'darwin') {
+    const pkgMgr = detectPackageManager();
+    if (pkgMgr.id === 'brew') {
+      const list = await runCommandQuick(pkgMgr.bin, ['services', 'list'], 6000);
+      const pgLine = list.output.split(/\r?\n/).find((l) => /^postgresql(@\d+)?\s/i.test(l.trim()));
+      const formula = pgLine ? pgLine.trim().split(/\s+/)[0] : 'postgresql@16';
+      return runCommandQuick(pkgMgr.bin, ['services', 'start', formula], 15000);
+    }
+    return { ok: false, output: 'Start Postgres.app or your PostgreSQL service manually.' };
+  }
+  if (process.platform === 'win32') {
+    const script =
+      "$svc = Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue | Select-Object -First 1; " +
+      "if (-not $svc) { exit 2 }; Start-Service -Name $svc.Name; Write-Output $svc.Name";
+    return runCommandQuick('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 15000);
+  }
+  return runCommandQuick('systemctl', ['start', 'postgresql'], 15000);
+}
+
+async function checkPythonHelperStatus(serviceName, repoRoot, venvBaseDir, requiredModules) {
+  if (!repoRoot) return { ready: false, detail: 'App bundle not found.' };
+  const serviceDir = path.join(repoRoot, serviceName);
+  const reqFile = path.join(serviceDir, 'requirements.txt');
+  const bundledPy = getVenvPythonPath(path.join(serviceDir, '.venv'));
+  if (fs.existsSync(bundledPy) && (await verifyPythonImports({ cmd: bundledPy, prefixArgs: [] }, requiredModules))) {
+    return { ready: true, detail: 'Bundled isolated environment ready.' };
+  }
+  if (venvBaseDir) {
+    const managedDir = path.join(venvBaseDir, serviceName);
+    const managedPy = getVenvPythonPath(managedDir);
+    if (
+      fs.existsSync(managedPy) &&
+      isRequirementsHashCurrent(managedDir, reqFile) &&
+      (await verifyPythonImports({ cmd: managedPy, prefixArgs: [] }, requiredModules))
+    ) {
+      return { ready: true, detail: 'Isolated helper environment ready.' };
+    }
+  }
+  return { ready: false, detail: 'Will be installed automatically into FinVault’s isolated environment on launch.' };
+}
+
+async function detectRequirements({ repoRoot = null, javaHome = '', venvBaseDir = '' } = {}) {
   const pkgMgr = detectPackageManager();
   const isMac = process.platform === 'darwin';
   const isWin = process.platform === 'win32';
 
-  const javaBin = findJavaCandidate(javaHome);
-  const javaRes = await runCommandQuick(javaBin, ['-version']);
-  const javaMajor = parseJavaMajor(javaRes.output);
-  const javaOk = javaRes.ok && javaMajor >= 21;
-
+  const javaInfo = await resolveBestJava(javaHome);
+  const javaOk = javaInfo.ok;
   const jarPath = findBackendJar(repoRoot);
 
   const pgRunning = await checkTcpPort('127.0.0.1', 5432);
-  const psqlBin = fs.existsSync('/opt/homebrew/bin/psql') ? '/opt/homebrew/bin/psql' : 'psql';
+  const psqlBin = findPostgresBin('psql');
   const psqlRes = await runCommandQuick(psqlBin, ['--version']);
   const pgOk = pgRunning;
 
-  const pyBin = isWin ? 'python' : 'python3';
-  const pyRes = await runCommandQuick(pyBin, ['--version']);
-  const pyOk = pyRes.ok && /Python\s+3\./i.test(pyRes.output);
+  let pyOk = false;
+  let pyDetail = 'Python 3.9+ is needed for PDF unlocking & encrypted vault microservice.';
+  for (const spec of findPythonCandidates()) {
+    const probe = await runCommandQuick(spec.cmd, [...spec.prefixArgs, '--version']);
+    if (probe.ok && /Python\s+3\.(9|[1-9]\d)/i.test(probe.output)) {
+      pyOk = true;
+      const workerState = await checkPythonHelperStatus('worker', repoRoot, venvBaseDir, ['fastapi', 'uvicorn', 'pikepdf']);
+      const vaultState = await checkPythonHelperStatus('vault-service', repoRoot, venvBaseDir, ['fastapi', 'uvicorn', 'cryptography']);
+      const helperSummary =
+        workerState.ready && vaultState.ready
+          ? 'Helper environments ready'
+          : 'Helpers auto-install on launch';
+      pyDetail = `${probe.output.split('\n')[0]} (${helperSummary})`;
+      break;
+    }
+  }
 
   const ollamaBin = isMac && fs.existsSync('/usr/local/bin/ollama') ? '/usr/local/bin/ollama' : 'ollama';
   const ollamaCli = await runCommandQuick(ollamaBin, ['--version']);
@@ -251,7 +488,7 @@ async function detectRequirements({ repoRoot = null, javaHome = '' } = {}) {
       installable: false,
       command: '',
       docUrl: GITHUB_SETUP_URL,
-      manualSteps: jarPath ? '' : 'Download the full FinVault release or build backend/ with ./mvnw package.',
+      manualSteps: jarPath ? '' : 'Download the full FinVault release or build backend/ with ./mvnw clean package.',
     },
     {
       id: 'java',
@@ -260,9 +497,9 @@ async function detectRequirements({ repoRoot = null, javaHome = '' } = {}) {
       installed: javaOk,
       status: javaOk ? 'ready' : 'missing',
       detail: javaOk
-        ? `Java ${javaMajor} detected`
-        : javaMajor > 0
-          ? `Found Java ${javaMajor}; Java 21+ is required.`
+        ? `Java ${javaInfo.major} detected`
+        : javaInfo.major > 0
+          ? `Found Java ${javaInfo.major}; Java 21+ is required.`
           : 'Java 21+ is not installed.',
       installable: Boolean(javaPlan && javaPlan.cmd),
       command: javaPlan?.display || '',
@@ -275,20 +512,21 @@ async function detectRequirements({ repoRoot = null, javaHome = '' } = {}) {
     },
     {
       id: 'postgres',
-      name: 'PostgreSQL 16+ Database',
+      name: 'PostgreSQL Database',
       required: true,
       installed: pgOk,
-      status: pgOk ? 'ready' : (psqlRes.ok ? 'stopped' : 'missing'),
+      status: pgOk ? 'ready' : psqlRes.ok ? 'stopped' : 'missing',
       detail: pgOk
         ? 'Listening on 127.0.0.1:5432'
         : psqlRes.ok
           ? `Installed (${psqlRes.output.split('\n')[0]}), but not running on port 5432.`
           : 'PostgreSQL 16+ is required for local desktop storage.',
       installable: !psqlRes.ok && Boolean(pgPlan && pgPlan.cmd),
+      startable: !pgOk && psqlRes.ok,
       command: pgPlan?.display || '',
       docUrl: pgPlan?.docUrl || 'https://www.postgresql.org/download/',
       manualSteps: isMac
-        ? 'Install via `brew install postgresql@16 && brew services start postgresql@16` (or Postgres.app), then create database `finvault`.'
+        ? 'Install via `brew install postgresql@16 && brew services start postgresql@16` (or Postgres.app).'
         : isWin
           ? 'Install PostgreSQL 16 via winget or postgresql.org and ensure the PostgreSQL service is running on port 5432.'
           : 'Install postgresql 16+ and start the service on 127.0.0.1:5432.',
@@ -299,7 +537,7 @@ async function detectRequirements({ repoRoot = null, javaHome = '' } = {}) {
       required: true,
       installed: pyOk,
       status: pyOk ? 'ready' : 'missing',
-      detail: pyOk ? pyRes.output.split('\n')[0] : 'Python 3.9+ is needed for PDF unlocking & encrypted vault microservice.',
+      detail: pyDetail,
       installable: Boolean(pyPlan && pyPlan.cmd),
       command: pyPlan?.display || '',
       docUrl: pyPlan?.docUrl || 'https://www.python.org/downloads/',
@@ -310,7 +548,7 @@ async function detectRequirements({ repoRoot = null, javaHome = '' } = {}) {
       name: 'Local AI (Ollama)',
       required: false,
       installed: ollamaCli.ok || ollamaRunning,
-      status: ollamaRunning ? 'ready' : (ollamaCli.ok ? 'stopped' : 'missing'),
+      status: ollamaRunning ? 'ready' : ollamaCli.ok ? 'stopped' : 'missing',
       detail: ollamaRunning
         ? `Running on 127.0.0.1:11434 (${ollamaModels.length} model${ollamaModels.length === 1 ? '' : 's'})`
         : ollamaCli.ok
@@ -326,7 +564,7 @@ async function detectRequirements({ repoRoot = null, javaHome = '' } = {}) {
       name: `AI Model (${RECOMMENDED_AI_MODEL})`,
       required: false,
       installed: hasModel,
-      status: hasModel ? 'ready' : (ollamaRunning ? 'missing' : 'waiting'),
+      status: hasModel ? 'ready' : ollamaRunning ? 'missing' : 'waiting',
       detail: hasModel
         ? `Available: ${ollamaModels.slice(0, 3).join(', ')}${ollamaModels.length > 3 ? '…' : ''}`
         : `Pull lightweight ${RECOMMENDED_AI_MODEL} (~1.1 GB) once Ollama is running.`,
@@ -400,8 +638,15 @@ module.exports = {
   RECOMMENDED_AI_MODEL,
   isAllowedExternalUrl,
   parseJavaMajor,
-  buildInstallPlan,
+  findJavaCandidate,
+  resolveBestJava,
+  findPythonCandidates,
+  isWindowsStorePythonAlias,
+  findPostgresBin,
   findBackendJar,
+  detectPackageManager,
+  buildInstallPlan,
+  startLocalPostgresService,
   detectRequirements,
   runAllowlistedInstall,
 };

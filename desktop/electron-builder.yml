@@ -11,6 +11,7 @@ files:
   - updater.js
   - state.js
   - setup.js
+  - runtime.js
   - setup-ui.html
   - renderer/**/*
   - build/icon.png
