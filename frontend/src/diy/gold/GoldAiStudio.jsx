@@ -211,7 +211,11 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
       const excelFile = new File([blob], 'gold_ai_verified.xlsx', {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
-      await onImportWorkbookFile?.(excelFile);
+      const importRes = await onImportWorkbookFile?.(excelFile);
+      if (!importRes || importRes.ok === false) {
+        setStudioStatus({ state: 'error', message: importRes?.error || 'Direct import failed. No holdings were changed.' });
+        return;
+      }
       setStudioStatus({ state: 'ok', message: 'Verified BUY/SELL rows imported into your Gold Inventory!' });
     } catch (error) {
       setStudioStatus({ state: 'error', message: error.message || 'Direct import failed.' });
@@ -362,7 +366,7 @@ export default function GoldAiStudio({ defaultOwnerName, userId, onImportWorkboo
                 type="password"
                 value={geminiApiKey}
                 onChange={(e) => setGeminiApiKey(e.target.value)}
-                placeholder="Uses server GEMINI_API_KEY if blank"
+                placeholder="Uses server key if blank"
               />
             </label>
             <div className="gold-ai-actions-row">

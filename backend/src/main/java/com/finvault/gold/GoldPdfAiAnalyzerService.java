@@ -768,7 +768,8 @@ public class GoldPdfAiAnalyzerService {
             return null;
         }
         try {
-            BigDecimal v = new BigDecimal(String.valueOf(raw).trim().replace(",", ""));
+            String cleaned = String.valueOf(raw).trim().replaceAll("(?i)INR", "").replace("₹", "").replace(",", "").replaceAll("\\s+", "");
+            BigDecimal v = new BigDecimal(cleaned);
             if (v.compareTo(BigDecimal.ZERO) <= 0) {
                 errors.add("Row " + rowNum + ": " + label + " must be positive.");
                 return null;
@@ -783,7 +784,8 @@ public class GoldPdfAiAnalyzerService {
     private BigDecimal nonNegativeDecimal(Object raw, int scale, int rowNum, String label, List<String> errors) {
         if (raw == null || String.valueOf(raw).isBlank()) return null;
         try {
-            BigDecimal v = new BigDecimal(String.valueOf(raw).trim().replace(",", ""));
+            String cleaned = String.valueOf(raw).trim().replaceAll("(?i)INR", "").replace("₹", "").replace(",", "").replaceAll("\\s+", "");
+            BigDecimal v = new BigDecimal(cleaned);
             if (v.compareTo(BigDecimal.ZERO) < 0) {
                 errors.add("Row " + rowNum + ": " + label + " cannot be negative.");
                 return null;

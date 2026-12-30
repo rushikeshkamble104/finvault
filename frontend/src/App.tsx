@@ -6,6 +6,7 @@ import {
 import { api, AuthStatus, setUnauthorizedHandler } from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { AppUpdateBanner } from './components/AppUpdateCard';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
 import { AgentPage } from './pages/AgentPage';
 import { BudgetPage } from './pages/BudgetPage';
@@ -475,11 +476,13 @@ export function App() {
           {section === 'holdings' && <HoldingsPage holdings={holdings} onChanged={refreshAll} />}
           {section === 'budget' && <BudgetPage />}
           {section === 'gold' && (
-            <GoldPage
-              user={auth}
-              defaultOwner={readiness?.unlocked ? readiness.fullName || readiness.firstName : auth?.displayName}
-              onNavigate={setSection}
-            />
+            <ErrorBoundary scope="Gold Inventory">
+              <GoldPage
+                user={auth}
+                defaultOwner={readiness?.unlocked ? readiness.fullName || readiness.firstName : auth?.displayName}
+                onNavigate={setSection}
+              />
+            </ErrorBoundary>
           )}
           {section === 'trends' && (
             <TrendsPage

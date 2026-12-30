@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('finvaultDesktop', {
   startPostgres: () => ipcRenderer.invoke('finvault:start-postgres'),
   backupAndResetDb: () => ipcRenderer.invoke('finvault:backup-and-reset-db'),
   pickMailboxPath: () => ipcRenderer.invoke('finvault:pick-mailbox-path'),
+  pickGoldExcel: () => ipcRenderer.invoke('finvault:pick-gold-excel'),
   saveVaultBundle: (jsonContent) => ipcRenderer.invoke('finvault:save-vault-bundle', jsonContent),
   getUpdateState: () => ipcRenderer.invoke('finvault:get-update-state'),
   checkForUpdates: () => ipcRenderer.invoke('finvault:check-for-updates'),

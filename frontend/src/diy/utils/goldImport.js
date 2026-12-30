@@ -15,9 +15,9 @@ const HEADER_MAP = {
   personname: 'personName', name: 'personName', owner: 'personName',
   transactiontype: 'transactionType', txntype: 'transactionType', txtype: 'transactionType', side: 'transactionType', buysell: 'transactionType',
   purchasedate: 'purchaseDate', date: 'purchaseDate', purchasedateyyyymmdd: 'purchaseDate', transactiondate: 'purchaseDate', txndate: 'purchaseDate', saledate: 'purchaseDate', selldate: 'purchaseDate',
-  weight: 'weight', weightg: 'weight', weightgrams: 'weight', purchaseweightgrams: 'weight', netweight: 'weight', netweightg: 'weight', netweightgrams: 'weight',
+  weight: 'weight', weightg: 'weight', weightgrams: 'weight', purchaseweightgrams: 'weight', netweight: 'weight', netweightg: 'weight', netweightgrams: 'weight', netgoldweight: 'weight', netgoldweightg: 'weight', netgoldweightgrams: 'weight',
   pricepergram: 'pricePerGram', pricepergraminr: 'pricePerGram', ratepergram: 'pricePerGram', purchasepricepergram: 'pricePerGram', salepricepergram: 'pricePerGram', sellratepergram: 'pricePerGram',
-  purchaseamount: 'purchaseAmount', purchaseamountinr: 'purchaseAmount', totalpurchaseamount: 'purchaseAmount', saleamount: 'purchaseAmount', saleamountinr: 'purchaseAmount', sellamount: 'purchaseAmount', saleproceeds: 'purchaseAmount',
+  purchaseamount: 'purchaseAmount', purchaseamountinr: 'purchaseAmount', totalpurchaseamount: 'purchaseAmount', saleamount: 'purchaseAmount', saleamountinr: 'purchaseAmount', sellamount: 'purchaseAmount', saleproceeds: 'purchaseAmount', salevalue: 'purchaseAmount', salevalueinr: 'purchaseAmount',
   purchaselocation: 'purchaseLocation', location: 'purchaseLocation', jeweller: 'purchaseLocation', jeweler: 'purchaseLocation', vendor: 'purchaseLocation',
   purity: 'purity', goldpurity: 'purity',
   notes: 'notes', note: 'notes', comments: 'notes',
@@ -61,7 +61,7 @@ function parseDecimal(raw, rowNumber, label) {
 function optionalDecimal(raw, rowNumber, label) {
   if (raw === null || raw === undefined || String(raw).trim() === '') return null;
   const cleaned = String(raw).trim().replace(/INR/ig, '').replace(/₹/g, '').replace(/,/g, '').replace(/\s+/g, '');
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(cleaned)) throw rowError(rowNumber, `${label} is not a valid number.`);
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(cleaned)) throw rowError(rowNumber, `${label} is not a valid number.`);
   const value = Number(cleaned);
   if (!Number.isFinite(value)) throw rowError(rowNumber, `${label} is not a valid number.`);
   return value;
@@ -76,6 +76,8 @@ function optionalInteger(raw, rowNumber, label) {
 
 function validateScale(value, maxScale, rowNumber, label) {
   if (value === null || value === undefined) return;
+  const factor = 10 ** maxScale;
+  if (Math.abs(value * factor - Math.round(value * factor)) < 1e-6) return;
   const decimals = (String(value).split('.')[1] || '').replace(/0+$/, '').length;
   if (decimals > maxScale) throw rowError(rowNumber, `${label} supports at most ${maxScale} decimal places.`);
 }
@@ -111,18 +113,38 @@ const DATE_TEXT_FORMATS = [
 ];
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 
+function localTodayIso() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const part = (type) => parts.find((item) => item.type === type)?.value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function normalizeTwoDigitYear(yy) {
+  const n = Number(yy);
+  return String(n >= 70 ? 1900 + n : 2000 + n);
+}
+
 function parseDateValue(raw) {
   if (raw === null || raw === undefined || raw === '') throw rowError(0, 'Purchase Date is required.');
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 59) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
     return excelSerialToDate(raw);
   }
-  const text = String(raw).trim();
-  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-  const dmy = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(text);
+  const text = String(raw).trim().replace(/^'/, '').trim();
+  const iso = /^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:[T\s].*)?$/.exec(text);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  const dmy = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/.exec(text);
   if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  const dmy2 = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2})$/.exec(text);
+  if (dmy2) return `${normalizeTwoDigitYear(dmy2[3])}-${dmy2[2].padStart(2, '0')}-${dmy2[1].padStart(2, '0')}`;
   const dMon = /^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{4})$/.exec(text);
   if (dMon && MONTHS[dMon[2].toLowerCase()]) return `${dMon[3]}-${String(MONTHS[dMon[2].toLowerCase()]).padStart(2, '0')}-${dMon[1].padStart(2, '0')}`;
+  const dMon2 = /^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{2})$/.exec(text);
+  if (dMon2 && MONTHS[dMon2[2].toLowerCase()]) return `${normalizeTwoDigitYear(dMon2[3])}-${String(MONTHS[dMon2[2].toLowerCase()]).padStart(2, '0')}-${dMon2[1].padStart(2, '0')}`;
   const monD = /^([A-Za-z]{3}) (\d{1,2}), (\d{4})$/.exec(text);
   if (monD && MONTHS[monD[1].toLowerCase()]) return `${monD[3]}-${String(MONTHS[monD[1].toLowerCase()]).padStart(2, '0')}-${monD[2].padStart(2, '0')}`;
   throw new Error('bad-date');
@@ -271,7 +293,7 @@ function parseRow(row, rowNumber, columns, cellValue) {
   } catch {
     throw rowError(rowNumber, 'Purchase Date must be a real Excel date or use YYYY-MM-DD / DD-MM-YYYY.');
   }
-  if (purchaseDate > new Date().toISOString().slice(0, 10)) {
+  if (purchaseDate > localTodayIso()) {
     throw rowError(rowNumber, 'Purchase Date cannot be in the future.');
   }
 
@@ -289,7 +311,7 @@ function parseRow(row, rowNumber, columns, cellValue) {
   if (pricePerGram !== null && pricePerGram <= 0) throw rowError(rowNumber, 'Price per gram (INR) must be positive when supplied.');
   if (pricePerGram !== null && pricePerGram > 99999999.99) throw rowError(rowNumber, 'Price per gram (INR) is too large for the tracker.');
   if (amount !== null && amount <= 0) throw rowError(rowNumber, 'Purchase Amount (INR) must be positive when supplied.');
-  if (amount !== null && amount > 9999999999999.99) throw rowError(rowNumber, 'Purchase Amount (INR) is too large for the tracker.');
+  if (amount !== null && amount > 999999999999.99) throw rowError(rowNumber, 'Purchase Amount (INR) is too large for the tracker.');
   validateScale(amount, 2, rowNumber, 'Purchase Amount (INR)');
   validateScale(pricePerGram, 2, rowNumber, 'Price per gram (INR)');
 
@@ -427,21 +449,28 @@ function parseRow(row, rowNumber, columns, cellValue) {
  * Parses an .xlsx/.xls workbook entirely in the browser.
  * Returns { rows: [{ rowNumber, holding } | { rowNumber, error }] }.
  */
-export async function parseGoldWorkbook(file) {
-  const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
-  if (!workbook.SheetNames.length) throw new Error('The workbook has no sheets.');
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
-  const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null, raw: true, blankrows: false });
-  if (!matrix.length) throw new Error('The first sheet is empty.');
-
-  const headerRow = matrix[0];
+function mapHeaderRow(headerRow) {
   const columns = new Map();
-  headerRow.forEach((cell, index) => {
+  (headerRow || []).forEach((cell, index) => {
     const field = HEADER_MAP[normalizeHeader(cell)];
     if (!field || columns.has(field)) return;
     columns.set(field, index);
   });
+  return columns;
+}
+
+function findHeaderRowIndex(matrix) {
+  const limit = Math.min(matrix.length, 5);
+  for (let i = 0; i < limit; i += 1) {
+    const row = matrix[i];
+    if (Array.isArray(row) && row.some((cell) => cell !== null && cell !== undefined && String(cell).trim() !== '')) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function missingRequiredColumns(columns) {
   const missing = [];
   if (!columns.has('personName')) missing.push('Person Name');
   if (!columns.has('purchaseDate')) missing.push('Purchase Date');
@@ -453,6 +482,42 @@ export async function parseGoldWorkbook(file) {
   if (!columns.has('sourcePage')) missing.push('Source Page');
   if (!columns.has('sourceLine')) missing.push('Source Line');
   if (!columns.has('purchaseAmount') && !columns.has('invoiceTotal')) missing.push('Purchase Amount (INR) or Invoice Total (INR)');
+  return missing;
+}
+
+export async function parseGoldWorkbook(file) {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+  if (!workbook.SheetNames.length) throw new Error('The workbook has no sheets.');
+
+  let sheetName = workbook.SheetNames[0];
+  let sheet = workbook.Sheets[sheetName];
+  let sheetRange = XLSX.utils.decode_range(sheet['!ref'] || 'A1');
+  let matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null, raw: true, blankrows: true, range: { s: { r: 0, c: sheetRange.s.c }, e: sheetRange.e } });
+  let headerIdx = findHeaderRowIndex(matrix);
+  let columns = headerIdx >= 0 ? mapHeaderRow(matrix[headerIdx]) : new Map();
+
+  if (missingRequiredColumns(columns).length && workbook.SheetNames.length > 1) {
+    const named = workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'gold holdings');
+    if (named && named !== sheetName) {
+      const candidateSheet = workbook.Sheets[named];
+      const candidateRange = XLSX.utils.decode_range(candidateSheet['!ref'] || 'A1');
+      const candidateMatrix = XLSX.utils.sheet_to_json(candidateSheet, { header: 1, defval: null, raw: true, blankrows: true, range: { s: { r: 0, c: candidateRange.s.c }, e: candidateRange.e } });
+      const candidateIdx = findHeaderRowIndex(candidateMatrix);
+      const candidateCols = candidateIdx >= 0 ? mapHeaderRow(candidateMatrix[candidateIdx]) : new Map();
+      if (!missingRequiredColumns(candidateCols).length) {
+        sheetName = named;
+        sheet = candidateSheet;
+        sheetRange = candidateRange;
+        matrix = candidateMatrix;
+        headerIdx = candidateIdx;
+        columns = candidateCols;
+      }
+    }
+  }
+  if (headerIdx < 0) throw new Error('The first sheet is empty.');
+
+  const missing = missingRequiredColumns(columns);
   if (missing.length) throw new Error(`Missing required Excel columns: ${missing.join(', ')}.`);
 
   const cellValue = (row, column) => {
@@ -460,15 +525,13 @@ export async function parseGoldWorkbook(file) {
     if (cell === null || cell === undefined) return '';
     if (cell instanceof Date) return cell.toISOString().slice(0, 10);
     if (typeof cell === 'number' && Number.isFinite(cell)) {
-      // Numeric cells in date-formatted columns arrive as serials; money and
-      // weight fields are parsed from the raw number directly.
       return cell;
     }
     return String(cell).trim();
   };
 
   const rows = [];
-  for (let index = 1; index < matrix.length; index += 1) {
+  for (let index = headerIdx + 1; index < matrix.length; index += 1) {
     const row = matrix[index];
     if (!row || row.every((cell) => cell === null || cell === undefined || String(cell).trim() === '')) continue;
     const rowNumber = index + 1;

@@ -96,7 +96,7 @@ public class GoldService {
                         invoice_total=?, purchase_amount=?, receipt_details_json=?, source_page_number=?,
                         source_line_number=?, current_gold_rate=?, current_value=?, profit_loss=?,
                         profit_loss_percentage=?, valuation_error=?, profit_loss_error=?, entry_method=?,
-                        notes=?, image_url=?, updated_at=NOW()
+                        source=?, notes=?, image_url=?, updated_at=NOW()
                     WHERE id = ? AND user_id = ?
                     """,
                     request.getPersonName().trim(), Date.valueOf(request.getPurchaseDate()),
@@ -109,6 +109,7 @@ public class GoldService {
                     request.getSourcePageNumber(), request.getSourceLineNumber(),
                     val.rate(), val.currentValue(), val.profitLoss(), val.profitLossPct(),
                     val.valuationError(), val.profitLossError(), entryMethod,
+                    "EXCEL".equals(entryMethod) ? "EXCEL" : "MANUAL",
                     cleanOptional(request.getNotes()), cleanOptional(request.getImageUrl()),
                     request.getId(), userId
             );
@@ -185,7 +186,14 @@ public class GoldService {
                 request.setId(existing.getId());
                 claimedIds.add(existing.getId());
             }
-            GoldResponse saved = saveOrUpdateGoldInternal(userId, request, importRates, importRateError);
+            GoldResponse saved;
+            try {
+                saved = saveOrUpdateGoldInternal(userId, request, importRates, importRateError);
+            } catch (IllegalArgumentException e) {
+                String msg = e.getMessage() == null ? "Invalid row." : e.getMessage();
+                String prefixed = msg.startsWith("Row ") ? msg : "Row " + parsedRow.rowNumber() + ": " + msg;
+                throw new IllegalArgumentException("Workbook validation failed. No holdings were changed. " + prefixed, e);
+            }
             boolean updated = existing != null;
             result.put("status", updated ? "updated" : "imported");
             result.put("goldId", saved.getId());
@@ -646,13 +654,25 @@ public class GoldService {
         if (!Set.of("printedGoldValueInr", "printedGoldPriceInr", "printedSaleValueInr", "printedAmountB", "verifiedRateTimesNetWeight").contains(source)) {
             throw new IllegalArgumentException("purchaseAmountSource must identify a printed gold value/price/sale value/Amount (B), or a verified rate multiplied by net gold weight.");
         }
+        if (!details.get("purchaseAmountCalculated").isBoolean()) {
+            throw new IllegalArgumentException("purchaseAmountCalculated must be true or false in Receipt Details JSON.");
+        }
         BigDecimal rate = request.getPurchasePricePerGram();
         if (rate == null && details.has("purchaseRatePerGramInr") && !details.get("purchaseRatePerGramInr").isNull()) {
             rate = decimalField(details, "purchaseRatePerGramInr");
         }
-        if (rate != null && rate.multiply(request.getPurchaseWeightGrams()).setScale(2, RoundingMode.HALF_UP)
-                .subtract(basis).abs().compareTo(new BigDecimal("0.01")) > 0) {
-            throw new IllegalArgumentException("Purchase Amount does not reconcile to net gold weight multiplied by the historical gold rate.");
+        if (rate == null && details.has("goldRatePerGramInr") && !details.get("goldRatePerGramInr").isNull()) {
+            rate = decimalField(details, "goldRatePerGramInr");
+        }
+        boolean documentedRounding = "variance-recorded".equals(status) && !text(details, "receiptArithmeticNote").isBlank();
+        BigDecimal tolerance = documentedRounding ? new BigDecimal("1.00") : new BigDecimal("0.01");
+        if (rate != null) {
+            if (rate.multiply(request.getPurchaseWeightGrams()).setScale(2, RoundingMode.HALF_UP)
+                    .subtract(basis).abs().compareTo(tolerance) > 0) {
+                throw new IllegalArgumentException("Purchase Amount does not reconcile to net gold weight multiplied by the historical gold rate.");
+            }
+        } else if ("verifiedRateTimesNetWeight".equals(source)) {
+            throw new IllegalArgumentException("A rate is required when purchaseAmountSource is verifiedRateTimesNetWeight.");
         }
     }
 
@@ -690,9 +710,10 @@ public class GoldService {
     }
 
     private GoldResponse findExistingImportMatch(GoldRequest request, List<GoldResponse> existing, Set<Long> claimedIds) {
+        String reqReceipt = request.getReceiptNumber().trim();
         List<GoldResponse> matches = existing.stream()
                 .filter(h -> !claimedIds.contains(h.getId()))
-                .filter(h -> h.getReceiptNumber() != null && request.getReceiptNumber().equalsIgnoreCase(h.getReceiptNumber()))
+                .filter(h -> h.getReceiptNumber() != null && reqReceipt.equalsIgnoreCase(h.getReceiptNumber().trim()))
                 .filter(h -> request.getSourcePageNumber().equals(h.getSourcePageNumber()))
                 .filter(h -> request.getSourceLineNumber().equals(h.getSourceLineNumber()))
                 .toList();

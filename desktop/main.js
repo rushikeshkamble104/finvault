@@ -1096,6 +1096,53 @@ function createMainWindow() {
     mainWindow?.show();
   });
 
+  const logDesktopError = (kind, detail) => {
+    try {
+      const logDir = typeof getLogsDir === 'function' ? getLogsDir() : app.getPath('userData');
+      fs.mkdirSync(logDir, { recursive: true });
+      const logPath = path.join(logDir, 'desktop-errors.log');
+      const line = `[${new Date().toISOString()}] ${kind}: ${String(detail || '').slice(0, 800)}\n`;
+      fs.appendFileSync(logPath, line, { encoding: 'utf8', mode: 0o600 });
+    } catch {
+      // Ignore logging errors
+    }
+  };
+
+  mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    if (level >= 3) {
+      logDesktopError('CONSOLE_ERROR', `${message} (${sourceId}:${line})`);
+    }
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    logDesktopError('DID_FAIL_LOAD', `${errorCode} ${errorDescription} url=${validatedURL}`);
+    const retryUrl = localOrigin ? `${localOrigin}/` : (IS_DEV ? DEV_URL : setupFileUrl);
+    const retryAction = retryUrl
+      ? `<a href="${retryUrl}" style="display:inline-block;padding:8px 14px;border-radius:8px;border:1px solid #d8b268;background:#3a1926;color:#f5d996;text-decoration:none">Retry</a>`
+      : '';
+    const html = `<!doctype html><html><body style="background:#13080d;color:#fce7f3;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0"><div style="max-width:460px;padding:28px;border:1px solid #592638;border-radius:16px;background:#1e0d15"><h2 style="margin:0 0 8px">FinVault could not load</h2><p style="margin:0 0 16px;font-size:13px;opacity:.85">${String(errorDescription || 'Page failed to load').replace(/[<>&]/g, '')} (code ${errorCode})</p>${retryAction}</div></body></html>`;
+    mainWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
+    mainWindow?.show();
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    logDesktopError('RENDER_PROCESS_GONE', `reason=${details?.reason} exitCode=${details?.exitCode}`);
+    if (mainWindow && !mainWindow.isDestroyed() && details?.reason !== 'clean-exit') {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.reload();
+        }
+      }, 400);
+    }
+  });
+
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
+  }, 3000);
+
   // Always show the sleek startup/recovery shell first so the app never flashes "Unable to reach the server."
   mainWindow.loadFile(setupFilePath);
 }
@@ -1170,6 +1217,37 @@ function registerIpcHandlers() {
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
+  });
+
+  ipcMain.handle('finvault:pick-gold-excel', async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Gold Inventory Excel Workbook (.xlsx or .xls)',
+      properties: ['openFile'],
+      filters: [{ name: 'Excel Workbooks', extensions: ['xlsx', 'xls'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const filePath = result.filePaths[0];
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext !== '.xlsx' && ext !== '.xls') {
+      return { error: 'Upload an .xlsx or .xls workbook.' };
+    }
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0) {
+      return { error: 'Choose a non-empty Excel workbook.' };
+    }
+    if (stat.size > 10 * 1024 * 1024) {
+      return { error: 'The Excel workbook must be 10 MB or smaller.' };
+    }
+    const bytes = fs.readFileSync(filePath);
+    return {
+      name: path.basename(filePath),
+      size: stat.size,
+      base64: bytes.toString('base64'),
+      mimeType: ext === '.xls'
+        ? 'application/vnd.ms-excel'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
   });
 
   ipcMain.handle('finvault:save-vault-bundle', async (_event, jsonContent) => {

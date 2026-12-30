@@ -338,6 +338,7 @@ export default function GoldInventory() {
   }, [user]);
 
   const [file, setFile] = useState(null);
+  const [dragActive, setDragActive] = useState(false);
   const [holdings, setHoldings] = useState([]);
   const [importResult, setImportResult] = useState(null);
   const [status, setStatus] = useState({ state: 'idle', message: '' });
@@ -611,29 +612,89 @@ export default function GoldInventory() {
     }
   };
 
-  const handleFileChange = (event) => {
-    const selected = event.target.files?.[0] || null;
-    setFile(selected);
+  const selectImportFile = (selected) => {
+    setFile(selected || null);
     setImportResult(null);
     setStatus({ state: 'idle', message: '' });
   };
 
+  const handleFileChange = (event) => {
+    const selected = event.target.files?.[0] || null;
+    if (selected) {
+      selectImportFile(selected);
+    }
+  };
+
+  const handleDesktopPickExcel = async () => {
+    try {
+      const picked = await window.finvaultDesktop?.pickGoldExcel?.();
+      if (!picked) return;
+      if (picked.error) {
+        setStatus({ state: 'error', message: picked.error });
+        return;
+      }
+      const binary = atob(picked.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const chosen = new File([bytes], picked.name, { type: picked.mimeType });
+      selectImportFile(chosen);
+    } catch (error) {
+      setStatus({ state: 'error', message: error?.message || 'Could not read the selected Excel file.' });
+    }
+  };
+
+  const handleDropZoneDragOver = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!userId || status.state === 'loading') return;
+    if (!dragActive) setDragActive(true);
+  };
+
+  const handleDropZoneDragLeave = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setDragActive(false);
+  };
+
+  const handleDropZoneDrop = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setDragActive(false);
+    if (!userId || status.state === 'loading') return;
+    const dropped = event.dataTransfer?.files?.[0] || null;
+    if (dropped) {
+      selectImportFile(dropped);
+    }
+  };
+
+  const preventPageFileNavigation = (event) => {
+    if (Array.from(event.dataTransfer?.types || []).includes('Files')) {
+      event.preventDefault();
+    }
+  };
+
   const importWorkbookFile = async (selectedFile) => {
     if (!userId) {
-      setStatus({ state: 'error', message: 'This account does not have a numeric user ID, so holdings cannot be assigned safely.' });
-      return;
+      const error = 'This account does not have a numeric user ID, so holdings cannot be assigned safely.';
+      setStatus({ state: 'error', message: error });
+      return { ok: false, error };
     }
     if (!selectedFile) {
-      setStatus({ state: 'error', message: 'Choose an Excel workbook to import.' });
-      return;
+      const error = 'Choose an Excel workbook to import.';
+      setStatus({ state: 'error', message: error });
+      return { ok: false, error };
     }
     if (!/\.(xlsx|xls)$/i.test(selectedFile.name)) {
-      setStatus({ state: 'error', message: 'Upload an .xlsx or .xls workbook.' });
-      return;
+      const error = 'Upload an .xlsx or .xls workbook.';
+      setStatus({ state: 'error', message: error });
+      return { ok: false, error };
     }
     if (selectedFile.size > 10 * 1024 * 1024) {
-      setStatus({ state: 'error', message: 'The Excel workbook must be 10 MB or smaller.' });
-      return;
+      const error = 'The Excel workbook must be 10 MB or smaller.';
+      setStatus({ state: 'error', message: error });
+      return { ok: false, error };
     }
 
     try {
@@ -694,8 +755,11 @@ export default function GoldInventory() {
         message: parts.length ? `${parts.join('; ')}.` : 'Workbook checked; no rows changed.',
       });
       await loadHoldings();
+      return { ok: true, result };
     } catch (error) {
-      setStatus({ state: 'error', message: importErrorMessage(error) });
+      const message = importErrorMessage(error);
+      setStatus({ state: 'error', message });
+      return { ok: false, error: message };
     }
   };
 
@@ -1266,7 +1330,11 @@ export default function GoldInventory() {
   ];
 
   return (
-    <div className="gold-inventory">
+    <div
+      className="gold-inventory"
+      onDragOver={preventPageFileNavigation}
+      onDrop={preventPageFileNavigation}
+    >
       {/* Hero Banner */}
       <div className="gold-inventory-heading">
         <div>
@@ -1317,6 +1385,16 @@ export default function GoldInventory() {
           </button>
         </div>
       </div>
+
+      {status.state !== 'idle' && (
+        <div
+          className={`gold-inventory-status ${status.state}`}
+          role={status.state === 'error' ? 'alert' : 'status'}
+          style={{ marginTop: '0.75rem' }}
+        >
+          {status.message}
+        </div>
+      )}
 
       {/* Live Spot Rates */}
       <section className="gold-price-widget" aria-label="Today's gold rates">
@@ -2111,21 +2189,40 @@ export default function GoldInventory() {
       />
 
       {/* Workbook Import */}
-      <form className="gold-inventory-upload" onSubmit={handleImport}>
+      <form
+        className="gold-inventory-upload"
+        onSubmit={handleImport}
+        onDragOver={handleDropZoneDragOver}
+        onDragEnter={handleDropZoneDragOver}
+        onDragLeave={handleDropZoneDragLeave}
+        onDrop={handleDropZoneDrop}
+        style={dragActive ? { borderColor: 'var(--gold-accent)', background: 'var(--gold-accent-soft)' } : undefined}
+      >
         <div className="gold-inventory-upload-copy">
           <span className="gold-section-kicker">ADD FROM A RECEIPT</span>
           <strong>Import your gold workbook</strong>
-          <span>One reviewed row per gold item. Dates may be Excel dates or YYYY-MM-DD.</span>
+          <span>One reviewed row per gold item. Drop an .xlsx/.xls here or choose a file.</span>
         </div>
-        <input
-          id="gold-inventory-file"
-          className="file-input gold-import-native-input"
-          type="file"
-          accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-          onChange={handleFileChange}
-          disabled={!userId || status.state === 'loading'}
-        />
-        <label className="gold-file-select" htmlFor="gold-inventory-file">{file ? 'Choose another file' : 'Choose Excel file'}</label>
+        {typeof window !== 'undefined' && typeof window.finvaultDesktop?.pickGoldExcel === 'function' ? (
+          <button
+            className="gold-file-select"
+            type="button"
+            onClick={handleDesktopPickExcel}
+            disabled={!userId || status.state === 'loading'}
+          >
+            {file ? 'Choose another file' : 'Choose Excel file'}
+          </button>
+        ) : (
+          <input
+            id="gold-inventory-file"
+            className="gold-native-file-picker"
+            type="file"
+            accept=".xlsx,.xls"
+            aria-label="Choose Excel file"
+            onChange={handleFileChange}
+            disabled={!userId || status.state === 'loading'}
+          />
+        )}
         <span className={`gold-inventory-file-name ${file ? 'selected' : ''}`}>{file ? `${file.name} · ${(file.size / 1024).toFixed(1)} KB` : 'XLSX or XLS · up to 10 MB'}</span>
         <button className="gold-btn gold-btn-gold" type="submit" disabled={!userId || !file || status.state === 'loading'}>
           {status.state === 'loading' ? 'Validating…' : 'Validate & import'}
@@ -2146,10 +2243,10 @@ export default function GoldInventory() {
               <thead><tr><th>Excel row</th><th>Result</th><th>Details</th></tr></thead>
               <tbody>
                 {importResult.rows.map((row) => (
-                  <tr key={`${row.rowNumber}-${row.goldId || row.status}`}>
+                  <tr key={`${row.rowNumber}-${row.goldId ?? row.status}`}>
                     <td>{row.rowNumber}</td>
                     <td><span className={`gold-row-badge ${row.status}`}>{row.status}</span></td>
-                    <td>{row.message || `${row.status === 'updated' ? 'Updated' : 'Saved'} holding #${row.goldId}`}{row.details ? ` · ${row.details}` : ''}</td>
+                    <td>{row.message || (row.goldId != null ? `${row.status === 'updated' ? 'Updated' : 'Saved'} holding #${row.goldId}` : row.status)}{row.details ? ` · ${row.details}` : ''}</td>
                   </tr>
                 ))}
               </tbody>

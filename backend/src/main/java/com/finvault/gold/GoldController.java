@@ -119,10 +119,13 @@ public class GoldController {
     }
 
     @PostMapping("/excel-import")
-    public ResponseEntity<Map<String, Object>> importExcel(@RequestParam("file") MultipartFile file,
+    public ResponseEntity<Map<String, Object>> importExcel(@RequestParam(value = "file", required = false) MultipartFile file,
                                                            @RequestParam(value = "userId", required = false) Long ignoredUserId,
                                                            HttpServletRequest req) {
         Long userId = requireUserId(req);
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Choose a non-empty Excel workbook."));
+        }
         try {
             return ResponseEntity.ok(goldService.importExcel(file, userId));
         } catch (IllegalArgumentException e) {

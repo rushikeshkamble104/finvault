@@ -37,14 +37,21 @@ public class GoldExcelService {
     private static final Pattern KARAT_PATTERN = Pattern.compile("(?<!\\d)(24|22|21|20|18|16|14|10|9)(?:K)?(?!\\d)");
     private static final DateTimeFormatter[] TEXT_DATE_FORMATS = new DateTimeFormatter[]{
             DateTimeFormatter.ISO_LOCAL_DATE,
+            DateTimeFormatter.ofPattern("uuuu/M/d"),
             DateTimeFormatter.ofPattern("d/M/uuuu"),
             DateTimeFormatter.ofPattern("d-M-uuuu"),
+            DateTimeFormatter.ofPattern("d.M.uuuu"),
+            DateTimeFormatter.ofPattern("d/M/uu"),
+            DateTimeFormatter.ofPattern("d-M-uu"),
             DateTimeFormatter.ofPattern("d-MMM-uuuu", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("d-MMM-uu", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("d MMM uuuu", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.ENGLISH)
     };
     private static final Pattern DATE_TYPED_CELL_PATTERN = Pattern.compile("(?s)(<((?:[A-Za-z_][\\w.-]*:)?)c\\b[^>]*?)\\s+t=(['\"])d\\3([^>]*>)(.*?)</\\2c>");
+    private static final Pattern EMPTY_DATE_TYPED_CELL_PATTERN = Pattern.compile("(<(?:[A-Za-z_][\\w.-]*:)?c\\b[^>]*?)\\s+t=(['\"])d\\2([^>]*/>)");
     private static final Pattern XML_CELL_VALUE_PATTERN = Pattern.compile("(?s)<((?:[A-Za-z_][\\w.-]*:)?)v>(.*?)</\\1v>");
+    private static final BigDecimal MAX_MONEY_AMOUNT = new BigDecimal("999999999999.99");
 
     private final ObjectMapper objectMapper;
 
@@ -136,23 +143,44 @@ public class GoldExcelService {
             if (workbook.getNumberOfSheets() == 0) {
                 throw new IllegalArgumentException("The workbook has no sheets.");
             }
+            DataFormatter formatter = new DataFormatter(Locale.US);
+            FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
             Sheet sheet = workbook.getSheetAt(0);
-            Row header = sheet.getRow(sheet.getFirstRowNum());
-            if (header == null) {
+            int headerRowIndex = findHeaderRowIndex(sheet, formatter, evaluator);
+            if (headerRowIndex < 0) {
+                Sheet named = findHoldingsSheet(workbook);
+                if (named != null) {
+                    sheet = named;
+                    headerRowIndex = findHeaderRowIndex(sheet, formatter, evaluator);
+                }
+            }
+            if (headerRowIndex < 0) {
                 throw new IllegalArgumentException("The first sheet is empty.");
             }
 
-            DataFormatter formatter = new DataFormatter(Locale.US);
-            FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
-            Map<String, Integer> columns = readHeaders(header, formatter, evaluator);
+            Map<String, Integer> columns = readHeaders(sheet.getRow(headerRowIndex), formatter, evaluator);
+            if (!hasAllRequiredHeaders(columns) && workbook.getNumberOfSheets() > 1) {
+                Sheet named = findHoldingsSheet(workbook);
+                if (named != null && named != sheet) {
+                    int candidateHeaderIdx = findHeaderRowIndex(named, formatter, evaluator);
+                    if (candidateHeaderIdx >= 0) {
+                        Map<String, Integer> candidateCols = readHeaders(named.getRow(candidateHeaderIdx), formatter, evaluator);
+                        if (hasAllRequiredHeaders(candidateCols)) {
+                            sheet = named;
+                            headerRowIndex = candidateHeaderIdx;
+                            columns = candidateCols;
+                        }
+                    }
+                }
+            }
             validateHeaders(columns);
 
             List<ParsedGoldRow> rows = new ArrayList<>();
             int lastRow = sheet.getLastRowNum();
-            if (lastRow - sheet.getFirstRowNum() > MAX_IMPORT_ROWS) {
+            if (lastRow - headerRowIndex > MAX_IMPORT_ROWS) {
                 throw new IllegalArgumentException("A workbook can contain at most " + MAX_IMPORT_ROWS + " data rows.");
             }
-            for (int rowIndex = sheet.getFirstRowNum() + 1; rowIndex <= lastRow; rowIndex++) {
+            for (int rowIndex = headerRowIndex + 1; rowIndex <= lastRow; rowIndex++) {
                 Row row = sheet.getRow(rowIndex);
                 if (isBlank(row, formatter, evaluator)) continue;
                 int displayedRow = rowIndex + 1;
@@ -171,6 +199,40 @@ public class GoldExcelService {
         } catch (Exception e) {
             throw new IllegalArgumentException("Could not read the Excel workbook. Please use the provided template and check that the file is not damaged.", e);
         }
+    }
+
+    private Sheet findHoldingsSheet(Workbook workbook) {
+        for (int i = 0; i < workbook.getNumberOfSheets(); i++) {
+            String name = workbook.getSheetName(i);
+            if (name != null && name.trim().equalsIgnoreCase("Gold Holdings")) {
+                return workbook.getSheetAt(i);
+            }
+        }
+        return null;
+    }
+
+    private int findHeaderRowIndex(Sheet sheet, DataFormatter formatter, FormulaEvaluator evaluator) {
+        if (sheet == null) return -1;
+        int first = Math.max(sheet.getFirstRowNum(), 0);
+        int limit = Math.min(sheet.getLastRowNum(), first + 4);
+        for (int r = first; r <= limit; r++) {
+            Row row = sheet.getRow(r);
+            if (!isBlank(row, formatter, evaluator)) return r;
+        }
+        return -1;
+    }
+
+    private boolean hasAllRequiredHeaders(Map<String, Integer> columns) {
+        return columns.containsKey("personName")
+                && columns.containsKey("purchaseDate")
+                && columns.containsKey("weight")
+                && columns.containsKey("purity")
+                && columns.containsKey("goldType")
+                && columns.containsKey("itemDescription")
+                && columns.containsKey("receiptNumber")
+                && columns.containsKey("sourcePage")
+                && columns.containsKey("sourceLine")
+                && (columns.containsKey("purchaseAmount") || columns.containsKey("invoiceTotal"));
     }
 
     private Map<String, Integer> readHeaders(Row header, DataFormatter formatter, FormulaEvaluator evaluator) {
@@ -227,7 +289,7 @@ public class GoldExcelService {
         if (pricePerGram != null && pricePerGram.compareTo(BigDecimal.ZERO) <= 0) throw rowError(rowNumber, "Price per gram (INR) must be positive when supplied.");
         if (pricePerGram != null && pricePerGram.compareTo(new BigDecimal("99999999.99")) > 0) throw rowError(rowNumber, "Price per gram (INR) is too large for the tracker.");
         if (amount != null && amount.compareTo(BigDecimal.ZERO) <= 0) throw rowError(rowNumber, "Purchase Amount (INR) must be positive when supplied.");
-        if (amount != null && amount.compareTo(new BigDecimal("9999999999999.99")) > 0) throw rowError(rowNumber, "Purchase Amount (INR) is too large for the tracker.");
+        if (amount != null && amount.compareTo(MAX_MONEY_AMOUNT) > 0) throw rowError(rowNumber, "Purchase Amount (INR) is too large for the tracker.");
         if (amount != null) validateScale(amount, 2, rowNumber, "Purchase Amount (INR)");
         if (pricePerGram != null) validateScale(pricePerGram, 2, rowNumber, "Price per gram (INR)");
 
@@ -279,6 +341,9 @@ public class GoldExcelService {
         validateNonNegative(request.getMakingCharges(), rowNumber, "Making Charges (INR)");
         validateNonNegative(request.getGstAmount(), rowNumber, "GST Amount (INR)");
         validateNonNegative(request.getInvoiceTotal(), rowNumber, "Invoice Total (INR)");
+        if (request.getMakingCharges() != null && request.getMakingCharges().compareTo(MAX_MONEY_AMOUNT) > 0) throw rowError(rowNumber, "Making Charges (INR) is too large for the tracker.");
+        if (request.getGstAmount() != null && request.getGstAmount().compareTo(MAX_MONEY_AMOUNT) > 0) throw rowError(rowNumber, "GST Amount (INR) is too large for the tracker.");
+        if (request.getInvoiceTotal() != null && request.getInvoiceTotal().compareTo(MAX_MONEY_AMOUNT) > 0) throw rowError(rowNumber, "Invoice Total (INR) is too large for the tracker.");
         if (request.getInvoiceTotal() != null && request.getInvoiceTotal().compareTo(BigDecimal.ZERO) <= 0) {
             throw rowError(rowNumber, "Invoice Total (INR) must be positive when supplied.");
         }
@@ -560,22 +625,56 @@ public class GoldExcelService {
             throw rowError(rowNumber, "Purchase Date is required.");
         }
         try {
-            if (cell.getCellType() == CellType.NUMERIC || cell.getCellType() == CellType.FORMULA) {
+            CellType effectiveType = cell.getCellType();
+            if (effectiveType == CellType.FORMULA) {
+                CellValue evaluated = evaluator.evaluate(cell);
+                if (evaluated == null) throw rowError(rowNumber, "Purchase Date formula returned no value.");
+                if (evaluated.getCellType() == CellType.NUMERIC) {
+                    double serial = evaluated.getNumberValue();
+                    if (DateUtil.isCellDateFormatted(cell) || (serial >= 1 && DateUtil.isValidExcelDate(serial))) {
+                        return DateUtil.getLocalDateTime(serial).toLocalDate();
+                    }
+                }
+                if (evaluated.getCellType() == CellType.STRING) {
+                    LocalDate parsed = parseTextDate(evaluated.getStringValue());
+                    if (parsed != null) return parsed;
+                }
+            } else if (effectiveType == CellType.NUMERIC) {
                 double serial = cell.getNumericCellValue();
                 if (DateUtil.isCellDateFormatted(cell) || (serial >= 1 && DateUtil.isValidExcelDate(serial))) {
                     return DateUtil.getLocalDateTime(serial).toLocalDate();
                 }
             }
             String raw = formatter.formatCellValue(cell, evaluator).trim();
-            for (DateTimeFormatter dateFormat : TEXT_DATE_FORMATS) {
-                try {
-                    return LocalDate.parse(raw, dateFormat);
-                } catch (DateTimeParseException ignored) {
-                }
-            }
+            LocalDate parsed = parseTextDate(raw);
+            if (parsed != null) return parsed;
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (RuntimeException ignored) {
         }
         throw rowError(rowNumber, "Purchase Date must be a real Excel date or use YYYY-MM-DD / DD-MM-YYYY.");
+    }
+
+    private LocalDate parseTextDate(String rawInput) {
+        if (rawInput == null) return null;
+        String raw = rawInput.trim();
+        if (raw.startsWith("'")) raw = raw.substring(1).trim();
+        if (raw.isEmpty()) return null;
+        try {
+            return OffsetDateTime.parse(raw).toLocalDate();
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            return LocalDateTime.parse(raw).toLocalDate();
+        } catch (DateTimeParseException ignored) {
+        }
+        for (DateTimeFormatter dateFormat : TEXT_DATE_FORMATS) {
+            try {
+                return LocalDate.parse(raw, dateFormat);
+            } catch (DateTimeParseException ignored) {
+            }
+        }
+        return null;
     }
 
     private byte[] normalizeXlsxDateCellTypes(byte[] original, String filename) throws IOException {
@@ -602,7 +701,7 @@ public class GoldExcelService {
                     entryBytes.write(buffer, 0, count);
                 }
                 byte[] content = entryBytes.toByteArray();
-                if (entry.getName().matches("xl/worksheets/sheet[0-9]+\\.xml")) {
+                if (entry.getName().matches("(?i)xl/worksheets/sheet[0-9]+\\.xml")) {
                     String xml = new String(content, StandardCharsets.UTF_8);
                     String normalized = normalizeDateTypedCells(xml);
                     if (!normalized.equals(xml)) {
@@ -623,7 +722,8 @@ public class GoldExcelService {
     }
 
     private String normalizeDateTypedCells(String xml) {
-        Matcher cells = DATE_TYPED_CELL_PATTERN.matcher(xml);
+        String withoutEmptyDateTypes = EMPTY_DATE_TYPED_CELL_PATTERN.matcher(xml).replaceAll("$1$3");
+        Matcher cells = DATE_TYPED_CELL_PATTERN.matcher(withoutEmptyDateTypes);
         StringBuffer normalized = new StringBuffer();
         while (cells.find()) {
             Matcher val = XML_CELL_VALUE_PATTERN.matcher(cells.group(5));
@@ -672,7 +772,7 @@ public class GoldExcelService {
     private BigDecimal optionalDecimal(String raw, int rowNumber, String label) {
         if (raw == null || raw.isBlank()) return null;
         String cleaned = raw.trim().replaceAll("(?i)INR", "").replace("₹", "").replace(",", "").replaceAll("\\s+", "");
-        if (!cleaned.matches("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)")) throw rowError(rowNumber, label + " is not a valid number.");
+        if (!cleaned.matches("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?")) throw rowError(rowNumber, label + " is not a valid number.");
         try {
             return new BigDecimal(cleaned);
         } catch (NumberFormatException e) {
@@ -724,9 +824,9 @@ public class GoldExcelService {
             case "personname", "name", "owner" -> "personName";
             case "transactiontype", "txntype", "txtype", "side", "buysell" -> "transactionType";
             case "purchasedate", "date", "purchasedateyyyymmdd", "transactiondate", "txndate", "saledate", "selldate" -> "purchaseDate";
-            case "weight", "weightg", "weightgrams", "purchaseweightgrams", "netweight", "netweightg", "netweightgrams" -> "weight";
+            case "weight", "weightg", "weightgrams", "purchaseweightgrams", "netweight", "netweightg", "netweightgrams", "netgoldweight", "netgoldweightg", "netgoldweightgrams" -> "weight";
             case "pricepergram", "pricepergraminr", "ratepergram", "purchasepricepergram", "salepricepergram", "sellratepergram" -> "pricePerGram";
-            case "purchaseamount", "purchaseamountinr", "totalpurchaseamount", "saleamount", "saleamountinr", "sellamount", "saleproceeds" -> "purchaseAmount";
+            case "purchaseamount", "purchaseamountinr", "totalpurchaseamount", "saleamount", "saleamountinr", "sellamount", "saleproceeds", "salevalue", "salevalueinr" -> "purchaseAmount";
             case "purchaselocation", "location", "jeweller", "jeweler", "vendor" -> "purchaseLocation";
             case "purity", "goldpurity" -> "purity";
             case "notes", "note", "comments" -> "notes";
