@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 @RestController
 @RequestMapping("/api/loans")
@@ -23,15 +24,18 @@ public class LoanController {
 
     private final LoanService loanService;
     private final StatementIngestionService ingestionService;
+    private final LoanAiService loanAiService;
     private final SecurityAuditService audit;
 
     public LoanController(
             LoanService loanService,
             StatementIngestionService ingestionService,
+            LoanAiService loanAiService,
             SecurityAuditService audit
     ) {
         this.loanService = loanService;
         this.ingestionService = ingestionService;
+        this.loanAiService = loanAiService;
         this.audit = audit;
     }
 
@@ -115,6 +119,60 @@ public class LoanController {
         }
         audit.log("LOAN_DELETED", actorEmail(req), clientMode(req), "Deleted loan #" + id);
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/calculator")
+    public ResponseEntity<?> calculate(
+            @PathVariable Long id,
+            @RequestBody(required = false) LoanScenarioRequest reqBody,
+            HttpServletRequest req
+    ) {
+        Long userId = requireUserId(req);
+        if (userId == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        try {
+            LoanCalculator.ScenarioInput input = toScenario(reqBody);
+            return ResponseEntity.ok(loanAiService.calculate(userId, id, input));
+        } catch (NoSuchElementException ex) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/{id}/ai-analysis")
+    public ResponseEntity<?> analyzeWithAi(
+            @PathVariable Long id,
+            @RequestBody(required = false) LoanScenarioRequest reqBody,
+            HttpServletRequest req
+    ) {
+        Long userId = requireUserId(req);
+        if (userId == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        try {
+            LoanCalculator.ScenarioInput input = toScenario(reqBody);
+            Map<String, Object> result = loanAiService.analyzeWithLocalAi(userId, id, input);
+            audit.log("LOAN_AI_ANALYSIS", actorEmail(req), clientMode(req),
+                    "Ran local AI loan audit for loan #" + id + " via " + result.get("provider"));
+            return ResponseEntity.ok(result);
+        } catch (NoSuchElementException ex) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    private LoanCalculator.ScenarioInput toScenario(LoanScenarioRequest b) {
+        if (b == null) return new LoanCalculator.ScenarioInput(0, 0, 0, 0, false);
+        return new LoanCalculator.ScenarioInput(
+                b.extraMonthly() == null ? 0 : b.extraMonthly(),
+                b.extraAnnual() == null ? 0 : b.extraAnnual(),
+                b.lumpSum() == null ? 0 : b.lumpSum(),
+                b.penaltyPct() == null ? 0 : b.penaltyPct(),
+                false
+        );
+    }
+
+    public record LoanScenarioRequest(
+            Double extraMonthly,
+            Double extraAnnual,
+            Double lumpSum,
+            Double penaltyPct
+    ) {
     }
 
     @GetMapping("/{id}/documents")

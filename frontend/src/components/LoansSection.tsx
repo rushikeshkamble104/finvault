@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calculator,
   CheckCircle2,
   Copy,
   Download,
@@ -34,6 +35,7 @@ import {
   YAxis,
 } from 'recharts';
 import { api, formatCompactINR, formatINR } from '../api/client';
+import { LoanAiAdvisorModal } from './LoanAiAdvisorModal';
 import {
   LoanDocumentRow,
   LoanInput,
@@ -130,6 +132,7 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
   const [viewerPw, setViewerPw] = useState('');
   const [showViewerPw, setShowViewerPw] = useState(false);
   const [viewerUnlocking, setViewerUnlocking] = useState(false);
+  const [advisorLoan, setAdvisorLoan] = useState<LoanRecord | null>(null);
 
   const closeViewer = () => {
     setViewerDoc((prev) => {
@@ -936,6 +939,17 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  {l.status === 'ACTIVE' && (
+                    <button
+                      type="button"
+                      onClick={() => setAdvisorLoan(l)}
+                      className="fv-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
+                      title="Open Prepayment Calculator & Local AI Loan Audit"
+                    >
+                      <Calculator className="h-3.5 w-3.5" />
+                      AI &amp; Calc
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => toggleLoanDocs(l.id)}
@@ -1077,6 +1091,11 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
             </div>
           ))}
         </div>
+      )}
+
+      {/* Prepayment Calculator & Local AI Advisor Modal */}
+      {advisorLoan && (
+        <LoanAiAdvisorModal loan={advisorLoan} onClose={() => setAdvisorLoan(null)} />
       )}
 
       {/* Shared hidden PDF picker for per-loan Attach PDF buttons */}

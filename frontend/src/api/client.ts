@@ -994,6 +994,35 @@ export const api = {
   },
   detachLoanDocument: (loanId: number, docId: number) =>
     request<void>(`/api/loans/${loanId}/documents/${docId}`, { method: 'DELETE' }),
+  calculateLoanSavings: (
+    loanId: number,
+    scenario: { extraMonthly?: number; extraAnnual?: number; lumpSum?: number; penaltyPct?: number }
+  ) =>
+    request<Record<string, unknown>>(`/api/loans/${loanId}/calculator`, {
+      method: 'POST',
+      body: JSON.stringify(scenario),
+    }),
+  analyzeLoanWithAi: (
+    loanId: number,
+    scenario: { extraMonthly?: number; extraAnnual?: number; lumpSum?: number; penaltyPct?: number }
+  ) =>
+    request<{
+      provider: string;
+      ollamaAvailable: boolean;
+      snippetsScanned: number;
+      documentAudit: Array<{ severity: string; title: string; detail: string }>;
+      calculator: Record<string, unknown>;
+      analysis: {
+        verdict: string;
+        bestStrategy: string;
+        clauseFindings: Array<{ severity: string; title: string; detail: string }>;
+        closureAdvice: string;
+        nextSteps: string[];
+      };
+    }>(`/api/loans/${loanId}/ai-analysis`, {
+      method: 'POST',
+      body: JSON.stringify(scenario),
+    }),
   fetchDocumentPdfBlob: async (docId: number): Promise<
     | { ok: true; blob: Blob }
     | { ok: false; locked: boolean; passwordHint?: string; error: string }
