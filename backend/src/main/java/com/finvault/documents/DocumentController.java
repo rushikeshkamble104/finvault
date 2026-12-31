@@ -17,13 +17,17 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/documents")
 public class DocumentController {
+
+    private static final Pattern PDF_ENCRYPT_DICT = Pattern.compile("/Encrypt\\s+(?:\\d+\\s+\\d+\\s+R|<<)");
 
     private final JdbcTemplate jdbc;
     private final StatementIngestionService ingestionService;
@@ -354,12 +358,27 @@ public class DocumentController {
         }
 
         byte[] pdfBytes = Files.readAllBytes(target);
+        if (isPdfEncrypted(pdfBytes)) {
+            return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of(
+                    "locked", true,
+                    "documentId", id,
+                    "passwordHint", d.get("password_hint") == null ? "" : String.valueOf(d.get("password_hint")),
+                    "error", "This PDF is password-protected. Enter the password to unlock and view it."
+            ));
+        }
         String fileName = target.getFileName().toString().replaceAll("[^a-zA-Z0-9._-]", "_");
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_PDF)
+                .contentLength(pdfBytes.length)
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + fileName + "\"")
                 .header("X-Content-Type-Options", "nosniff")
                 .body(pdfBytes);
+    }
+
+    static boolean isPdfEncrypted(byte[] pdfBytes) {
+        if (pdfBytes == null || pdfBytes.length == 0) return false;
+        String raw = new String(pdfBytes, StandardCharsets.ISO_8859_1);
+        return PDF_ENCRYPT_DICT.matcher(raw).find();
     }
 
     @PostMapping("/{id}/unlock")

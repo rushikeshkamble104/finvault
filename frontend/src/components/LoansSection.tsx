@@ -1153,7 +1153,7 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
                 <Loader2 className="h-5 w-5 animate-spin" /> Loading PDF…
               </div>
             ) : viewerDoc.url ? (
-              <iframe title={viewerDoc.label} src={viewerDoc.url} className="w-full flex-1 rounded-lg border border-[var(--fv-border)] bg-white" />
+              <iframe title={viewerDoc.label} src={viewerDoc.url} className="w-full flex-1 rounded-lg border border-[var(--fv-border)] bg-[var(--fv-elevated)]" />
             ) : viewerDoc.locked ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <p className="max-w-md text-[13px] text-[var(--fv-ink-secondary)]">

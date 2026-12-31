@@ -1032,7 +1032,9 @@ export const api = {
       headers: secureHeaders(),
     });
     if (res.ok) {
-      return { ok: true, blob: await res.blob() };
+      const raw = await res.blob();
+      const blob = raw.type === 'application/pdf' ? raw : new Blob([raw], { type: 'application/pdf' });
+      return { ok: true, blob };
     }
     let body: { locked?: boolean; passwordHint?: string; error?: string } = {};
     try { body = await res.json(); } catch { /* ignore */ }
