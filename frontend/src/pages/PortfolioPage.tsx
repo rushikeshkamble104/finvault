@@ -155,22 +155,15 @@ export function PortfolioPage({
 
   const holdingsNetWorth = Number(summary?.netWorth ?? 0);
   const holdingsInvested = Number(summary?.totalInvested ?? 0);
-  const goldCurrentValue = Number(goldSummary?.currentValue ?? 0);
-  const goldActiveBasis =
-    Number(goldSummary?.netWeightGrams ?? 0) > 0
-      ? Math.max(0, Number(goldSummary?.goldOnlyCostBasis ?? 0) - Number(goldSummary?.matchedSellProceeds ?? goldSummary?.sellProceeds ?? 0))
-      : 0;
-  const goldTotalPnl =
-    goldSummary?.profitLoss !== null && goldSummary?.profitLoss !== undefined
-      ? Number(goldSummary.profitLoss)
-      : 0;
   const totalLiabilities = Number(summary?.totalLiabilities ?? 0);
   const totalMonthlyEmi = Number(summary?.totalMonthlyEmi ?? 0);
   const loansNeedingReview = Number(summary?.loansNeedingReview ?? 0);
-  const grossAssets = holdingsNetWorth + goldCurrentValue;
+  const goldCurrentValue = Number(goldSummary?.currentValue ?? 0);
+  // Gold is tracked strictly separately in Gold Inventory (Portfolio AI may still reference it).
+  const grossAssets = holdingsNetWorth;
   const netWorth = grossAssets - totalLiabilities;
-  const invested = holdingsInvested + goldActiveBasis;
-  const gain = holdingsNetWorth - holdingsInvested + goldTotalPnl;
+  const invested = holdingsInvested;
+  const gain = holdingsNetWorth - holdingsInvested;
 
   const monthlyIncome = Number(summary?.cashflow.monthly_income ?? 0);
   const monthlySpend = Number(summary?.cashflow.monthly_spend ?? 0);
@@ -190,25 +183,14 @@ export function PortfolioPage({
   const manualCount = holdings.filter((h) => h.source === 'MANUAL').length;
 
   const allocationData = useMemo(
-    () => [
-      ...(summary?.allocation ?? []).map((item) => ({
+    () =>
+      (summary?.allocation ?? []).map((item) => ({
         name: item.asset_type,
         value: Number(item.current_value),
         invested: Number(item.invested_value),
         count: item.count,
       })),
-      ...(goldCurrentValue > 0
-        ? [
-            {
-              name: 'GOLD',
-              value: goldCurrentValue,
-              invested: Number(goldSummary?.goldOnlyCostBasis ?? 0),
-              count: Number(goldSummary?.holdingsCount ?? 0),
-            },
-          ]
-        : []),
-    ],
-    [summary, goldCurrentValue, goldSummary]
+    [summary]
   );
 
   const bankTotal = useMemo(
@@ -566,7 +548,7 @@ export function PortfolioPage({
           </div>
           <h1 className="mt-0.5 text-[24px] font-semibold tracking-tight text-[var(--fv-ink)]">Portfolio</h1>
           <p className="mt-0.5 text-[12px] text-[var(--fv-ink-muted)]">
-            {holdings.length} account{holdings.length === 1 ? '' : 's'} · {goldSummary?.holdingsCount ?? 0} gold · {cards.length} card{cards.length === 1 ? '' : 's'}
+            {holdings.length} account{holdings.length === 1 ? '' : 's'} · {cards.length} card{cards.length === 1 ? '' : 's'}
           </p>
         </div>
 
@@ -629,9 +611,7 @@ export function PortfolioPage({
           sub={
             totalLiabilities > 0
               ? `Assets ${formatCompactINR(grossAssets)} · Loans −${formatCompactINR(totalLiabilities)}${totalMonthlyEmi > 0 ? ` · EMI ${formatCompactINR(totalMonthlyEmi)}/mo` : ''}${loansNeedingReview > 0 ? ` (${loansNeedingReview} review)` : ''}`
-              : goldCurrentValue > 0
-                ? `Holdings + ${formatINR(goldCurrentValue)} gold`
-                : `Basis ${formatINR(invested)}`
+              : `Basis ${formatINR(invested)}`
           }
         />
         <StatCard
@@ -639,13 +619,11 @@ export function PortfolioPage({
           value={`${gain > 0 ? '+' : ''}${formatINR(gain)}`}
           tone={gain > 0 ? 'profit' : gain < 0 ? 'danger' : 'neutral'}
           sub={
-            goldTotalPnl !== 0
-              ? `Includes ${formatINR(goldTotalPnl)} gold P&L`
-              : gain === 0 && invested > 0 && invested === netWorth
-                ? 'Edit cost basis on MF / Stocks / Gold to track P&L'
-                : invested > 0
-                  ? `${((gain / invested) * 100).toFixed(1)}% vs invested basis`
-                  : 'Add holdings to track'
+            gain === 0 && invested > 0 && invested === netWorth
+              ? 'Edit cost basis on MF / Stocks to track P&L'
+              : invested > 0
+                ? `${((gain / invested) * 100).toFixed(1)}% vs invested basis`
+                : 'Add holdings to track'
           }
         />
         <StatCard
@@ -719,8 +697,8 @@ export function PortfolioPage({
                 )}
               </div>
               <div className="mt-0.5 text-[12px] text-[var(--fv-ink-secondary)]">
-                {goldSummary?.holdingsCount ?? 0} entries
-                {(goldSummary?.unverifiedCount ?? 0) > 0 ? ` · ${goldSummary!.unverifiedCount} to review` : ' · Live rates active'}
+                Tracked separately · {goldSummary?.holdingsCount ?? 0} entries
+                {(goldSummary?.unverifiedCount ?? 0) > 0 ? ` · ${goldSummary!.unverifiedCount} to review` : ''}
               </div>
             </div>
           </div>
@@ -747,7 +725,7 @@ export function PortfolioPage({
           </h2>
           {allocationData.length === 0 ? (
             <div className="flex h-60 items-center justify-center text-center text-[12.5px] text-[var(--fv-ink-muted)]">
-              Sync mail or add Bank, FD, RD, Stock, MF, or Gold entries to see allocation mix.
+              Sync mail or add Bank, FD, RD, Stock, or MF entries to see allocation mix.
             </div>
           ) : (
             <div className="h-64">

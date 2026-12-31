@@ -146,4 +146,39 @@ class LoanMailParserTest {
         assertEquals(8.85, out.get().data().path("interestRate").asDouble(), 0.001);
         assertEquals(681653.00, out.get().data().path("outstandingBalance").asDouble(), 0.01);
     }
+
+    @Test
+    void parsesIciciStatementEmiTableAndSolvesExactApr() {
+        String rawJson = """
+                {
+                  "pages": [
+                    {
+                      "page": 2,
+                      "text": "05/11/2026 14509259907 Interest Amount Amortization - 0 1,060.67\\n<2/12>RELIANCE DIGITAL\\n05/11/2026 14509259959 Principal Amount Amortization - 0 6,766.96\\n<2/12>RELIANCE DIGITAL",
+                      "tables": [
+                        [
+                          ["Transaction/\\nLoanType", "Creation Date", "Finish Date", "No. of Installments", "EMI/Loan Amount", "Pending Installments", "Outstanding\\nInstalment Amount*", "Monthly Installment\\nAmount"],
+                          ["Merchant EMI\\nconversions", "05/10/2026", "05/09/2027", "12", "86,277.62", "10", "78,276.35", "7,827.63"]
+                        ]
+                      ]
+                    }
+                  ]
+                }
+                """;
+        var rows = LoanMailParser.parseIciciStatementEmiTable(713L, "2026_12", rawJson, LocalDate.of(2026, 12, 31));
+        assertEquals(1, rows.size());
+        LoanMailParser.ParsedLoanCandidate c = rows.get(0);
+        assertEquals("ICICI Bank", c.lender());
+        assertEquals("CREDIT_CARD_EMI", c.loanType());
+        assertEquals("ICICI EMI RELIANCE DIGITAL · 12m (2026-10-05)", c.accountRef());
+        assertEquals(new BigDecimal("86277.62"), c.principalAmount());
+        assertEquals(new BigDecimal("78276.35"), c.outstandingBalance());
+        assertEquals(new BigDecimal("7827.63"), c.emiAmount());
+        assertEquals(12, c.tenureMonths());
+        assertEquals(10, c.remainingMonths());
+        assertEquals("ACTIVE", c.status());
+        assertNotNull(c.interestRate());
+        assertEquals(15.99, c.interestRate().doubleValue(), 0.05);
+        assertNull(LoanMailParser.solveAnnualReducingRate(new BigDecimal("12000"), new BigDecimal("1000"), 12));
+    }
 }

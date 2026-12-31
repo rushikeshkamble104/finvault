@@ -36,8 +36,15 @@ public class LoanService {
                        emi_amount, tenure_months, remaining_months,
                        start_date, next_due_date, status, source,
                        needs_review, review_reason, verified_by_user, notes,
-                       source_email_id, last_mail_date, self_mail_sent_at,
-                       self_mail_status, created_at, updated_at
+                       source_email_id, source_document_id, last_mail_date, self_mail_sent_at,
+                       self_mail_status, created_at, updated_at,
+                       (
+                           SELECT COUNT(*) FROM (
+                               SELECT ld.document_id FROM loan_documents ld WHERE ld.loan_id = loans.id
+                               UNION
+                               SELECT loans.source_document_id WHERE loans.source_document_id IS NOT NULL
+                           ) docs
+                       ) AS document_count
                 FROM loans
                 WHERE user_id = ?
                 ORDER BY
@@ -317,12 +324,191 @@ public class LoanService {
             }
         }
 
-        return Map.of(
-                "scannedEmails", scanned,
-                "skippedPromotions", skippedPromos,
-                "loansDetectedOrUpdated", upserted,
-                "selfUpdatesApplied", selfUpdatesApplied
+        // Also parse ICICI Bank Credit Card PDF statement EMI summary tables (captures active & closed card EMIs!)
+        int iciciStatementEmis = detectIciciStatementEmis(userId, today);
+        upserted += iciciStatementEmis;
+
+        // Auto-link any matching source documents from email threads into loan_documents
+        linkExistingEmailDocuments(userId);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("scannedEmails", scanned);
+        result.put("skippedPromotions", skippedPromos);
+        result.put("loansDetectedOrUpdated", upserted);
+        result.put("iciciStatementEmis", iciciStatementEmis);
+        result.put("selfUpdatesApplied", selfUpdatesApplied);
+        return result;
+    }
+
+    private int detectIciciStatementEmis(Long userId, LocalDate today) {
+        List<Map<String, Object>> docs = jdbc.queryForList(
+                """
+                SELECT id, period_ym, raw_extracted_json::text AS raw_json
+                FROM documents
+                WHERE user_id = ?
+                  AND bank_name = 'ICICI_Bank'
+                  AND product_name = 'Credit_Card'
+                  AND raw_extracted_json IS NOT NULL
+                  AND raw_extracted_json::text ILIKE '%EMI/Loan Amount%'
+                ORDER BY period_ym ASC, id ASC
+                """,
+                userId
         );
+        int count = 0;
+        for (Map<String, Object> d : docs) {
+            Long docId = ((Number) d.get("id")).longValue();
+            String periodYm = str(d.get("period_ym"));
+            String rawJson = str(d.get("raw_json"));
+            List<LoanMailParser.ParsedLoanCandidate> cands =
+                    LoanMailParser.parseIciciStatementEmiTable(docId, periodYm, rawJson, today);
+            for (LoanMailParser.ParsedLoanCandidate c : cands) {
+                Long loanId = upsertStatementLoan(userId, docId, c);
+                if (loanId != null) {
+                    linkDocumentToLoan(userId, loanId, docId, "ICICI Statement " + periodYm.replace('_', '-'));
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private Long upsertStatementLoan(Long userId, Long docId, LoanMailParser.ParsedLoanCandidate c) {
+        List<Map<String, Object>> existing = jdbc.queryForList(
+                """
+                SELECT id, source, verified_by_user, last_mail_date
+                FROM loans
+                WHERE user_id = ? AND UPPER(lender) = UPPER(?)
+                  AND (
+                      (principal_amount = ? AND start_date = ?)
+                      OR (
+                          COALESCE(UPPER(account_ref), UPPER(loan_type)) = COALESCE(UPPER(?), UPPER(?))
+                          AND (principal_amount IS NULL OR ABS(principal_amount - ?) < 1.00)
+                      )
+                  )
+                LIMIT 1
+                """,
+                userId, c.lender(), c.principalAmount(), toSqlDate(c.startDate()),
+                c.accountRef(), c.loanType(), c.principalAmount()
+        );
+        if (!existing.isEmpty()) {
+            Map<String, Object> row = existing.get(0);
+            Long id = ((Number) row.get("id")).longValue();
+            boolean verified = Boolean.TRUE.equals(row.get("verified_by_user"));
+            String src = str(row.get("source"));
+            if (verified || "SELF_MAIL_UPDATE".equals(src) || "MANUAL".equals(src)) {
+                jdbc.update(
+                        "UPDATE loans SET source_document_id = COALESCE(?, source_document_id), updated_at = NOW() WHERE id = ? AND user_id = ?",
+                        docId, id, userId
+                );
+                return id;
+            }
+            jdbc.update(
+                    """
+                    UPDATE loans
+                    SET account_ref = ?,
+                        principal_amount = COALESCE(?, principal_amount),
+                        outstanding_balance = COALESCE(?, outstanding_balance),
+                        interest_rate = COALESCE(?, interest_rate),
+                        emi_amount = COALESCE(?, emi_amount),
+                        tenure_months = COALESCE(?, tenure_months),
+                        remaining_months = COALESCE(?, remaining_months),
+                        start_date = COALESCE(?, start_date),
+                        next_due_date = COALESCE(?, next_due_date),
+                        status = ?, needs_review = ?, review_reason = ?,
+                        source_document_id = ?, last_mail_date = COALESCE(?, last_mail_date),
+                        updated_at = NOW()
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    c.accountRef(), c.principalAmount(), c.outstandingBalance(), c.interestRate(),
+                    c.emiAmount(), c.tenureMonths(), c.remainingMonths(),
+                    toSqlDate(c.startDate()), toSqlDate(c.nextDueDate()),
+                    c.status(), c.needsReview(), c.reviewReason(),
+                    docId, toSqlDate(c.mailDate()), id, userId
+            );
+            return id;
+        }
+        return jdbc.queryForObject(
+                """
+                INSERT INTO loans (
+                    user_id, lender, loan_type, account_ref,
+                    principal_amount, outstanding_balance, interest_rate,
+                    emi_amount, tenure_months, remaining_months,
+                    start_date, next_due_date, status, source,
+                    needs_review, review_reason, verified_by_user,
+                    source_document_id, last_mail_date
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'MAIL_AUTO',?,?,FALSE,?,?)
+                RETURNING id
+                """,
+                Long.class,
+                userId, c.lender(), c.loanType(), c.accountRef(),
+                c.principalAmount(), c.outstandingBalance(), c.interestRate(),
+                c.emiAmount(), c.tenureMonths(), c.remainingMonths(),
+                toSqlDate(c.startDate()), toSqlDate(c.nextDueDate()), c.status(),
+                c.needsReview(), c.reviewReason(), docId, toSqlDate(c.mailDate())
+        );
+    }
+
+    public void linkDocumentToLoan(Long userId, Long loanId, Long documentId, String label) {
+        if (userId == null || loanId == null || documentId == null) return;
+        jdbc.update(
+                """
+                INSERT INTO loan_documents (user_id, loan_id, document_id, label)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (loan_id, document_id) DO NOTHING
+                """,
+                userId, loanId, documentId,
+                (label == null || label.isBlank()) ? "Attached PDF" : (label.length() > 160 ? label.substring(0, 160) : label)
+        );
+    }
+
+    public boolean unlinkDocumentFromLoan(Long userId, Long loanId, Long documentId) {
+        int removed = jdbc.update(
+                "DELETE FROM loan_documents WHERE user_id = ? AND loan_id = ? AND document_id = ?",
+                userId, loanId, documentId
+        );
+        jdbc.update(
+                "UPDATE loans SET source_document_id = NULL WHERE user_id = ? AND id = ? AND source_document_id = ?",
+                userId, loanId, documentId
+        );
+        return removed > 0;
+    }
+
+    public List<Map<String, Object>> listLoanDocuments(Long userId, Long loanId) {
+        return jdbc.queryForList(
+                """
+                SELECT DISTINCT d.id, d.bank_name, d.product_name, d.period_ym, d.status,
+                       d.source_subject, d.password_hint,
+                       (d.file_path_unlocked IS NOT NULL AND d.file_path_unlocked <> '') AS has_unlocked_file,
+                       (d.file_path_locked IS NOT NULL AND d.file_path_locked <> '') AS has_locked_file,
+                       COALESCE(ld.label, d.source_subject, d.product_name) AS label,
+                       d.created_at
+                FROM documents d
+                LEFT JOIN loan_documents ld ON ld.document_id = d.id AND ld.loan_id = ? AND ld.user_id = ?
+                LEFT JOIN loans l ON l.id = ? AND l.user_id = ?
+                WHERE d.user_id = ?
+                  AND (ld.loan_id IS NOT NULL OR l.source_document_id = d.id)
+                ORDER BY d.period_ym DESC, d.id DESC
+                """,
+                loanId, userId, loanId, userId, userId
+        );
+    }
+
+    private void linkExistingEmailDocuments(Long userId) {
+        try {
+            jdbc.update(
+                    """
+                    INSERT INTO loan_documents (user_id, loan_id, document_id, label)
+                    SELECT l.user_id, l.id, d.id, COALESCE(d.source_subject, d.product_name)
+                    FROM loans l
+                    JOIN finance_emails fe ON fe.id = l.source_email_id AND fe.user_id = l.user_id
+                    JOIN documents d ON d.gmail_message_id = fe.gmail_message_id AND d.user_id = l.user_id
+                    WHERE l.user_id = ?
+                    ON CONFLICT (loan_id, document_id) DO NOTHING
+                    """,
+                    userId
+            );
+        } catch (Exception ignored) {
+        }
     }
 
     /**

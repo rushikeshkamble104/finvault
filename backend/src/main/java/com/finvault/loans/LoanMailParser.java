@@ -97,8 +97,18 @@ public final class LoanMailParser {
             DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.ENGLISH),
             DateTimeFormatter.ISO_LOCAL_DATE
     };
+
+    private static final Pattern ICICI_AMORT_MERCHANT = Pattern.compile(
+            "<(\\d{1,2})/(\\d{1,2})>\\s*([A-Za-z][A-Za-z0-9 &.,()'/-]{2,40})"
+    );
+    private static final Pattern ICICI_CARD_EMAIL_AMT = Pattern.compile(
+            "Credit\\s+Card\\s+([0-9Xx*]+(\\d{4}))\\s+for\\s+(?:Rs\\.?|INR|₹)\\s*([0-9,]+(?:\\.\\d{1,2})?)\\s+on\\s+([A-Za-z]+\\s+\\d{1,2},\\s*\\d{4})",
+            Pattern.CASE_INSENSITIVE
+    );
 
     private LoanMailParser() {
     }
@@ -345,7 +355,169 @@ public final class LoanMailParser {
             ));
         }
 
+        // 4. ICICI Bank Credit Card EMI conversion email ("ICICI Bank Credit Cards- EMI on Card ...")
+        if (subj.contains("emi on card") && s.contains("icici")) {
+            Matcher m = ICICI_CARD_EMAIL_AMT.matcher(body);
+            if (!m.find()) return Optional.empty();
+            String last4 = m.group(2);
+            BigDecimal principal = parseMoney(m.group(3));
+            LocalDate purchaseDate = parseFlexibleDate(m.group(4));
+            if (principal == null || principal.compareTo(BigDecimal.ZERO) <= 0) return Optional.empty();
+            LocalDate effDate = purchaseDate != null ? purchaseDate : refMailDate;
+            String roundedAmt = principal.setScale(0, RoundingMode.HALF_UP).toPlainString();
+            String accountRef = "ICICI **" + last4 + " EMI ₹" + roundedAmt + " (" + effDate + ")";
+            boolean oldLikelyClosed = effDate.isBefore(refToday.minusMonths(12));
+            String reason = oldLikelyClosed
+                    ? "Older ICICI EMI booking (" + effDate + ", principal ₹" + principal.setScale(2, RoundingMode.HALF_UP) + "). Confirm if already closed."
+                    : "ICICI Card EMI booking (" + effDate + ", principal ₹" + principal.setScale(2, RoundingMode.HALF_UP) + ") — check attached repayment schedule PDF for tenure, rate & EMI.";
+            return Optional.of(new ParsedLoanCandidate(
+                    "ICICI Bank",
+                    "CREDIT_CARD_EMI",
+                    accountRef,
+                    principal.setScale(2, RoundingMode.HALF_UP),
+                    oldLikelyClosed ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP) : null,
+                    null,
+                    null,
+                    null,
+                    oldLikelyClosed ? 0 : null,
+                    effDate,
+                    null,
+                    oldLikelyClosed ? "CLOSED" : "REVIEW",
+                    !oldLikelyClosed,
+                    reason,
+                    emailId,
+                    refMailDate
+            ));
+        }
+
         return Optional.empty();
+    }
+
+    /**
+     * Parses ICICI Bank Credit Card PDF statement JSON ("EMI / PERSONAL LOAN ON CREDIT CARDS"
+     * table + amortization merchant tag) into structured loan candidates.
+     */
+    public static List<ParsedLoanCandidate> parseIciciStatementEmiTable(
+            Long documentId,
+            String periodYm,
+            String rawExtractedJson,
+            LocalDate today
+    ) {
+        if (rawExtractedJson == null || rawExtractedJson.isBlank()) return List.of();
+        LocalDate refToday = today != null ? today : LocalDate.now();
+        List<ParsedLoanCandidate> out = new ArrayList<>();
+        try {
+            JsonNode root = MAPPER.readTree(rawExtractedJson);
+            JsonNode pages = root.path("pages");
+            if (!pages.isArray()) return List.of();
+
+            StringBuilder allText = new StringBuilder();
+            for (JsonNode p : pages) {
+                allText.append(p.path("text").asText("")).append('\n');
+            }
+            Map<Integer, String> merchantByTenure = new HashMap<>();
+            Matcher merchM = ICICI_AMORT_MERCHANT.matcher(allText.toString());
+            while (merchM.find()) {
+                Integer n = parseIntSafe(merchM.group(2));
+                String cleaned = merchM.group(3)
+                        .replaceAll("\\s+(?:Travel|Apparel|Fuel|Food|Grocery|Entertainment|Shopping)-?\\d*%.*$", "")
+                        .replaceAll("\\s+0\\s+.*$", "")
+                        .replaceAll("\\s+", " ")
+                        .trim();
+                if (n != null && !cleaned.isBlank() && cleaned.length() <= 36) {
+                    merchantByTenure.putIfAbsent(n, cleaned);
+                }
+            }
+
+            for (JsonNode page : pages) {
+                JsonNode tables = page.path("tables");
+                if (!tables.isArray()) continue;
+                for (JsonNode table : tables) {
+                    if (!table.isArray() || table.size() < 2) continue;
+                    String header = table.get(0).toString().toLowerCase(Locale.ROOT);
+                    if (!header.contains("emi/loan amount") || !header.contains("pending installments") || !header.contains("monthly installment")) {
+                        continue;
+                    }
+                    for (int r = 1; r < table.size(); r++) {
+                        JsonNode row = table.get(r);
+                        if (!row.isArray() || row.size() < 8) continue;
+                        LocalDate creationDate = parseFlexibleDate(row.get(1).asText(""));
+                        LocalDate finishDate = parseFlexibleDate(row.get(2).asText(""));
+                        Integer tenure = parseIntSafe(row.get(3).asText(""));
+                        BigDecimal principal = parseMoney(row.get(4).asText(""));
+                        Integer pending = parseIntSafe(row.get(5).asText(""));
+                        BigDecimal outstanding = parseMoney(row.get(6).asText(""));
+                        BigDecimal emi = parseMoney(row.get(7).asText(""));
+                        if (principal == null || emi == null || tenure == null || tenure <= 0) continue;
+
+                        String merchant = merchantByTenure.getOrDefault(tenure, "");
+                        String labelPart = merchant.isEmpty()
+                                ? "₹" + principal.setScale(0, RoundingMode.HALF_UP).toPlainString()
+                                : merchant;
+                        String accountRef = "ICICI EMI " + labelPart + " · " + tenure + "m"
+                                + (creationDate != null ? " (" + creationDate + ")" : "");
+                        boolean active = (pending == null || pending > 0) && (finishDate == null || !finishDate.isBefore(refToday));
+                        String status = active ? "ACTIVE" : "CLOSED";
+                        BigDecimal finalBalance = active
+                                ? (outstanding != null ? outstanding.setScale(2, RoundingMode.HALF_UP) : null)
+                                : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+                        Integer finalRem = active ? pending : 0;
+
+                        BigDecimal impliedApr = solveAnnualReducingRate(principal, emi, tenure);
+                        String notePeriod = (periodYm == null || periodYm.isBlank()) ? "statement" : periodYm.replace('_', '-');
+                        String reason = "From ICICI Credit Card statement (" + notePeriod + "): "
+                                + (pending != null ? pending + "/" + tenure + " installments remaining" : tenure + " months")
+                                + (outstanding != null && active ? ", ₹" + outstanding.setScale(2, RoundingMode.HALF_UP) + " remaining installments" : "")
+                                + (impliedApr != null ? ", ~" + impliedApr.setScale(2, RoundingMode.HALF_UP) + "% p.a. derived from principal/EMI/tenure." : ".");
+
+                        out.add(new ParsedLoanCandidate(
+                                "ICICI Bank",
+                                "CREDIT_CARD_EMI",
+                                accountRef,
+                                principal.setScale(2, RoundingMode.HALF_UP),
+                                finalBalance,
+                                impliedApr,
+                                emi.setScale(2, RoundingMode.HALF_UP),
+                                tenure,
+                                finalRem,
+                                creationDate,
+                                finishDate,
+                                status,
+                                false,
+                                reason,
+                                null,
+                                creationDate != null ? creationDate : refToday
+                        ));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return List.of();
+        }
+        return out;
+    }
+
+    /**
+     * Exact reducing-balance APR solver via binary search from (principal, emi, tenureMonths).
+     * Returns null if EMI * tenure <= principal (0% / no-cost EMI or invalid inputs).
+     */
+    public static BigDecimal solveAnnualReducingRate(BigDecimal principal, BigDecimal emi, int tenureMonths) {
+        if (principal == null || emi == null || tenureMonths <= 0) return null;
+        double p = principal.doubleValue();
+        double e = emi.doubleValue();
+        if (p <= 0 || e <= 0 || e * tenureMonths <= p * 1.0001) return null;
+        double lo = 1e-6;
+        double hi = 0.08; // up to 96% p.a.
+        for (int i = 0; i < 60; i++) {
+            double mid = (lo + hi) * 0.5;
+            double factor = Math.pow(1.0 + mid, tenureMonths);
+            double calcEmi = p * mid * factor / (factor - 1.0);
+            if (calcEmi > e) hi = mid;
+            else lo = mid;
+        }
+        double aprPct = ((lo + hi) * 0.5) * 12.0 * 100.0;
+        if (aprPct < 0.1 || aprPct > 60.0) return null;
+        return BigDecimal.valueOf(aprPct).setScale(2, RoundingMode.HALF_UP);
     }
 
     private static String extractGpayBillNameFromSubject(String subject) {

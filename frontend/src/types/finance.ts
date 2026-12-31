@@ -351,7 +351,23 @@ export interface LoanRecord {
   last_mail_date?: string | null;
   self_mail_sent_at?: string | null;
   self_mail_status?: string | null;
+  source_document_id?: number | null;
+  document_count?: number;
   updated_at?: string | null;
+}
+
+export interface LoanDocumentRow {
+  id: number;
+  bank_name: string;
+  product_name: string;
+  period_ym: string;
+  status: string;
+  source_subject?: string | null;
+  password_hint?: string | null;
+  has_unlocked_file: boolean;
+  has_locked_file: boolean;
+  label?: string | null;
+  created_at?: string | null;
 }
 
 export interface LoanInput {

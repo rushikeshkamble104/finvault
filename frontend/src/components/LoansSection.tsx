@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,17 +6,34 @@ import {
   Download,
   Edit2,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FileText,
   Landmark,
   Loader2,
   Mail,
+  Paperclip,
   Plus,
   RefreshCw,
   Settings2,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
-import { api, formatINR } from '../api/client';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { api, formatCompactINR, formatINR } from '../api/client';
+import {
+  LoanDocumentRow,
   LoanInput,
   LoanRecord,
   LoanSummary,
@@ -88,6 +105,173 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
   const [smtpPassword, setSmtpPassword] = useState('');
   const [smtpRecipient, setSmtpRecipient] = useState('');
   const [smtpSaving, setSmtpSaving] = useState(false);
+
+  const [expandedDocsLoanId, setExpandedDocsLoanId] = useState<number | null>(null);
+  const [loanDocsMap, setLoanDocsMap] = useState<Record<number, LoanDocumentRow[]>>({});
+  const [docsLoadingId, setDocsLoadingId] = useState<number | null>(null);
+  const [attachingLoanId, setAttachingLoanId] = useState<number | null>(null);
+  const [attachPw, setAttachPw] = useState('');
+  const [showAttachPw, setShowAttachPw] = useState(false);
+  const attachTargetLoanIdRef = useRef<number | null>(null);
+  const filePickRef = useRef<HTMLInputElement>(null);
+
+  const [viewerDoc, setViewerDoc] = useState<{
+    id: number;
+    label: string;
+    loanId: number;
+    url: string | null;
+    loading: boolean;
+    locked: boolean;
+    passwordHint?: string;
+    error?: string;
+  } | null>(null);
+  const [viewerPw, setViewerPw] = useState('');
+  const [showViewerPw, setShowViewerPw] = useState(false);
+  const [viewerUnlocking, setViewerUnlocking] = useState(false);
+
+  const closeViewer = () => {
+    setViewerDoc((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+    setViewerPw('');
+    setShowViewerPw(false);
+  };
+
+  useEffect(() => () => {
+    if (viewerDoc?.url) URL.revokeObjectURL(viewerDoc.url);
+  }, [viewerDoc?.url]);
+
+  const loadDocsForLoan = async (loanId: number) => {
+    setDocsLoadingId(loanId);
+    try {
+      const docs = await api.listLoanDocuments(loanId);
+      setLoanDocsMap((prev) => ({ ...prev, [loanId]: docs }));
+    } catch {
+      setLoanDocsMap((prev) => ({ ...prev, [loanId]: [] }));
+    } finally {
+      setDocsLoadingId(null);
+    }
+  };
+
+  const toggleLoanDocs = (loanId: number) => {
+    if (expandedDocsLoanId === loanId) {
+      setExpandedDocsLoanId(null);
+      return;
+    }
+    setExpandedDocsLoanId(loanId);
+    void loadDocsForLoan(loanId);
+  };
+
+  const openPdfViewer = async (loanId: number, doc: LoanDocumentRow) => {
+    setViewerPw('');
+    setShowViewerPw(false);
+    setViewerDoc((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return { id: doc.id, label: doc.label || doc.source_subject || `Document #${doc.id}`, loanId, url: null, loading: true, locked: false };
+    });
+    const res = await api.fetchDocumentPdfBlob(doc.id);
+    if (res.ok) {
+      const objUrl = URL.createObjectURL(res.blob);
+      setViewerDoc({ id: doc.id, label: doc.label || `Document #${doc.id}`, loanId, url: objUrl, loading: false, locked: false });
+    } else {
+      setViewerDoc({
+        id: doc.id,
+        label: doc.label || `Document #${doc.id}`,
+        loanId,
+        url: null,
+        loading: false,
+        locked: res.locked,
+        passwordHint: res.passwordHint,
+        error: res.error,
+      });
+    }
+  };
+
+  const handleUnlockAndView = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!viewerDoc || !viewerPw.trim()) return;
+    setViewerUnlocking(true);
+    try {
+      await api.unlockLockedDocument(viewerDoc.id, viewerPw.trim());
+      const res = await api.fetchDocumentPdfBlob(viewerDoc.id);
+      if (res.ok) {
+        const objUrl = URL.createObjectURL(res.blob);
+        setViewerDoc({ ...viewerDoc, url: objUrl, locked: false, error: undefined });
+        void loadDocsForLoan(viewerDoc.loanId);
+        void load();
+      } else {
+        setViewerDoc({ ...viewerDoc, error: res.error });
+      }
+    } catch (ex) {
+      setViewerDoc({ ...viewerDoc, error: ex instanceof Error ? ex.message : 'Incorrect password.' });
+    } finally {
+      setViewerUnlocking(false);
+    }
+  };
+
+  const handleAttachFile = async (loanId: number, file: File | null) => {
+    if (!file) return;
+    setAttachingLoanId(loanId);
+    try {
+      const res = await api.attachLoanDocument(loanId, file, { password: attachPw.trim() || undefined });
+      setLoanDocsMap((prev) => ({ ...prev, [loanId]: res.documents }));
+      setAttachPw('');
+      setNotice({ kind: res.status === 'PARSED' ? 'ok' : 'warn', text: `${file.name}: ${res.message}` });
+      void load();
+    } catch (ex) {
+      setNotice({ kind: 'err', text: ex instanceof Error ? ex.message : 'Could not attach PDF.' });
+    } finally {
+      setAttachingLoanId(null);
+      if (filePickRef.current) filePickRef.current.value = '';
+    }
+  };
+
+  const weightedRate = useMemo(() => {
+    let w = 0;
+    let total = 0;
+    let simpleSum = 0;
+    let simpleCount = 0;
+    for (const l of loans) {
+      if (l.status !== 'ACTIVE' || l.interest_rate == null || Number(l.interest_rate) <= 0) continue;
+      const r = Number(l.interest_rate);
+      const bal = Number(l.outstanding_balance ?? l.principal_amount ?? 0);
+      simpleSum += r;
+      simpleCount++;
+      if (bal > 0) {
+        w += r * bal;
+        total += bal;
+      }
+    }
+    if (total > 0) return w / total;
+    return simpleCount > 0 ? simpleSum / simpleCount : null;
+  }, [loans]);
+
+  const balanceChartData = useMemo(
+    () =>
+      loans
+        .filter((l) => l.status === 'ACTIVE' && (Number(l.outstanding_balance ?? 0) > 0 || Number(l.principal_amount ?? 0) > 0))
+        .map((l) => {
+          const principal = Number(l.principal_amount ?? 0);
+          const remaining = Number(l.outstanding_balance ?? 0);
+          const paid = principal > 0 && remaining >= 0 ? Math.max(0, principal - remaining) : 0;
+          const shortName = (l.account_ref || l.lender).slice(0, 18);
+          return { name: shortName, Remaining: remaining, Paid: paid };
+        }),
+    [loans]
+  );
+
+  const emiChartData = useMemo(
+    () =>
+      loans
+        .filter((l) => l.status === 'ACTIVE' && Number(l.emi_amount ?? 0) > 0)
+        .map((l) => ({
+          name: (l.account_ref || l.lender).slice(0, 18),
+          EMI: Number(l.emi_amount ?? 0),
+          rate: l.interest_rate != null ? Number(l.interest_rate) : null,
+        })),
+    [loans]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -350,7 +534,7 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <div className="fv-subcard px-3.5 py-2.5">
           <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Total Liabilities</div>
           <div
@@ -364,6 +548,12 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
           <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Monthly EMI</div>
           <div className="tabular-nums mt-0.5 text-[19px] font-semibold text-[var(--fv-ink)]">
             {formatINR(summary?.totalMonthlyEmi ?? 0)}
+          </div>
+        </div>
+        <div className="fv-subcard px-3.5 py-2.5">
+          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Avg Interest Rate</div>
+          <div className="tabular-nums mt-0.5 text-[19px] font-semibold text-[var(--fv-gold)]">
+            {weightedRate != null ? `${weightedRate.toFixed(2)}%` : '—'}
           </div>
         </div>
         <div className="fv-subcard px-3.5 py-2.5">
@@ -382,6 +572,63 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
           </div>
         </div>
       </div>
+
+      {/* Loan Analytics Charts */}
+      {(balanceChartData.length > 0 || emiChartData.length > 0) && (
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          {balanceChartData.length > 0 && (
+            <div className="fv-subcard p-3.5">
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+                Paid vs Outstanding Balance
+              </div>
+              <div className="h-48">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={balanceChartData} margin={{ top: 6, right: 8, left: 0, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
+                    <XAxis dataKey="name" tick={{ fill: 'var(--fv-axis)', fontSize: 10 }} />
+                    <YAxis tickFormatter={(v) => formatCompactINR(v)} tick={{ fill: 'var(--fv-axis)', fontSize: 10 }} width={58} />
+                    <Tooltip
+                      formatter={(val: number) => formatINR(val)}
+                      contentStyle={{ backgroundColor: 'var(--fv-tooltip-bg)', borderColor: 'var(--fv-tooltip-border)', borderRadius: 10, fontSize: 12 }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar dataKey="Paid" stackId="a" fill="var(--fv-profit)" radius={[0, 0, 0, 0]} />
+                    <Bar dataKey="Remaining" stackId="a" fill="var(--fv-danger)" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+          {emiChartData.length > 0 && (
+            <div className="fv-subcard p-3.5">
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+                Monthly EMI &amp; Rate Comparison
+              </div>
+              <div className="h-48">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={emiChartData} margin={{ top: 6, right: 8, left: 0, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
+                    <XAxis dataKey="name" tick={{ fill: 'var(--fv-axis)', fontSize: 10 }} />
+                    <YAxis tickFormatter={(v) => formatCompactINR(v)} tick={{ fill: 'var(--fv-axis)', fontSize: 10 }} width={58} />
+                    <Tooltip
+                      formatter={(val: number, _name, item) => {
+                        const r = item?.payload?.rate;
+                        return [r != null ? `${formatINR(val)} / mo (${r}% p.a.)` : `${formatINR(val)} / mo`, 'EMI'];
+                      }}
+                      contentStyle={{ backgroundColor: 'var(--fv-tooltip-bg)', borderColor: 'var(--fv-tooltip-border)', borderRadius: 10, fontSize: 12 }}
+                    />
+                    <Bar dataKey="EMI" radius={[6, 6, 0, 0]}>
+                      {emiChartData.map((_, idx) => (
+                        <Cell key={idx} fill={idx % 2 === 0 ? 'var(--fv-accent)' : 'var(--fv-gold)'} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {notice && (
         <div
@@ -556,14 +803,46 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
                     {l.principal_amount != null && (
                       <span>Principal: {formatINR(l.principal_amount)}</span>
                     )}
+                    {l.principal_amount != null && l.outstanding_balance != null && Number(l.principal_amount) > 0 && (
+                      <span style={{ color: 'var(--fv-profit)' }}>
+                        Paid: {formatINR(Math.max(0, Number(l.principal_amount) - Number(l.outstanding_balance)))}
+                      </span>
+                    )}
                     {l.tenure_months != null && (
                       <span>Tenure: {l.tenure_months} mo{l.remaining_months != null ? ` (${l.remaining_months} left)` : ''}</span>
                     )}
-                    {l.next_due_date && <span>Next/Last Due: {l.next_due_date}</span>}
+                    {l.start_date && <span>Started: {l.start_date}</span>}
+                    {l.next_due_date && <span>{l.status === 'CLOSED' ? 'Ended' : 'Due / Finish'}: {l.next_due_date}</span>}
                   </div>
+                  {(() => {
+                    const pctDone =
+                      l.tenure_months && l.tenure_months > 0 && l.remaining_months != null
+                        ? Math.min(100, Math.max(0, Math.round(((l.tenure_months - l.remaining_months) / l.tenure_months) * 100)))
+                        : l.principal_amount && Number(l.principal_amount) > 0 && l.outstanding_balance != null
+                          ? Math.min(100, Math.max(0, Math.round(((Number(l.principal_amount) - Number(l.outstanding_balance)) / Number(l.principal_amount)) * 100)))
+                          : null;
+                    if (pctDone == null) return null;
+                    return (
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <div className="h-1.5 w-40 overflow-hidden rounded-full bg-[var(--fv-border)]">
+                          <div className="h-full rounded-full" style={{ width: `${pctDone}%`, backgroundColor: 'var(--fv-profit)' }} />
+                        </div>
+                        <span className="tabular-nums text-[10.5px] font-medium text-[var(--fv-profit)]">{pctDone}% completed</span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleLoanDocs(l.id)}
+                    className="fv-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
+                    title="View or attach loan policy / statement PDFs"
+                  >
+                    <Paperclip className="h-3.5 w-3.5 text-[var(--fv-gold)]" />
+                    PDFs{Number(l.document_count ?? 0) > 0 ? ` (${l.document_count})` : ''}
+                  </button>
                   {l.needs_review && (
                     <button
                       type="button"
@@ -612,8 +891,187 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
                   {l.self_mail_sent_at ? ` · ${new Date(l.self_mail_sent_at).toLocaleString('en-IN')}` : ''}
                 </div>
               )}
+
+              {expandedDocsLoanId === l.id && (
+                <div className="space-y-2 border-t border-[var(--fv-border)]/70 pt-2.5 text-[11.5px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--fv-ink-secondary)]">Attached Policy &amp; Statement PDFs</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="relative">
+                        <input
+                          type={showAttachPw ? 'text' : 'password'}
+                          autoComplete="off"
+                          value={attachPw}
+                          onChange={(e) => setAttachPw(e.target.value)}
+                          placeholder="PDF pw (optional)"
+                          className="fv-input w-32 py-1 pl-2 pr-6 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAttachPw((v) => !v)}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--fv-ink-muted)]"
+                          aria-label={showAttachPw ? 'Hide password' : 'Show password'}
+                        >
+                          {showAttachPw ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={attachingLoanId === l.id}
+                        onClick={() => {
+                          attachTargetLoanIdRef.current = l.id;
+                          filePickRef.current?.click();
+                        }}
+                        className="fv-btn-gold inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                      >
+                        {attachingLoanId === l.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+                        Attach PDF
+                      </button>
+                    </div>
+                  </div>
+                  {docsLoadingId === l.id ? (
+                    <div className="flex items-center gap-1.5 text-[var(--fv-ink-muted)]">
+                      <Loader2 className="h-3 w-3 animate-spin" /> Loading PDFs…
+                    </div>
+                  ) : (loanDocsMap[l.id]?.length ?? 0) === 0 ? (
+                    <div className="text-[var(--fv-ink-muted)]">No PDFs attached yet. Click <strong>Attach PDF</strong> to add a loan policy, sanction letter, or repayment schedule.</div>
+                  ) : (
+                    <div className="space-y-1">
+                      {loanDocsMap[l.id].map((doc) => (
+                        <div key={doc.id} className="flex items-center justify-between gap-2 rounded-lg bg-[var(--fv-elevated)]/65 px-2.5 py-1.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--fv-gold)]" />
+                            <span className="truncate text-[var(--fv-ink)]">{doc.label || doc.source_subject || `Document #${doc.id}`}</span>
+                            <span className="tabular-nums shrink-0 text-[10px] text-[var(--fv-ink-muted)]">{doc.period_ym}</span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void openPdfViewer(l.id, doc)}
+                              className="fv-btn-secondary inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--fv-gold)]"
+                              title="View PDF"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await api.detachLoanDocument(l.id, doc.id);
+                                void loadDocsForLoan(l.id);
+                                void load();
+                              }}
+                              className="rounded p-1 text-[var(--fv-ink-muted)] hover:text-[var(--fv-danger)]"
+                              title="Unlink PDF"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Shared hidden PDF picker for per-loan Attach PDF buttons */}
+      <input
+        ref={filePickRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        className="hidden"
+        onChange={(e) => {
+          const targetId = attachTargetLoanIdRef.current;
+          const file = e.target.files?.[0] ?? null;
+          if (targetId != null) {
+            void handleAttachFile(targetId, file);
+          }
+          attachTargetLoanIdRef.current = null;
+        }}
+      />
+
+      {/* Inline PDF Viewer Modal */}
+      {viewerDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeViewer();
+          }}
+        >
+          <div className="fv-card flex h-[86vh] w-full max-w-4xl flex-col overflow-hidden p-4 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between gap-3 border-b border-[var(--fv-border)] pb-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileText className="h-4 w-4 shrink-0 text-[var(--fv-gold)]" />
+                <span className="truncate text-[14px] font-semibold text-[var(--fv-ink)]">{viewerDoc.label}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {viewerDoc.url && (
+                  <a
+                    href={viewerDoc.url}
+                    download={`${viewerDoc.label.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`}
+                    className="fv-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={closeViewer}
+                  className="rounded-lg p-1.5 text-[var(--fv-ink-muted)] hover:bg-[var(--fv-elevated)] hover:text-[var(--fv-ink)]"
+                  aria-label="Close PDF viewer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            {viewerDoc.loading ? (
+              <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[var(--fv-ink-muted)]">
+                <Loader2 className="h-5 w-5 animate-spin" /> Loading PDF…
+              </div>
+            ) : viewerDoc.url ? (
+              <iframe title={viewerDoc.label} src={viewerDoc.url} className="w-full flex-1 rounded-lg border border-[var(--fv-border)] bg-white" />
+            ) : viewerDoc.locked ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                <p className="max-w-md text-[13px] text-[var(--fv-ink-secondary)]">
+                  {viewerDoc.error || 'This PDF is password-protected.'}
+                </p>
+                {viewerDoc.passwordHint && (
+                  <p className="max-w-md rounded-lg bg-[var(--fv-gold-soft)] px-3 py-1.5 text-[11.5px] text-[var(--fv-gold)]">
+                    <strong>Hint:</strong> {viewerDoc.passwordHint}
+                  </p>
+                )}
+                <form onSubmit={handleUnlockAndView} className="flex items-center gap-2">
+                  <div className="relative">
+                    <input
+                      type={showViewerPw ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={viewerPw}
+                      onChange={(e) => setViewerPw(e.target.value)}
+                      placeholder="Enter PDF password"
+                      className="fv-input w-56 py-2 pl-3 pr-9 text-[12.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowViewerPw((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--fv-ink-muted)]"
+                    >
+                      {showViewerPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  <button type="submit" disabled={viewerUnlocking || !viewerPw.trim()} className="fv-btn-primary px-4 py-2 text-[12.5px]">
+                    {viewerUnlocking ? 'Unlocking…' : 'Unlock & View'}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="flex flex-1 items-center justify-center text-[13px] text-[var(--fv-danger)]">
+                {viewerDoc.error || 'Unable to display PDF.'}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

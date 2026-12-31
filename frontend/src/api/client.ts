@@ -947,8 +947,55 @@ export const api = {
       scannedEmails: number;
       skippedPromotions: number;
       loansDetectedOrUpdated: number;
+      iciciStatementEmis?: number;
       selfUpdatesApplied: number;
     }>('/api/loans/detect-from-mail', { method: 'POST' }),
+  listLoanDocuments: (loanId: number) =>
+    request<import('../types/finance').LoanDocumentRow[]>(`/api/loans/${loanId}/documents`),
+  attachLoanDocument: async (loanId: number, file: File, opts?: { password?: string; label?: string }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (opts?.password) fd.append('password', opts.password);
+    if (opts?.label) fd.append('label', opts.label);
+    const res = await fetch(resolveUrl(`/api/loans/${loanId}/documents`), {
+      method: 'POST',
+      credentials: 'include',
+      headers: secureHeaders(),
+      body: fd,
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      try { throw new Error(JSON.parse(txt).error || txt); } catch { throw new Error(txt || `HTTP ${res.status}`); }
+    }
+    return res.json() as Promise<{
+      documentId: number;
+      status: string;
+      message: string;
+      documents: import('../types/finance').LoanDocumentRow[];
+    }>;
+  },
+  detachLoanDocument: (loanId: number, docId: number) =>
+    request<void>(`/api/loans/${loanId}/documents/${docId}`, { method: 'DELETE' }),
+  fetchDocumentPdfBlob: async (docId: number): Promise<
+    | { ok: true; blob: Blob }
+    | { ok: false; locked: boolean; passwordHint?: string; error: string }
+  > => {
+    const res = await fetch(resolveUrl(`/api/documents/${docId}/view`), {
+      credentials: 'include',
+      headers: secureHeaders(),
+    });
+    if (res.ok) {
+      return { ok: true, blob: await res.blob() };
+    }
+    let body: { locked?: boolean; passwordHint?: string; error?: string } = {};
+    try { body = await res.json(); } catch { /* ignore */ }
+    return {
+      ok: false,
+      locked: res.status === 423 || Boolean(body.locked),
+      passwordHint: body.passwordHint,
+      error: body.error || `Unable to load PDF (HTTP ${res.status})`,
+    };
+  },
   createLoan: (payload: import('../types/finance').LoanInput) =>
     request<import('../types/finance').LoanRecord>('/api/loans', {
       method: 'POST',

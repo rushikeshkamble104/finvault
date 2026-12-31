@@ -148,7 +148,8 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
     const stocks = holdings.filter((h) => h.assetType === 'STOCK').reduce((s, h) => s + Number(h.currentValue || 0), 0);
     const mf = holdings.filter((h) => h.assetType === 'MF').reduce((s, h) => s + Number(h.currentValue || 0), 0);
     const gold = Number(goldSummary?.currentValue ?? 0);
-    const total = bank + fd + rd + stocks + mf + gold;
+    // Keep Gold separate from Portfolio allocation totals; AI still references goldSummary separately.
+    const total = bank + fd + rd + stocks + mf;
 
     const mailCount = holdings.filter((h) => h.source !== 'MANUAL').length;
     const manualCount = holdings.filter((h) => h.source === 'MANUAL').length;
@@ -157,7 +158,8 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
     const equityPct = total > 0 ? (equity / total) * 100 : 0;
     const liquidPct = total > 0 ? (bank / total) * 100 : 0;
     const fixedPct = total > 0 ? (fixedIncome / total) * 100 : 0;
-    const goldPct = total > 0 ? (gold / total) * 100 : 0;
+    const combinedWealth = total + gold;
+    const goldPct = combinedWealth > 0 ? (gold / combinedWealth) * 100 : 0;
 
     const deposits = holdings.filter((h) => h.assetType === 'FD' || h.assetType === 'RD');
     let weightedSum = 0;
@@ -227,8 +229,10 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
     } else {
       cards.push({
         id: 'alloc', title: 'Balanced Asset Mix',
-        metric: `${metrics.equityPct.toFixed(0)}E · ${metrics.fixedPct.toFixed(0)}F · ${metrics.liquidPct.toFixed(0)}L · ${metrics.goldPct.toFixed(0)}G`,
-        detail: 'Spread across Equity, Fixed Income, Liquid Cash, and Gold keeps volatility balanced.',
+        metric: `${metrics.equityPct.toFixed(0)}E · ${metrics.fixedPct.toFixed(0)}F · ${metrics.liquidPct.toFixed(0)}L`,
+        detail: metrics.gold > 0
+          ? `Portfolio mix across Equity, Fixed Income & Cash. Gold (${formatINR(metrics.gold)}) tracked separately.`
+          : 'Spread across Equity, Fixed Income, and Liquid Cash keeps volatility balanced.',
         tone: 'accent', icon: ShieldCheck,
       });
     }
@@ -284,7 +288,7 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
       cards.push({
         id: 'gold', title: 'Precious Metals Hedge', metric: `${metrics.goldPct.toFixed(1)}% Gold`,
         detail: metrics.gold > 0
-          ? `Current live gold holding: ${formatINR(metrics.gold)} (${Number(goldSummary?.netWeightGrams ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 3 })} g).`
+          ? `Tracked separately from Portfolio net worth: ${formatINR(metrics.gold)} (${Number(goldSummary?.netWeightGrams ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 3 })} g).`
           : 'Track gold receipts in Gold Inventory for live mark-to-market hedge sizing.',
         tone: 'gold', icon: Sparkles, actionLabel: 'Gold Desk', actionSection: 'gold',
       });

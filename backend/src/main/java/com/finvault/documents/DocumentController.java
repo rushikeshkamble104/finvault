@@ -4,9 +4,11 @@ import com.finvault.security.AuthController;
 import com.finvault.gmail.GmailSyncService;
 import com.finvault.mailcraft.SelfMailSyncService;
 import com.finvault.parser.StatementIngestionService;
+import com.finvault.storage.VaultStorageService;
 import com.finvault.vault.LockedRequirementService;
 import com.finvault.vault.VaultCryptoService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -29,6 +31,7 @@ public class DocumentController {
     private final VaultCryptoService vaultCrypto;
     private final LockedRequirementService requirementService;
     private final SelfMailSyncService selfMailSyncService;
+    private final VaultStorageService storageService;
 
     public DocumentController(
             JdbcTemplate jdbc,
@@ -36,7 +39,8 @@ public class DocumentController {
             GmailSyncService gmailSyncService,
             VaultCryptoService vaultCrypto,
             LockedRequirementService requirementService,
-            SelfMailSyncService selfMailSyncService
+            SelfMailSyncService selfMailSyncService,
+            VaultStorageService storageService
     ) {
         this.jdbc = jdbc;
         this.ingestionService = ingestionService;
@@ -44,6 +48,7 @@ public class DocumentController {
         this.vaultCrypto = vaultCrypto;
         this.requirementService = requirementService;
         this.selfMailSyncService = selfMailSyncService;
+        this.storageService = storageService;
     }
 
     @GetMapping
@@ -298,6 +303,63 @@ public class DocumentController {
             return Map.of("status", "IDLE", "logs_text", "");
         }
         return rows.get(0);
+    }
+
+    @GetMapping("/{id}/view")
+    public ResponseEntity<?> viewDocumentPdf(@PathVariable Long id, HttpServletRequest httpReq) throws IOException {
+        Optional<Long> userIdOpt = AuthController.extractUserId(httpReq);
+        if (userIdOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Authentication required."));
+        }
+        Long userId = userIdOpt.get();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                """
+                SELECT file_path_unlocked, file_path_locked, status, password_hint, bank_name, product_name, period_ym, source_subject
+                FROM documents
+                WHERE id = ? AND user_id = ?
+                """,
+                id, userId
+        );
+        if (rows.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Document not found."));
+        }
+        Map<String, Object> d = rows.get(0);
+        String unlockedStr = d.get("file_path_unlocked") != null ? String.valueOf(d.get("file_path_unlocked")) : "";
+        String lockedStr = d.get("file_path_locked") != null ? String.valueOf(d.get("file_path_locked")) : "";
+
+        Path target = null;
+        if (!unlockedStr.isBlank()) {
+            Path p = storageService.assertInsideRoot(Path.of(unlockedStr));
+            if (Files.isRegularFile(p)) target = p;
+        }
+        if (target == null) {
+            boolean hasLocked = false;
+            if (!lockedStr.isBlank()) {
+                try {
+                    Path lp = storageService.assertInsideRoot(Path.of(lockedStr));
+                    hasLocked = Files.isRegularFile(lp);
+                } catch (Exception ignored) {
+                }
+            }
+            if (hasLocked || "NEEDS_PASSWORD".equals(String.valueOf(d.get("status")))) {
+                return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of(
+                        "locked", true,
+                        "documentId", id,
+                        "passwordHint", d.get("password_hint") == null ? "" : String.valueOf(d.get("password_hint")),
+                        "error", "This PDF is password-protected. Enter the password to unlock and view it."
+                ));
+            }
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "No PDF file is kept on disk for this record (DB-only retention or file removed)."));
+        }
+
+        byte[] pdfBytes = Files.readAllBytes(target);
+        String fileName = target.getFileName().toString().replaceAll("[^a-zA-Z0-9._-]", "_");
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + fileName + "\"")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(pdfBytes);
     }
 
     @PostMapping("/{id}/unlock")
