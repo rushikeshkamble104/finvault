@@ -13,6 +13,7 @@ import { AgentPage } from './pages/AgentPage';
 import { BudgetPage } from './pages/BudgetPage';
 import { GoldPage } from './pages/GoldPage';
 import { HoldingsPage } from './pages/HoldingsPage';
+import { LoansPage } from './pages/LoansPage';
 import { PortfolioPage } from './pages/PortfolioPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -38,6 +39,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   holdings: 'Accounts & Holdings',
   budget: 'Budget Tracker',
   gold: 'Gold Inventory',
+  loans: 'Loans & EMIs',
   trends: 'Trends & Ledger',
   vault: 'Vault',
   sync: 'Settings / Mail Sync',
@@ -51,6 +53,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'holdings',
   'budget',
   'gold',
+  'loans',
   'trends',
   'vault',
   'sync',
@@ -545,6 +548,11 @@ export function App() {
                 defaultOwner={readiness?.unlocked ? readiness.fullName || readiness.firstName : auth?.displayName}
                 onNavigate={setSection}
               />
+            </ErrorBoundary>
+          )}
+          {section === 'loans' && (
+            <ErrorBoundary scope="Loans & EMIs">
+              <LoansPage onChanged={refreshAll} />
             </ErrorBoundary>
           )}
           {section === 'trends' && (

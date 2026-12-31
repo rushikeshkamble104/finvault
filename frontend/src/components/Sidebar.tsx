@@ -38,6 +38,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'budget', label: 'Budget Tracker', icon: Wallet },
       { id: 'gold', label: 'Gold Inventory', icon: Coins, tone: 'gold' },
+      { id: 'loans', label: 'Loans & EMIs', icon: Landmark },
       { id: 'trends', label: 'Trends & Ledger', icon: TrendingUp },
     ],
   },

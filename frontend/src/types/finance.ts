@@ -3,6 +3,7 @@ export type NavSection =
   | 'holdings'
   | 'budget'
   | 'gold'
+  | 'loans'
   | 'trends'
   | 'vault'
   | 'sync'

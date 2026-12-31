@@ -19,6 +19,7 @@ import {
   Download,
   Edit2,
   History,
+  Landmark,
   Loader2,
   Plus,
   RefreshCw,
@@ -32,7 +33,6 @@ import {
 } from 'lucide-react';
 import { api, formatCompactINR, formatINR, humanizeCode, SecurityAuditEvent } from '../api/client';
 import { CardStack } from '../components/CardStack';
-import { LoansSection } from '../components/LoansSection';
 import { PortfolioAiPanel } from '../components/PortfolioAiPanel';
 import MaturityCalendarRaw from '../diy/portfolio/MaturityCalendar';
 
@@ -325,7 +325,7 @@ export function PortfolioPage({
 
   const handleReviewAnomaly = (anomaly: { code: string; title: string; targetSection?: string }) => {
     if (anomaly.code === 'LOANS_NEED_REVIEW') {
-      document.getElementById('portfolio-loans')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      onNavigate?.('loans');
       return;
     }
     if (anomaly.code === 'LOCKED_PDFS') {
@@ -696,7 +696,7 @@ export function PortfolioPage({
       </div>
 
       {/* Linked Vault Pillars */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <button
           onClick={() => onNavigate?.('budget')}
           className="fv-card group flex items-center justify-between p-5 text-left transition-colors hover:border-[var(--fv-accent)]"
@@ -755,6 +755,36 @@ export function PortfolioPage({
             </div>
           </div>
           <ArrowRight className="h-4 w-4 shrink-0 text-[var(--fv-ink-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--fv-gold)]" />
+        </button>
+
+        <button
+          onClick={() => onNavigate?.('loans')}
+          className="fv-card group flex items-center justify-between p-5 text-left transition-colors hover:border-[var(--fv-danger)]"
+        >
+          <div className="flex items-start gap-3.5">
+            <div
+              style={{ backgroundColor: 'var(--fv-danger-soft)', color: 'var(--fv-danger)' }}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+            >
+              <Landmark className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">
+                Loans &amp; EMIs
+              </div>
+              <div
+                className="tabular-nums mt-1 text-[17px] font-semibold"
+                style={{ color: totalLiabilities > 0 ? 'var(--fv-danger)' : 'var(--fv-ink)' }}
+              >
+                {formatINR(totalLiabilities)}
+              </div>
+              <div className="mt-0.5 text-[12px] text-[var(--fv-ink-secondary)]">
+                {totalMonthlyEmi > 0 ? `EMI ${formatCompactINR(totalMonthlyEmi)}/mo` : 'No active EMIs'}
+                {loansNeedingReview > 0 ? ` · ${loansNeedingReview} review` : ''}
+              </div>
+            </div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-[var(--fv-ink-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--fv-danger)]" />
         </button>
       </div>
 
@@ -1250,9 +1280,6 @@ export function PortfolioPage({
           )}
         </div>
       </div>
-
-      {/* Loans & Liabilities — Portfolio Impact */}
-      <LoansSection onChanged={onChanged} />
 
       {cards.length > 0 && <CardStack cards={cards} title="Credit Cards" />}
 

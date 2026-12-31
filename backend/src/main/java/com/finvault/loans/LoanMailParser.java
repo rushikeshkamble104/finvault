@@ -99,6 +99,7 @@ public final class LoanMailParser {
             DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("dd-MM-yy", Locale.ENGLISH),
             DateTimeFormatter.ISO_LOCAL_DATE
     };
 
@@ -495,6 +496,135 @@ public final class LoanMailParser {
             return List.of();
         }
         return out;
+    }
+
+    /**
+     * Parses SBI "LOAN / OD ACCOUNTS" + "LOAN ACCOUNTS ADDITIONAL DETAILS" PDF tables
+     * into structured loan records (exact sanctioned amount, ROI, original tenure, residual months,
+     * EMI, outstanding balance, and recovered principal/interest till date).
+     */
+    public static List<ParsedLoanCandidate> parseSbiLoanStatementTables(
+            Long documentId,
+            String periodYm,
+            String rawExtractedJson,
+            LocalDate today
+    ) {
+        if (rawExtractedJson == null || rawExtractedJson.isBlank()) return List.of();
+        LocalDate refToday = today != null ? today : LocalDate.now();
+        List<ParsedLoanCandidate> out = new ArrayList<>();
+        try {
+            JsonNode root = MAPPER.readTree(rawExtractedJson);
+            JsonNode pages = root.path("pages");
+            if (!pages.isArray()) return List.of();
+
+            record SbiMain(String acctDigits, LocalDate sanctionedDate, BigDecimal sanctionedAmount,
+                           Integer residualMonths, BigDecimal roi, BigDecimal outstanding) {}
+            record SbiDetail(BigDecimal emi, BigDecimal principalRecovered, BigDecimal interestRecovered,
+                             Integer originalTermMonths) {}
+
+            Map<String, SbiMain> mainBySuffix = new LinkedHashMap<>();
+            Map<String, SbiDetail> detailBySuffix = new HashMap<>();
+
+            for (JsonNode page : pages) {
+                JsonNode tables = page.path("tables");
+                if (!tables.isArray()) continue;
+                for (JsonNode table : tables) {
+                    if (!table.isArray() || table.size() < 2) continue;
+                    String hdr = table.get(0).toString().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+                    if (hdr.contains("sanctioned") && hdr.contains("outstanding") && hdr.contains("roi")) {
+                        for (int r = 1; r < table.size(); r++) {
+                            JsonNode row = table.get(r);
+                            if (!row.isArray() || row.size() < 10) continue;
+                            String acctRaw = row.get(1).asText("").trim();
+                            String digits = acctRaw.replaceAll("\\D", "");
+                            String suffix = digits.length() >= 4 ? digits.substring(digits.length() - 4) : digits;
+                            if (suffix.isEmpty()) continue;
+                            LocalDate sancDate = parseFlexibleDate(row.get(3).asText(""));
+                            BigDecimal sancAmt = parseMoney(row.get(4).asText(""));
+                            Integer remMonths = parseYearsMonths(row.get(6).asText(""));
+                            BigDecimal roi = parseMoney(row.get(7).asText(""));
+                            BigDecimal outBal = parseMoney(row.get(9).asText(""));
+                            if (outBal != null) outBal = outBal.abs();
+                            if (sancAmt != null && sancAmt.compareTo(BigDecimal.ZERO) > 0) {
+                                mainBySuffix.put(suffix, new SbiMain(suffix, sancDate, sancAmt, remMonths, roi, outBal));
+                            }
+                        }
+                    } else if (hdr.contains("emi") && hdr.contains("principal recovered") && hdr.contains("original term")) {
+                        for (int r = 1; r < table.size(); r++) {
+                            JsonNode row = table.get(r);
+                            if (!row.isArray() || row.size() < 5) continue;
+                            String acctRaw = row.get(0).asText("").trim();
+                            String digits = acctRaw.replaceAll("\\D", "");
+                            String suffix = digits.length() >= 4 ? digits.substring(digits.length() - 4) : digits;
+                            if (suffix.isEmpty()) continue;
+                            BigDecimal emi = parseMoney(row.get(1).asText(""));
+                            BigDecimal prinRec = parseMoney(row.get(2).asText(""));
+                            BigDecimal intRec = parseMoney(row.get(3).asText(""));
+                            Integer term = parseIntSafe(row.get(4).asText(""));
+                            detailBySuffix.put(suffix, new SbiDetail(emi, prinRec, intRec, term));
+                        }
+                    }
+                }
+            }
+
+            for (Map.Entry<String, SbiMain> e : mainBySuffix.entrySet()) {
+                SbiMain m = e.getValue();
+                SbiDetail d = detailBySuffix.get(e.getKey());
+                String accountRef = "SBI Loan " + m.acctDigits;
+                BigDecimal emi = d != null ? d.emi : null;
+                Integer tenure = d != null ? d.originalTermMonths : null;
+                LocalDate finishDate = (m.sanctionedDate != null && tenure != null && tenure > 0)
+                        ? m.sanctionedDate.plusMonths(tenure)
+                        : (m.residualMonths != null ? refToday.plusMonths(m.residualMonths) : null);
+                boolean active = m.outstanding == null || m.outstanding.compareTo(BigDecimal.ZERO) > 0;
+                String notePeriod = (periodYm == null || periodYm.isBlank()) ? "statement" : periodYm.replace('_', '-');
+                StringBuilder reason = new StringBuilder("From SBI Loan statement (").append(notePeriod).append("): ");
+                if (d != null && d.principalRecovered != null) {
+                    reason.append("Principal recovered ₹").append(d.principalRecovered.setScale(2, RoundingMode.HALF_UP));
+                }
+                if (d != null && d.interestRecovered != null) {
+                    reason.append(" · Interest paid ₹").append(d.interestRecovered.setScale(2, RoundingMode.HALF_UP));
+                }
+                if (m.roi != null) {
+                    reason.append(" · ROI ").append(m.roi.setScale(2, RoundingMode.HALF_UP)).append("% p.a.");
+                }
+
+                out.add(new ParsedLoanCandidate(
+                        "SBI",
+                        "OTHER",
+                        accountRef,
+                        m.sanctionedAmount.setScale(2, RoundingMode.HALF_UP),
+                        m.outstanding != null ? m.outstanding.setScale(2, RoundingMode.HALF_UP) : null,
+                        m.roi != null ? m.roi.setScale(3, RoundingMode.HALF_UP) : null,
+                        emi != null ? emi.setScale(2, RoundingMode.HALF_UP) : null,
+                        tenure,
+                        active ? m.residualMonths : 0,
+                        m.sanctionedDate,
+                        finishDate,
+                        active ? "ACTIVE" : "CLOSED",
+                        false,
+                        reason.toString(),
+                        null,
+                        m.sanctionedDate != null ? m.sanctionedDate : refToday
+                ));
+            }
+        } catch (Exception ignored) {
+            return List.of();
+        }
+        return out;
+    }
+
+    private static Integer parseYearsMonths(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String s = raw.replace('\n', ' ').toLowerCase(Locale.ROOT);
+        int years = 0;
+        int months = 0;
+        Matcher ym = Pattern.compile("(\\d+)\\s*year").matcher(s);
+        if (ym.find()) years = Integer.parseInt(ym.group(1));
+        Matcher mm = Pattern.compile("(\\d+)\\s*month").matcher(s);
+        if (mm.find()) months = Integer.parseInt(mm.group(1));
+        int total = years * 12 + months;
+        return total > 0 ? total : null;
     }
 
     /**

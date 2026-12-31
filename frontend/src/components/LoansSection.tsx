@@ -26,6 +26,8 @@ import {
   CartesianGrid,
   Cell,
   Legend,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -247,16 +249,53 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
     return simpleCount > 0 ? simpleSum / simpleCount : null;
   }, [loans]);
 
+  const LOAN_COLORS = ['#9E2A47', '#D8B168', '#569E7E', '#6D88C5', '#C9645B', '#8E73B8', '#C87D55'];
+
+  const loanTotals = useMemo(() => {
+    let originalTotal = 0;
+    let paidTotal = 0;
+    let remainingTotal = 0;
+    let missingPrincipalCount = 0;
+    for (const l of loans) {
+      if (l.status !== 'ACTIVE') continue;
+      const p = l.principal_amount != null ? Number(l.principal_amount) : null;
+      const r = l.outstanding_balance != null ? Number(l.outstanding_balance) : 0;
+      remainingTotal += r;
+      if (p != null && p > 0) {
+        originalTotal += p;
+        paidTotal += Math.max(0, p - r);
+      } else {
+        missingPrincipalCount++;
+      }
+    }
+    const paidPct = originalTotal > 0 ? Math.min(100, (paidTotal / originalTotal) * 100) : null;
+    return { originalTotal, paidTotal, remainingTotal, missingPrincipalCount, paidPct };
+  }, [loans]);
+
+  const donutChartData = useMemo(
+    () =>
+      loans
+        .filter((l) => l.status === 'ACTIVE' && Number(l.outstanding_balance ?? 0) > 0)
+        .map((l) => ({
+          name: l.account_ref || l.lender,
+          value: Number(l.outstanding_balance ?? 0),
+          emi: l.emi_amount != null ? Number(l.emi_amount) : null,
+          rate: l.interest_rate != null ? Number(l.interest_rate) : null,
+        })),
+    [loans]
+  );
+
   const balanceChartData = useMemo(
     () =>
       loans
         .filter((l) => l.status === 'ACTIVE' && (Number(l.outstanding_balance ?? 0) > 0 || Number(l.principal_amount ?? 0) > 0))
         .map((l) => {
-          const principal = Number(l.principal_amount ?? 0);
+          const hasPrincipal = l.principal_amount != null && Number(l.principal_amount) > 0;
+          const principal = hasPrincipal ? Number(l.principal_amount) : 0;
           const remaining = Number(l.outstanding_balance ?? 0);
-          const paid = principal > 0 && remaining >= 0 ? Math.max(0, principal - remaining) : 0;
+          const paid = hasPrincipal && remaining >= 0 ? Math.max(0, principal - remaining) : 0;
           const shortName = (l.account_ref || l.lender).slice(0, 18);
-          return { name: shortName, Remaining: remaining, Paid: paid };
+          return { name: shortName, Remaining: remaining, Paid: paid, hasPrincipal };
         }),
     [loans]
   );
@@ -533,12 +572,37 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* KPI Strip — clearly separates Original Loan Amount, Principal Paid, and Remaining Balance */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <div className="fv-subcard px-3.5 py-2.5">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Total Liabilities</div>
+          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Total Loan Amount</div>
+          <div className="tabular-nums mt-0.5 text-[18px] font-semibold text-[var(--fv-ink)]">
+            {loanTotals.originalTotal > 0 ? formatINR(loanTotals.originalTotal) : '—'}
+          </div>
+          {loanTotals.missingPrincipalCount > 0 && (
+            <div className="mt-0.5 text-[10px] text-[var(--fv-gold)]">
+              {loanTotals.missingPrincipalCount} loan missing principal
+            </div>
+          )}
+        </div>
+        <div className="fv-subcard px-3.5 py-2.5">
+          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Principal Paid</div>
           <div
-            className="tabular-nums mt-0.5 text-[19px] font-semibold"
+            className="tabular-nums mt-0.5 text-[18px] font-semibold"
+            style={{ color: loanTotals.paidTotal > 0 ? 'var(--fv-profit)' : 'var(--fv-ink-muted)' }}
+          >
+            {loanTotals.originalTotal > 0 ? formatINR(loanTotals.paidTotal) : '—'}
+          </div>
+          {loanTotals.paidPct != null && (
+            <div className="mt-0.5 text-[10px] font-medium text-[var(--fv-profit)] tabular-nums">
+              {loanTotals.paidPct.toFixed(1)}% repaid
+            </div>
+          )}
+        </div>
+        <div className="fv-subcard px-3.5 py-2.5">
+          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Remaining Balance</div>
+          <div
+            className="tabular-nums mt-0.5 text-[18px] font-semibold"
             style={{ color: Number(summary?.totalLiabilities ?? 0) > 0 ? 'var(--fv-danger)' : 'var(--fv-ink)' }}
           >
             {formatINR(summary?.totalLiabilities ?? 0)}
@@ -546,49 +610,85 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
         </div>
         <div className="fv-subcard px-3.5 py-2.5">
           <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Monthly EMI</div>
-          <div className="tabular-nums mt-0.5 text-[19px] font-semibold text-[var(--fv-ink)]">
+          <div className="tabular-nums mt-0.5 text-[18px] font-semibold text-[var(--fv-ink)]">
             {formatINR(summary?.totalMonthlyEmi ?? 0)}
           </div>
+          {weightedRate != null && (
+            <div className="mt-0.5 text-[10px] text-[var(--fv-gold)] tabular-nums">
+              Avg {weightedRate.toFixed(2)}% p.a.
+            </div>
+          )}
         </div>
         <div className="fv-subcard px-3.5 py-2.5">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Avg Interest Rate</div>
-          <div className="tabular-nums mt-0.5 text-[19px] font-semibold text-[var(--fv-gold)]">
-            {weightedRate != null ? `${weightedRate.toFixed(2)}%` : '—'}
-          </div>
-        </div>
-        <div className="fv-subcard px-3.5 py-2.5">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Active Loans</div>
-          <div className="tabular-nums mt-0.5 text-[19px] font-semibold text-[var(--fv-ink)]">
+          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Active / Review</div>
+          <div className="tabular-nums mt-0.5 text-[18px] font-semibold text-[var(--fv-ink)]">
             {summary?.activeLoans ?? 0}
-          </div>
-        </div>
-        <div className="fv-subcard px-3.5 py-2.5">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Needs Review</div>
-          <div
-            className="tabular-nums mt-0.5 text-[19px] font-semibold"
-            style={{ color: (summary?.needsReviewCount ?? 0) > 0 ? 'var(--fv-gold)' : 'var(--fv-profit)' }}
-          >
-            {summary?.needsReviewCount ?? 0}
+            {(summary?.needsReviewCount ?? 0) > 0 && (
+              <span className="ml-1.5 text-[12px] font-medium text-[var(--fv-gold)]">
+                ({summary?.needsReviewCount} review)
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Loan Analytics Charts */}
-      {(balanceChartData.length > 0 || emiChartData.length > 0) && (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      {/* Loan Analytics Charts: Circle/Donut Share + Paid vs Remaining + EMI Comparison */}
+      {(donutChartData.length > 0 || balanceChartData.length > 0 || emiChartData.length > 0) && (
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
+          {donutChartData.length > 0 && (
+            <div className="fv-subcard p-3.5">
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
+                All Loans Share (Remaining)
+              </div>
+              <div className="h-52">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={donutChartData}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={48}
+                      outerRadius={74}
+                      paddingAngle={2}
+                      stroke="none"
+                    >
+                      {donutChartData.map((_, idx) => (
+                        <Cell key={idx} fill={LOAN_COLORS[idx % LOAN_COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: number, name: string, item) => {
+                        const total = donutChartData.reduce((s, d) => s + d.value, 0);
+                        const share = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
+                        const r = item?.payload?.rate;
+                        return [`${formatINR(val)} (${share}%)${r != null ? ` · ${r}% p.a.` : ''}`, name];
+                      }}
+                      contentStyle={{ backgroundColor: 'var(--fv-tooltip-bg)', borderColor: 'var(--fv-tooltip-border)', borderRadius: 10, fontSize: 12 }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 10.5 }} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
           {balanceChartData.length > 0 && (
             <div className="fv-subcard p-3.5">
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
                 Paid vs Outstanding Balance
               </div>
-              <div className="h-48">
+              <div className="h-52">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={balanceChartData} margin={{ top: 6, right: 8, left: 0, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
                     <XAxis dataKey="name" tick={{ fill: 'var(--fv-axis)', fontSize: 10 }} />
                     <YAxis tickFormatter={(v) => formatCompactINR(v)} tick={{ fill: 'var(--fv-axis)', fontSize: 10 }} width={58} />
                     <Tooltip
-                      formatter={(val: number) => formatINR(val)}
+                      formatter={(val: number, key: string, item) => {
+                        if (key === 'Paid' && !item?.payload?.hasPrincipal) return ['Principal not set', key];
+                        return [formatINR(val), key];
+                      }}
                       contentStyle={{ backgroundColor: 'var(--fv-tooltip-bg)', borderColor: 'var(--fv-tooltip-border)', borderRadius: 10, fontSize: 12 }}
                     />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -604,7 +704,7 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--fv-ink-muted)]">
                 Monthly EMI &amp; Rate Comparison
               </div>
-              <div className="h-48">
+              <div className="h-52">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={emiChartData} margin={{ top: 6, right: 8, left: 0, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--fv-grid)" />
@@ -619,7 +719,7 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
                     />
                     <Bar dataKey="EMI" radius={[6, 6, 0, 0]}>
                       {emiChartData.map((_, idx) => (
-                        <Cell key={idx} fill={idx % 2 === 0 ? 'var(--fv-accent)' : 'var(--fv-gold)'} />
+                        <Cell key={idx} fill={LOAN_COLORS[idx % LOAN_COLORS.length]} />
                       ))}
                     </Bar>
                   </BarChart>
@@ -800,8 +900,10 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
                         {l.interest_rate != null ? `${Number(l.interest_rate)}% p.a.` : '—'}
                       </strong>
                     </span>
-                    {l.principal_amount != null && (
-                      <span>Principal: {formatINR(l.principal_amount)}</span>
+                    {l.principal_amount != null ? (
+                      <span>Loan Amount: {formatINR(l.principal_amount)}</span>
+                    ) : (
+                      <span className="text-[var(--fv-gold)]">Loan Amount: Not set</span>
                     )}
                     {l.principal_amount != null && l.outstanding_balance != null && Number(l.principal_amount) > 0 && (
                       <span style={{ color: 'var(--fv-profit)' }}>

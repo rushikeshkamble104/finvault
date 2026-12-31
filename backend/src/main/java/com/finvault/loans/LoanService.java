@@ -328,6 +328,10 @@ public class LoanService {
         int iciciStatementEmis = detectIciciStatementEmis(userId, today);
         upserted += iciciStatementEmis;
 
+        // Also parse SBI Bank PDF "LOAN / OD ACCOUNTS" tables (sanctioned principal, ROI, tenure, recovered principal/interest)
+        int sbiStatementLoans = detectSbiStatementLoans(userId, today);
+        upserted += sbiStatementLoans;
+
         // Auto-link any matching source documents from email threads into loan_documents
         linkExistingEmailDocuments(userId);
 
@@ -336,8 +340,86 @@ public class LoanService {
         result.put("skippedPromotions", skippedPromos);
         result.put("loansDetectedOrUpdated", upserted);
         result.put("iciciStatementEmis", iciciStatementEmis);
+        result.put("sbiStatementLoans", sbiStatementLoans);
         result.put("selfUpdatesApplied", selfUpdatesApplied);
         return result;
+    }
+
+    private int detectSbiStatementLoans(Long userId, LocalDate today) {
+        List<Map<String, Object>> docs = jdbc.queryForList(
+                """
+                SELECT id, period_ym, raw_extracted_json::text AS raw_json
+                FROM documents
+                WHERE user_id = ?
+                  AND bank_name = 'SBI'
+                  AND raw_extracted_json IS NOT NULL
+                  AND raw_extracted_json::text ILIKE '%LOAN / OD ACCOUNTS%'
+                ORDER BY period_ym ASC, id ASC
+                """,
+                userId
+        );
+        int count = 0;
+        for (Map<String, Object> d : docs) {
+            Long docId = ((Number) d.get("id")).longValue();
+            String periodYm = str(d.get("period_ym"));
+            String rawJson = str(d.get("raw_json"));
+            List<LoanMailParser.ParsedLoanCandidate> cands =
+                    LoanMailParser.parseSbiLoanStatementTables(docId, periodYm, rawJson, today);
+            for (LoanMailParser.ParsedLoanCandidate c : cands) {
+                Long loanId = upsertSbiStatementLoan(userId, docId, c, periodYm);
+                if (loanId != null) {
+                    linkDocumentToLoan(userId, loanId, docId, "SBI Statement " + periodYm.replace('_', '-'));
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private Long upsertSbiStatementLoan(Long userId, Long docId, LoanMailParser.ParsedLoanCandidate c, String periodYm) {
+        String acctSuffix = c.accountRef().replaceAll("\\D", "");
+        List<Map<String, Object>> existing = jdbc.queryForList(
+                """
+                SELECT id, source, verified_by_user, outstanding_balance, last_mail_date
+                FROM loans
+                WHERE user_id = ? AND UPPER(lender) = 'SBI'
+                  AND (UPPER(account_ref) = UPPER(?) OR (? <> '' AND account_ref LIKE '%' || ?))
+                LIMIT 1
+                """,
+                userId, c.accountRef(), acctSuffix, acctSuffix
+        );
+        if (!existing.isEmpty()) {
+            Map<String, Object> row = existing.get(0);
+            Long id = ((Number) row.get("id")).longValue();
+            BigDecimal existingBal = row.get("outstanding_balance") instanceof BigDecimal bd ? bd : null;
+            // Keep lower (more recently paid down) balance from a fresher Google Pay bill while filling exact principal/ROI/tenure
+            BigDecimal keepBal = (existingBal != null && c.outstandingBalance() != null && existingBal.compareTo(c.outstandingBalance()) < 0)
+                    ? existingBal
+                    : c.outstandingBalance();
+            jdbc.update(
+                    """
+                    UPDATE loans
+                    SET principal_amount = COALESCE(?, principal_amount),
+                        outstanding_balance = COALESCE(?, outstanding_balance),
+                        interest_rate = COALESCE(?, interest_rate),
+                        emi_amount = COALESCE(?, emi_amount),
+                        tenure_months = COALESCE(?, tenure_months),
+                        remaining_months = COALESCE(?, remaining_months),
+                        start_date = COALESCE(?, start_date),
+                        next_due_date = COALESCE(?, next_due_date),
+                        review_reason = ?,
+                        source_document_id = ?,
+                        updated_at = NOW()
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    c.principalAmount(), keepBal, c.interestRate(), c.emiAmount(),
+                    c.tenureMonths(), c.remainingMonths(),
+                    toSqlDate(c.startDate()), toSqlDate(c.nextDueDate()),
+                    c.reviewReason(), docId, id, userId
+            );
+            return id;
+        }
+        return upsertStatementLoan(userId, docId, c);
     }
 
     private int detectIciciStatementEmis(Long userId, LocalDate today) {

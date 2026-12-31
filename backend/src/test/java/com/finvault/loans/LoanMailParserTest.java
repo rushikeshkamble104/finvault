@@ -181,4 +181,40 @@ class LoanMailParserTest {
         assertEquals(15.99, c.interestRate().doubleValue(), 0.05);
         assertNull(LoanMailParser.solveAnnualReducingRate(new BigDecimal("12000"), new BigDecimal("1000"), 12));
     }
+
+    @Test
+    void parsesSbiLoanStatementTable() {
+        String rawJson = """
+                {
+                  "pages": [
+                    {
+                      "page": 3,
+                      "tables": [
+                        [
+                          ["Account Type", "Account\\nNumber", "Currency", "Sanctioned\\nDate*", "Sanctioned\\nAmount", "Drawing Power", "Residual\\nTenure", "ROI\\n(%)**", "APR(%)", "Outstanding", "Arrear Amount"],
+                          ["DL/TL ACCOUNT", "XXXXXXX1657", "INR", "20-02-25", "1000000.00", "702683.00", "03 Years 02\\nMonths 20\\nDays", "9.35", "0.0000", "-702583.00", "0.00"]
+                        ],
+                        [
+                          ["Account Number", "EMI / Installment Amount", "Principal Recovered Till Date", "Interest Recovered Till Date", "Original Term (Months)"],
+                          ["XXXXXXX1657", "20929.00", "302855.00", "136754.000", "60"]
+                        ]
+                      ]
+                    }
+                  ]
+                }
+                """;
+        var rows = LoanMailParser.parseSbiLoanStatementTables(15L, "2026_12", rawJson, LocalDate.of(2026, 12, 31));
+        assertEquals(1, rows.size());
+        LoanMailParser.ParsedLoanCandidate c = rows.get(0);
+        assertEquals("SBI", c.lender());
+        assertEquals("SBI Loan 1657", c.accountRef());
+        assertEquals(new BigDecimal("1000000.00"), c.principalAmount());
+        assertEquals(new BigDecimal("702583.00"), c.outstandingBalance());
+        assertEquals(new BigDecimal("9.350"), c.interestRate());
+        assertEquals(new BigDecimal("20929.00"), c.emiAmount());
+        assertEquals(60, c.tenureMonths());
+        assertEquals(38, c.remainingMonths());
+        assertEquals(LocalDate.of(2025, 2, 20), c.startDate());
+        assertEquals("ACTIVE", c.status());
+    }
 }
