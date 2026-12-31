@@ -16,6 +16,7 @@ import {
   Paperclip,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
   Trash2,
   Upload,
@@ -86,6 +87,21 @@ function numOrNull(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+type LoanDocFilterGroup = 'ALL' | 'AGREEMENT' | 'STATEMENT' | 'OTHER';
+
+function classifyLoanDoc(doc: LoanDocumentRow): { group: Exclude<LoanDocFilterGroup, 'ALL'>; badge: string } {
+  const hay = `${doc.label || ''} ${doc.source_subject || ''} ${doc.product_name || ''}`.toLowerCase();
+  if (/(sanction|arrangement)/.test(hay)) return { group: 'AGREEMENT', badge: 'Sanction' };
+  if (/(key fact|\bkfs\b)/.test(hay)) return { group: 'AGREEMENT', badge: 'KFS' };
+  if (/(agreement|contract|mitc|terms)/.test(hay)) return { group: 'AGREEMENT', badge: 'Agreement' };
+  if (/(policy|welcome|loan_document)/.test(hay)) return { group: 'AGREEMENT', badge: 'Policy' };
+  if (/(amortiz|repayment|schedule)/.test(hay)) return { group: 'AGREEMENT', badge: 'Schedule' };
+  if (/(no dues|\bnoc\b|closure|foreclos)/.test(hay)) return { group: 'AGREEMENT', badge: 'No Dues' };
+  if (/certificate/.test(hay)) return { group: 'AGREEMENT', badge: 'Certificate' };
+  if (/(statement|e-account|relationship summary|emi letter)/.test(hay)) return { group: 'STATEMENT', badge: 'Statement' };
+  return { group: 'OTHER', badge: 'Document' };
+}
+
 export function LoansSection({ onChanged }: LoansSectionProps) {
   const [loans, setLoans] = useState<LoanRecord[]>([]);
   const [summary, setSummary] = useState<LoanSummary | null>(null);
@@ -113,6 +129,9 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
   const [expandedDocsLoanId, setExpandedDocsLoanId] = useState<number | null>(null);
   const [loanDocsMap, setLoanDocsMap] = useState<Record<number, LoanDocumentRow[]>>({});
   const [docsLoadingId, setDocsLoadingId] = useState<number | null>(null);
+  const [docFilterType, setDocFilterType] = useState<LoanDocFilterGroup>('ALL');
+  const [docFilterQuery, setDocFilterQuery] = useState('');
+  const [docFilterYear, setDocFilterYear] = useState('ALL');
   const [attachingLoanId, setAttachingLoanId] = useState<number | null>(null);
   const [attachPw, setAttachPw] = useState('');
   const [showAttachPw, setShowAttachPw] = useState(false);
@@ -164,6 +183,9 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
       setExpandedDocsLoanId(null);
       return;
     }
+    setDocFilterType('ALL');
+    setDocFilterQuery('');
+    setDocFilterYear('ALL');
     setExpandedDocsLoanId(loanId);
     void loadDocsForLoan(loanId);
   };
@@ -1051,41 +1073,169 @@ export function LoansSection({ onChanged }: LoansSectionProps) {
                     </div>
                   ) : (loanDocsMap[l.id]?.length ?? 0) === 0 ? (
                     <div className="text-[var(--fv-ink-muted)]">No PDFs attached yet. Click <strong>Attach PDF</strong> to add a loan policy, sanction letter, or repayment schedule.</div>
-                  ) : (
-                    <div className="space-y-1">
-                      {loanDocsMap[l.id].map((doc) => (
-                        <div key={doc.id} className="flex items-center justify-between gap-2 rounded-lg bg-[var(--fv-elevated)]/65 px-2.5 py-1.5">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--fv-gold)]" />
-                            <span className="truncate text-[var(--fv-ink)]">{doc.label || doc.source_subject || `Document #${doc.id}`}</span>
-                            <span className="tabular-nums shrink-0 text-[10px] text-[var(--fv-ink-muted)]">{doc.period_ym}</span>
+                  ) : (() => {
+                    const allDocs = loanDocsMap[l.id] ?? [];
+                    const classified = allDocs.map((doc) => ({ doc, ...classifyLoanDoc(doc) }));
+                    const counts = {
+                      ALL: allDocs.length,
+                      AGREEMENT: classified.filter((c) => c.group === 'AGREEMENT').length,
+                      STATEMENT: classified.filter((c) => c.group === 'STATEMENT').length,
+                      OTHER: classified.filter((c) => c.group === 'OTHER').length,
+                    };
+                    const years = Array.from(
+                      new Set(
+                        allDocs
+                          .map((d) => String(d.period_ym || '').slice(0, 4))
+                          .filter((y) => /^\d{4}$/.test(y))
+                      )
+                    ).sort((a, b) => b.localeCompare(a));
+                    const needle = docFilterQuery.trim().toLowerCase();
+                    const filtered = classified.filter(({ doc, group, badge }) => {
+                      if (docFilterType !== 'ALL' && group !== docFilterType) return false;
+                      if (docFilterYear !== 'ALL' && !String(doc.period_ym || '').startsWith(docFilterYear)) return false;
+                      if (needle) {
+                        const hay = `${doc.label || ''} ${doc.source_subject || ''} ${doc.period_ym || ''} ${badge}`.toLowerCase();
+                        if (!hay.includes(needle)) return false;
+                      }
+                      return true;
+                    });
+                    const chips: Array<{ id: LoanDocFilterGroup; label: string; count: number }> = [
+                      { id: 'ALL', label: 'All', count: counts.ALL },
+                      { id: 'AGREEMENT', label: 'Agreements & Policies', count: counts.AGREEMENT },
+                      { id: 'STATEMENT', label: 'Statements', count: counts.STATEMENT },
+                      ...(counts.OTHER > 0 ? [{ id: 'OTHER' as const, label: 'Other', count: counts.OTHER }] : []),
+                    ];
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {chips.map((chip) => {
+                              const active = docFilterType === chip.id;
+                              return (
+                                <button
+                                  key={chip.id}
+                                  type="button"
+                                  onClick={() => setDocFilterType(chip.id)}
+                                  className="rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors"
+                                  style={
+                                    active
+                                      ? {
+                                          borderColor: 'var(--fv-gold)',
+                                          backgroundColor: 'var(--fv-gold-soft)',
+                                          color: 'var(--fv-gold)',
+                                        }
+                                      : {
+                                          borderColor: 'var(--fv-border)',
+                                          backgroundColor: 'transparent',
+                                          color: 'var(--fv-ink-secondary)',
+                                        }
+                                  }
+                                >
+                                  {chip.label} ({chip.count})
+                                </button>
+                              );
+                            })}
                           </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void openPdfViewer(l.id, doc)}
-                              className="fv-btn-secondary inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--fv-gold)]"
-                              title="View PDF"
-                            >
-                              <Eye className="h-3.5 w-3.5" /> View
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await api.detachLoanDocument(l.id, doc.id);
-                                void loadDocsForLoan(l.id);
-                                void load();
-                              }}
-                              className="rounded p-1 text-[var(--fv-ink-muted)] hover:text-[var(--fv-danger)]"
-                              title="Unlink PDF"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
+                          <span className="tabular-nums text-[10.5px] text-[var(--fv-ink-muted)]">
+                            Showing {filtered.length} of {allDocs.length}
+                          </span>
                         </div>
-                      ))}
-                    </div>
-                  )}
+
+                        {(allDocs.length > 3 || docFilterQuery || docFilterYear !== 'ALL') && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="relative min-w-[160px] flex-1">
+                              <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--fv-ink-muted)]" />
+                              <input
+                                type="text"
+                                value={docFilterQuery}
+                                onChange={(e) => setDocFilterQuery(e.target.value)}
+                                placeholder="Search PDFs by name or month…"
+                                className="fv-input w-full py-1 pl-7 pr-6 text-[11px]"
+                              />
+                              {docFilterQuery && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDocFilterQuery('')}
+                                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]"
+                                  aria-label="Clear PDF search"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                            {years.length > 1 && (
+                              <select
+                                value={docFilterYear}
+                                onChange={(e) => setDocFilterYear(e.target.value)}
+                                className="fv-input py-1 pl-2 pr-6 text-[11px]"
+                                aria-label="Filter PDFs by year"
+                              >
+                                <option value="ALL">All years</option>
+                                {years.map((y) => (
+                                  <option key={y} value={y}>{y}</option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        )}
+
+                        {filtered.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-[var(--fv-border-strong)] px-3 py-2.5 text-[11.5px] text-[var(--fv-ink-muted)]">
+                            {docFilterType === 'AGREEMENT' && counts.AGREEMENT === 0
+                              ? <>No loan agreement, sanction letter, or KFS attached yet. Click <strong className="text-[var(--fv-ink)]">Attach PDF</strong> above to upload it so AI &amp; Calc can audit its terms.</>
+                              : 'No PDFs match the current filter.'}
+                          </div>
+                        ) : (
+                          <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
+                            {filtered.map(({ doc, group, badge }) => (
+                              <div key={doc.id} className="flex items-center justify-between gap-2 rounded-lg bg-[var(--fv-elevated)]/65 px-2.5 py-1.5">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <FileText
+                                    className="h-3.5 w-3.5 shrink-0"
+                                    style={{ color: group === 'AGREEMENT' ? 'var(--fv-profit)' : 'var(--fv-gold)' }}
+                                  />
+                                  <span className="truncate text-[var(--fv-ink)]">{doc.label || doc.source_subject || `Document #${doc.id}`}</span>
+                                  <span
+                                    className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium"
+                                    style={
+                                      group === 'AGREEMENT'
+                                        ? { backgroundColor: 'var(--fv-profit-soft)', color: 'var(--fv-profit)' }
+                                        : { backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' }
+                                    }
+                                  >
+                                    {badge}
+                                  </span>
+                                  <span className="tabular-nums shrink-0 text-[10px] text-[var(--fv-ink-muted)]">{doc.period_ym}</span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void openPdfViewer(l.id, doc)}
+                                    className="fv-btn-secondary inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--fv-gold)]"
+                                    title="View PDF"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" /> View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await api.detachLoanDocument(l.id, doc.id);
+                                      void loadDocsForLoan(l.id);
+                                      void load();
+                                    }}
+                                    className="rounded p-1 text-[var(--fv-ink-muted)] hover:text-[var(--fv-danger)]"
+                                    title="Unlink PDF"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

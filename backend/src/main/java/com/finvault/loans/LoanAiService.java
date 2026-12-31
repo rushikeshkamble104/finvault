@@ -150,14 +150,20 @@ public class LoanAiService {
 
         List<Map<String, Object>> docs = jdbc.queryForList(
                 """
-                SELECT DISTINCT d.id, d.period_ym, d.product_name, d.source_subject, d.raw_extracted_json::text AS raw_json
+                SELECT DISTINCT d.id, d.period_ym, d.product_name, d.source_subject, ld.label,
+                       d.raw_extracted_json::text AS raw_json,
+                       CASE
+                           WHEN lower(COALESCE(ld.label,'') || ' ' || COALESCE(d.product_name,'') || ' ' || COALESCE(d.source_subject,''))
+                                ~ '(sanction|loan_document|kfs|key fact|agreement|arrangement|policy|welcome|amortiz|schedule|noc|no dues|closure|certificate)'
+                           THEN 0 ELSE 1
+                       END AS doc_priority
                 FROM documents d
                 LEFT JOIN loan_documents ld ON ld.document_id = d.id AND ld.loan_id = ? AND ld.user_id = ?
                 LEFT JOIN loans l ON l.id = ? AND l.user_id = ?
                 WHERE d.user_id = ?
                   AND (ld.loan_id IS NOT NULL OR l.source_document_id = d.id)
                   AND d.raw_extracted_json IS NOT NULL
-                ORDER BY d.period_ym DESC, d.id DESC
+                ORDER BY doc_priority ASC, d.period_ym DESC, d.id DESC
                 LIMIT 6
                 """,
                 loanId, userId, loanId, userId, userId
@@ -170,8 +176,8 @@ public class LoanAiService {
         }
 
         boolean hasSanctionLetter = docs.stream().anyMatch(d -> {
-            String s = (str(d.get("product_name")) + " " + str(d.get("source_subject"))).toLowerCase(Locale.ROOT);
-            return s.contains("sanction") || s.contains("loan_document") || s.contains("kfs") || s.contains("agreement");
+            String s = (str(d.get("label")) + " " + str(d.get("product_name")) + " " + str(d.get("source_subject"))).toLowerCase(Locale.ROOT);
+            return s.contains("sanction") || s.contains("loan_document") || s.contains("kfs") || s.contains("agreement") || s.contains("arrangement") || s.contains("policy");
         });
         if (!hasSanctionLetter) {
             findings.add(finding("info", "Sanction letter / KFS not attached",
@@ -251,14 +257,19 @@ public class LoanAiService {
     private List<String> extractClauseSnippets(Long userId, Long loanId, int maxSnippets) {
         List<Map<String, Object>> docs = jdbc.queryForList(
                 """
-                SELECT DISTINCT d.period_ym, d.raw_extracted_json::text AS raw_json
+                SELECT DISTINCT d.period_ym, d.raw_extracted_json::text AS raw_json,
+                       CASE
+                           WHEN lower(COALESCE(ld.label,'') || ' ' || COALESCE(d.product_name,'') || ' ' || COALESCE(d.source_subject,''))
+                                ~ '(sanction|loan_document|kfs|key fact|agreement|arrangement|policy|welcome|amortiz|schedule|noc|no dues|closure|certificate)'
+                           THEN 0 ELSE 1
+                       END AS doc_priority
                 FROM documents d
                 LEFT JOIN loan_documents ld ON ld.document_id = d.id AND ld.loan_id = ? AND ld.user_id = ?
                 LEFT JOIN loans l ON l.id = ? AND l.user_id = ?
                 WHERE d.user_id = ?
                   AND (ld.loan_id IS NOT NULL OR l.source_document_id = d.id)
                   AND d.raw_extracted_json IS NOT NULL
-                ORDER BY d.period_ym DESC
+                ORDER BY doc_priority ASC, d.period_ym DESC
                 LIMIT 3
                 """,
                 loanId, userId, loanId, userId, userId
