@@ -163,62 +163,71 @@ public class AnalyticsService {
                 ? fyTotalDue.multiply(BigDecimal.valueOf(100)).divide(fyTotalLimit, 2, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
-        // Active credit limits deduplicated per bank (last 6 months); current due sums only latest cycle from recent 2 months
-        String activeCutoffYm = today.minusMonths(6).format(java.time.format.DateTimeFormatter.ofPattern("yyyy_MM"));
+        // Active credit limits: shared-limit banks (HDFC, Axis) count once per bank; independent card lines
+        // (e.g. ICICI Amazon Pay vs Core/HPCL vs MakeMyTrip, CSB, CUB, Slice) each count their own verified limit.
+        String activeCutoffYm = today.minusMonths(9).format(java.time.format.DateTimeFormatter.ofPattern("yyyy_MM"));
         String currentDueCutoffYm = today.minusMonths(1).format(java.time.format.DateTimeFormatter.ofPattern("yyyy_MM"));
         Map<String, Object> ccUtilizationRaw = userId != null
                 ? jdbc.queryForMap(
                 """
                 WITH latest_per_card AS (
                     SELECT DISTINCT ON (bank_name, card_name)
-                           bank_name, card_name, period_ym, credit_limit, statement_due
+                           bank_name, card_name, period_ym, credit_limit, statement_due,
+                           CASE
+                               WHEN bank_name IN ('HDFC_Bank', 'Axis_Bank') THEN bank_name
+                               ELSE bank_name || '::' || card_name
+                           END AS limit_group
                     FROM credit_card_cycles
                     WHERE user_id = ?
                     ORDER BY bank_name, card_name, period_ym DESC
                 ),
-                active_banks AS (
-                    SELECT bank_name,
+                active_groups AS (
+                    SELECT limit_group,
                            MAX(credit_limit) FILTER (WHERE period_ym = (
-                               SELECT MAX(l2.period_ym) FROM latest_per_card l2 WHERE l2.bank_name = latest_per_card.bank_name
-                           )) AS bank_limit,
-                           COALESCE(SUM(statement_due) FILTER (WHERE period_ym >= ?), 0) AS bank_current_due,
+                               SELECT MAX(l2.period_ym) FROM latest_per_card l2 WHERE l2.limit_group = latest_per_card.limit_group
+                           )) AS group_limit,
+                           COALESCE(SUM(statement_due) FILTER (WHERE period_ym >= ?), 0) AS group_current_due,
                            MAX(period_ym) AS latest_period
                     FROM latest_per_card
-                    WHERE period_ym >= ?
-                    GROUP BY bank_name
+                    WHERE period_ym >= ? AND credit_limit > 0
+                    GROUP BY limit_group
                 )
                 SELECT
                     COUNT(*) AS active_banks,
-                    COALESCE(SUM(bank_limit), 0) AS total_limit,
-                    COALESCE(SUM(bank_current_due), 0) AS total_due,
+                    COALESCE(SUM(group_limit), 0) AS total_limit,
+                    COALESCE(SUM(group_current_due), 0) AS total_due,
                     MAX(latest_period) AS latest_period
-                FROM active_banks
+                FROM active_groups
                 """, userId, currentDueCutoffYm, activeCutoffYm)
                 : jdbc.queryForMap(
                 """
                 WITH latest_per_card AS (
                     SELECT DISTINCT ON (bank_name, card_name)
-                           bank_name, card_name, period_ym, credit_limit, statement_due
+                           bank_name, card_name, period_ym, credit_limit, statement_due,
+                           CASE
+                               WHEN bank_name IN ('HDFC_Bank', 'Axis_Bank') THEN bank_name
+                               ELSE bank_name || '::' || card_name
+                           END AS limit_group
                     FROM credit_card_cycles
                     ORDER BY bank_name, card_name, period_ym DESC
                 ),
-                active_banks AS (
-                    SELECT bank_name,
+                active_groups AS (
+                    SELECT limit_group,
                            MAX(credit_limit) FILTER (WHERE period_ym = (
-                               SELECT MAX(l2.period_ym) FROM latest_per_card l2 WHERE l2.bank_name = latest_per_card.bank_name
-                           )) AS bank_limit,
-                           COALESCE(SUM(statement_due) FILTER (WHERE period_ym >= ?), 0) AS bank_current_due,
+                               SELECT MAX(l2.period_ym) FROM latest_per_card l2 WHERE l2.limit_group = latest_per_card.limit_group
+                           )) AS group_limit,
+                           COALESCE(SUM(statement_due) FILTER (WHERE period_ym >= ?), 0) AS group_current_due,
                            MAX(period_ym) AS latest_period
                     FROM latest_per_card
-                    WHERE period_ym >= ?
-                    GROUP BY bank_name
+                    WHERE period_ym >= ? AND credit_limit > 0
+                    GROUP BY limit_group
                 )
                 SELECT
                     COUNT(*) AS active_banks,
-                    COALESCE(SUM(bank_limit), 0) AS total_limit,
-                    COALESCE(SUM(bank_current_due), 0) AS total_due,
+                    COALESCE(SUM(group_limit), 0) AS total_limit,
+                    COALESCE(SUM(group_current_due), 0) AS total_due,
                     MAX(latest_period) AS latest_period
-                FROM active_banks
+                FROM active_groups
                 """, currentDueCutoffYm, activeCutoffYm
         );
         BigDecimal activeLimit = ccUtilizationRaw.get("total_limit") instanceof BigDecimal bd ? bd : BigDecimal.ZERO;

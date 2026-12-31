@@ -54,7 +54,14 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
             String periodYm
     ) {
         String text = ParserSupport.joinPagesText(rawExtractedJson);
-        if (IGNORE_DOC.matcher(text).find()) {
+        // Real monthly statements often cite MITC / Key Fact Statement in T&C footers on later pages;
+        // only reject documents that open as standalone MITC/KFS or lack real statement summary markers.
+        String top = text.substring(0, Math.min(text.length(), 260)).toLowerCase();
+        boolean opensAsMitc = top.contains("key fact statement") || top.contains("most important terms");
+        boolean hasRealCycleMarkers = Pattern.compile(
+                "(?i)(STATEMENT\\s+SUMMARY|BILL\\s+SUMMARY|STATEMENT\\s+PERIOD|PAYMENT\\s+DUE\\s+DATE|AVAILABLE\\s+CREDIT)"
+        ).matcher(text).find();
+        if (opensAsMitc || (IGNORE_DOC.matcher(text).find() && !hasRealCycleMarkers)) {
             return new ParsedStatement(bankName, productName, periodYm, List.of(), null, List.of());
         }
 
@@ -109,16 +116,34 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
         }
 
         ParsedCreditCycle cycle = extractCreditCycle(text);
-        String resolvedCardName = resolveCardName(text, productName);
+        String resolvedCardName = resolveCardName(text, bankName, productName);
+        String resolvedBank = resolveBankName(bankName, text);
 
-        return new ParsedStatement(bankName, resolvedCardName, periodYm, txns, cycle, List.of());
+        return new ParsedStatement(resolvedBank, resolvedCardName, periodYm, txns, cycle, List.of());
     }
 
-    private String resolveCardName(String text, String fallback) {
+    private String resolveBankName(String fallbackBank, String text) {
+        String header = text.substring(0, Math.min(text.length(), 1500)).toUpperCase();
+        String fullUp = text.toUpperCase();
+        if (header.contains("EDGE CSB")) return "CSB_Bank";
+        if (header.contains("SALARYSE") || fullUp.contains("CITY UNION BANK") || header.contains("6530 XXXX XXXX 1659")) {
+            return "City_Union_Bank";
+        }
+        if (header.contains("SLICE UPI") || header.contains("SLICE SUPER")) return "Slice";
+        if (header.contains("DCB NIYO")) return "DCB_Bank";
+        return fallbackBank;
+    }
+
+    private String resolveCardName(String text, String bankName, String fallback) {
         String headerSection = text.substring(0, Math.min(text.length(), 1500));
         String upper = headerSection.toUpperCase();
+        String bankUp = bankName == null ? "" : bankName.toUpperCase();
         String prefix = "";
-        if (upper.contains("TATA NEU")) prefix = "Tata Neu";
+        if (bankUp.contains("AU_BANK")) {
+            prefix = upper.contains("INSTAPAY") ? "AU InstaPay" : "AU LIT";
+        } else if (bankUp.contains("SCAPIA")) {
+            prefix = "Scapia Federal";
+        } else if (upper.contains("TATA NEU")) prefix = "Tata Neu";
         else if (upper.contains("INDIANOIL")) prefix = "IndianOil Axis RuPay";
         else if (upper.contains("MY ZONE")) prefix = "Axis My Zone RuPay";
         else if (upper.contains("NEO CREDIT CARD")) prefix = "Axis Neo";
@@ -150,12 +175,13 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
             if ("6000".equals(last4) && prefix.isEmpty()) prefix = "ICICI HPCL";
             if ("3000".equals(last4) && prefix.isEmpty()) prefix = "MakeMyTrip ICICI";
             if ("8015".equals(last4) && prefix.isEmpty()) prefix = "Amazon Pay ICICI";
-            if ("1659".equals(last4) && prefix.isEmpty()) prefix = "MakeMyTrip ICICI";
+            if ("1659".equals(last4) && prefix.isEmpty()) prefix = "CUB SalarySe LevelUP";
             return (prefix + " Card **" + last4).trim();
         }
         Matcher spacedCard = Pattern.compile("\\b([3456]\\d{3})\\s+[X*]{4}\\s+[X*]{4}\\s+(\\d{4})\\b").matcher(headerSection);
         if (spacedCard.find()) {
             String last4 = spacedCard.group(2);
+            if ("1659".equals(last4) && prefix.isEmpty()) prefix = "CUB SalarySe LevelUP";
             return (prefix + " Card **" + last4).trim();
         }
         return prefix.isBlank() ? fallback : prefix.trim();
@@ -178,15 +204,37 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
 
         if (limit == null) {
             limit = findAmountAcrossLines(text,
+                    // Axis Bank table layout
                     "(?is)Credit\\s+Limit\\s+Available\\s+Credit\\s+Limit.*?\\b\\d{4,6}[X*]+\\d{4}\\s+([0-9,]+\\.\\d{2})",
-                    "(?is)Credit\\s+Limit\\s*\\(Including\\s+cash\\)\\s*[\\r\\n\\s]*[₹`C]?\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+                    // ICICI Bank layout: "total amount due is not paid `1,80,000.00 `98,132.92"
+                    "(?is)total\\s+amount\\s+due\\s+is\\s+not\\s+paid\\s+[`₹C]?\\s*([0-9,]+\\.\\d{2})",
+                    // Federal Scapia horizontal layout: "Available Credit Limit Credit Limit Cash Limit...\n92,000.00 92,000"
+                    "(?is)Available\\s+Credit\\s+Limit\\s+Credit\\s+Limit\\s+Cash\\s+Limit\\s+Available\\s+Cash\\s+Limit\\s*[\\r\\n]+\\s*[0-9,]+(?:\\.\\d{1,2})?\\s+([0-9,]+(?:\\.\\d{1,2})?)",
+                    // Federal Scapia older layout: "Credit Limit Cash Limit Statement Date\n92,000"
+                    "(?is)Credit\\s+Limit\\s+Cash\\s+Limit\\s+Statement\\s+Date\\s*[\\r\\n]+\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+                    // CUB SalarySe LevelUP: "Card Number: 6530 XXXX XXXX 1659 ... \n2,00,000.00 2,00,000.00 20,000.00"
+                    "(?is)Card\\s+Number:\\s*\\d{4}\\s+[X*]{4}\\s+[X*]{4}\\s+\\d{4}.*?\\r?\\n\\s*([0-9,]+\\.\\d{2})\\s+[0-9,]+\\.\\d{2}\\s+[0-9,]+\\.\\d{2}\\s+[0-9,]+\\.\\d{2}",
+                    // Edge CSB RuPay layout: "Total credit limit Available credit limit\nRs. 2,50,000 Rs. 2,50,000"
+                    "(?is)Total\\s+credit\\s+limit\\s+Available\\s+credit\\s+limit\\s*[\\r\\n]+\\s*(?:Rs\\.?|INR|₹)?\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+                    // AU Bank LIT layout: "Total Credit Limit: ₹1,10,000.00"
                     "(?is)Total\\s+Credit\\s+Limit\\s*[:\\-]?\\s*[\\r\\n\\s]*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+                    "(?is)Credit\\s+Limit\\s*\\(Including\\s+cash\\)\\s*[\\r\\n\\s]*[₹`C]?\\s*([0-9,]+(?:\\.\\d{1,2})?)",
                     "(?is)Credit\\s+Limit\\s*[:\\-]?\\s*[\\r\\n\\s]*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)"
             );
+            // Guard against picking up small fee/illustration values (< ₹10,000) when real limit is missing
+            if (limit != null && limit.compareTo(new BigDecimal("10000")) < 0) {
+                limit = null;
+            }
         }
 
         BigDecimal totalDue = findAmountAcrossLines(text,
                 "(?is)Total\\s+Payment\\s+Due\\s+Minimum\\s+Payment\\s+Due.*?\\r?\\n\\s*([0-9,]+\\.\\d{2})\\s*(?:Dr|Cr)?",
+                // IDFC FIRST layout: "r400.00 DR r100.00 DR"
+                "(?is)Total\\s+Amount\\s+Due\\s+Minimum\\s+Amount\\s+Due\\s+Payment\\s+Due\\s+Date.*?\\r?\\n\\s*[r₹`C]?\\s*([0-9,]+\\.\\d{2})\\s*(?:DR|Dr)?",
+                // Edge CSB RuPay: "Total amount due Payment due date\nRs. 0.00"
+                "(?is)Total\\s+amount\\s+due\\s+Payment\\s+due\\s+date\\s*[\\r\\n]+\\s*(?:Rs\\.?|INR|₹)?\\s*([0-9,]+\\.\\d{2})",
+                // AU Bank LIT: "Total amount due ₹559.30"
+                "(?i)Total\\s+amount\\s+due\\s+[₹`Cr]?\\s*([0-9,]+\\.\\d{2})",
                 "(?is)Total\\s+Amount\\s+due\\s*\\r?\\n\\s*[`₹C]?\\s*([0-9,]+\\.\\d{2})",
                 "(?is)TOTAL\\s+AMOUNT\\s+DUE.*?_\\s*[C₹`]\\s*([0-9,]+\\.\\d{2})",
                 "(?is)TOTAL\\s+AMOUNT\\s+DUE.*?C[0-9,.]+\\s*\\+\\s*C[0-9,.]+\\s*\\+\\s*C[0-9,.]+\\s*=\\s*[C₹`]?\\s*([0-9,]+\\.\\d{2})",
@@ -195,7 +243,10 @@ public class GenericCreditCardParserStrategy implements StatementParserStrategy 
 
         if (minDue == null) {
             minDue = findAmountAcrossLines(text,
+                    // ICICI layout: "Minimum Amount due CREDIT SUMMARY\n`720.00"
+                    "(?is)Minimum\\s+Amount\\s+due\\s+CREDIT\\s+SUMMARY\\s*[\\r\\n]+\\s*[`₹C]?\\s*([0-9,]+\\.\\d{2})",
                     "(?is)Total\\s+Payment\\s+Due\\s+Minimum\\s+Payment\\s+Due.*?\\r?\\n\\s*[0-9,]+\\.\\d{2}\\s*(?:Dr|Cr)?\\s+([0-9,]+\\.\\d{2})",
+                    "(?is)Total\\s+Amount\\s+Due\\s+Minimum\\s+Amount\\s+Due\\s+Payment\\s+Due\\s+Date.*?\\r?\\n\\s*[r₹`C]?\\s*[0-9,]+\\.\\d{2}\\s*(?:DR|Dr)?\\s+[r₹`C]?\\s*([0-9,]+\\.\\d{2})",
                     "(?is)Minimum\\s+Amount\\s+due\\s*\\r?\\n\\s*[`₹C]?\\s*([0-9,]+\\.\\d{2})",
                     "(?i)(?:Minimum\\s+Amount\\s+Due|Minimum\\s+Payment\\s+Due)\\s*[:\\-]?\\s*(?:Rs\\.?|INR|₹|`|C)?\\s*([0-9,]+(?:\\.\\d{1,2})?)"
             );
