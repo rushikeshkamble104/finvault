@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 public class OllamaInsightProvider implements InsightProvider {
 
     private static final List<String> PREFERRED_MODELS = List.of("qwen3.5:4b", "gemma4:e2b", "qwen2.5-coder:3b");
-    private static final int DEFAULT_CHAT_TIMEOUT_SECONDS = 45;
+    private static final int DEFAULT_CHAT_TIMEOUT_SECONDS = 300;
     private static final int DEFAULT_MAX_TOKENS = 600;
 
     private final HttpClient httpClient;

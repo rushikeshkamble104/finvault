@@ -32,9 +32,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class PortfolioBackgroundAiService {
     private static final Logger log = LoggerFactory.getLogger(PortfolioBackgroundAiService.class);
     private static final TypeReference<List<Map<String, Object>>> LIST_OF_MAPS = new TypeReference<>() {};
-    private static final int OLLAMA_TIMEOUT_SECONDS = 45;
+    private static final int OLLAMA_TIMEOUT_SECONDS = 600;
     private static final int OLLAMA_MAX_TOKENS = 500;
-    private static final Duration STALE_RUNNING_THRESHOLD = Duration.ofSeconds(90);
+    private static final Duration STALE_RUNNING_THRESHOLD = Duration.ofMinutes(15);
 
     private static final Set<String> ALLOWED_CATEGORIES = Set.of(
             "Groceries", "Dining & Food", "Transport", "Fuel", "Utilities & Telecom",
@@ -273,7 +273,7 @@ public class PortfolioBackgroundAiService {
         String executiveSummary = buildDeterministicSummary(summary, anomalies);
 
         if (ollamaUp && isRunActive(userId, run)) {
-            updateRunningProgress(userId, 20, "Running local AI (" + activeModel + ") analysis (max " + OLLAMA_TIMEOUT_SECONDS + "s)…", provider);
+            updateRunningProgress(userId, 20, "Running local AI (" + activeModel + ") analysis…", provider);
             try {
                 // Sanitized compact non-sensitive context only (never passwords, PAN, card/account numbers).
                 Map<String, Object> compactSummary = new LinkedHashMap<>();

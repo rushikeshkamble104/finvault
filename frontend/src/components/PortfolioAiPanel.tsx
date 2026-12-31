@@ -380,7 +380,7 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
   const running = bg?.status === 'RUNNING';
   const stopped = bg?.status === 'STOPPED';
   const displayedPct = running
-    ? (bg.progressPct === 20 ? Math.min(92, 20 + Math.floor(elapsedSec * 2.0)) : bg.progressPct)
+    ? (bg.progressPct === 20 ? Math.min(92, 20 + Math.floor(elapsedSec * 0.6)) : bg.progressPct)
     : bg?.progressPct ?? 0;
 
   // Live-filter stale persisted anomalies against current holdings so resolved items disappear immediately
@@ -485,7 +485,11 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
           <div className="mb-1.5 flex items-center justify-between gap-2 text-[11.5px]">
             <span className="text-[var(--fv-ink-secondary)]">
               {bg.currentStep}
-              {elapsedSec > 0 && <span className="ml-2 tabular-nums text-[var(--fv-ink-muted)]">({elapsedSec}s elapsed)</span>}
+              {elapsedSec > 0 && (
+                <span className="ml-2 tabular-nums text-[var(--fv-ink-muted)]">
+                  ({elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`} elapsed)
+                </span>
+              )}
             </span>
             <span className="tabular-nums font-semibold text-[var(--fv-accent)]">{displayedPct}%</span>
           </div>
