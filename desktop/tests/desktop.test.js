@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const {
   sanitizeSection,
+  sanitizePalette,
   sanitizeBounds,
   isBoundsVisibleOnDisplays,
   createStateStore,
@@ -55,13 +56,16 @@ test('state store persists across restarts', () => {
   const file = path.join(dir, 'app-state.json');
   const s1 = createStateStore(file);
   s1.load();
-  s1.update({ lastSection: 'gold', theme: 'light', launchAtLogin: true });
+  s1.update({ lastSection: 'gold', theme: 'light', palette: 'sapphire', launchAtLogin: true });
 
   const s2 = createStateStore(file);
   const loaded = s2.load();
   assert.equal(loaded.lastSection, 'gold');
   assert.equal(loaded.theme, 'light');
+  assert.equal(loaded.palette, 'sapphire');
   assert.equal(loaded.launchAtLogin, true);
+  assert.equal(sanitizePalette('emerald'), 'emerald');
+  assert.equal(sanitizePalette('not-a-color'), 'maroon');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

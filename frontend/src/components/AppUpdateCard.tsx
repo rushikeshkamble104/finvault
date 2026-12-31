@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownCircle, CheckCircle2, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
+import { ArrowDownCircle, CheckCircle2, ChevronDown, ChevronUp, ExternalLink, KeyRound, Loader2, RefreshCw, X } from 'lucide-react';
 import type { DesktopUpdateState } from '../api/client';
 
 function formatBytes(bytes: number): string {
@@ -44,15 +44,22 @@ function useDesktopUpdates() {
     if (next) setState(next);
   };
 
+  const saveToken = async (token: string) => {
+    const next = await bridge?.setUpdateToken?.(token);
+    if (next) setState(next);
+  };
+
   const openReleases = () => {
     bridge?.openReleasePage?.();
   };
 
-  return { available, state, check, install, toggleAuto, openReleases };
+  return { available, state, check, install, toggleAuto, saveToken, openReleases };
 }
 
 export function AppUpdateCard() {
-  const { available, state, check, install, toggleAuto, openReleases } = useDesktopUpdates();
+  const { available, state, check, install, toggleAuto, saveToken, openReleases } = useDesktopUpdates();
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [tokenDraft, setTokenDraft] = useState('');
   if (!available) return null;
 
   const busy = state?.status === 'checking' || state?.status === 'downloading' || state?.status === 'verifying' || state?.status === 'installing';
@@ -164,6 +171,62 @@ export function AppUpdateCard() {
             </span>
             <span>{state?.progressPct ?? 0}%</span>
           </div>
+        </div>
+      )}
+
+      {window.finvaultDesktop?.setUpdateToken && (
+        <div className="border-t border-[var(--fv-border)] pt-2.5">
+          <button
+            type="button"
+            onClick={() => setTokenOpen((o) => !o)}
+            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            Private Repo Token (optional)
+            {state?.hasUpdateToken && (
+              <span
+                style={{ backgroundColor: 'var(--fv-profit-soft)', color: 'var(--fv-profit)' }}
+                className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+              >
+                {state.tokenSource === 'env' ? 'Env' : 'Saved'}
+              </span>
+            )}
+            {tokenOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+          {tokenOpen && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await saveToken(tokenDraft.trim());
+                setTokenDraft('');
+              }}
+              className="mt-2 flex flex-wrap items-center gap-2"
+            >
+              <input
+                type="password"
+                autoComplete="off"
+                value={tokenDraft}
+                onChange={(e) => setTokenDraft(e.target.value)}
+                placeholder="GitHub fine-grained read-only token (Contents: Read)"
+                className="fv-input min-w-[240px] flex-1 px-3 py-1.5 text-[12px]"
+              />
+              <button type="submit" disabled={!tokenDraft.trim()} className="fv-btn-secondary px-3 py-1.5 text-[12px] disabled:opacity-45">
+                Save Token
+              </button>
+              {state?.tokenSource === 'saved' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await saveToken('');
+                    setTokenDraft('');
+                  }}
+                  className="fv-btn-secondary px-3 py-1.5 text-[12px] text-[var(--fv-danger)]"
+                >
+                  Clear
+                </button>
+              )}
+            </form>
+          )}
         </div>
       )}
     </div>

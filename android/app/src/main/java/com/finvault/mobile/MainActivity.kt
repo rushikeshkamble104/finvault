@@ -35,10 +35,12 @@ import com.finvault.mobile.security.DeviceSecurityStore
 import com.finvault.mobile.sync.LanSyncClient
 import com.finvault.mobile.ui.components.PinGateOverlay
 import com.finvault.mobile.ui.screens.*
+import com.finvault.mobile.ui.theme.AppPalette
 import com.finvault.mobile.ui.theme.FinVaultTheme
 import com.finvault.mobile.ui.theme.GoldAccent
 import com.finvault.mobile.ui.theme.MaroonBright
 import com.finvault.mobile.ui.theme.ProfitGreen
+import com.finvault.mobile.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,7 +63,10 @@ class MainActivity : ComponentActivity() {
         applySecureFlag(secureFlagState)
 
         setContent {
-            var darkTheme by remember { mutableStateOf(true) }
+            val prefs = remember { getSharedPreferences("finvault_prefs", MODE_PRIVATE) }
+            var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
+            var appPalette by remember { mutableStateOf(AppPalette.fromId(prefs.getString("app_palette", "maroon"))) }
+            var updateState by remember { mutableStateOf(AppUpdater.UpdateState()) }
             var activeTab by remember { mutableStateOf(NavTab.PORTFOLIO) }
             var holdingsSubTab by remember { mutableIntStateOf(0) }
             var trendsSubTab by remember { mutableIntStateOf(0) }
@@ -75,7 +80,6 @@ class MainActivity : ComponentActivity() {
             var pinErrorMessage by remember { mutableStateOf<String?>(null) }
             var pendingPairAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-            val prefs = remember { getSharedPreferences("finvault_prefs", MODE_PRIVATE) }
             var portalUrl by remember { mutableStateOf(prefs.getString("portal_url", "http://127.0.0.1:5173") ?: "http://127.0.0.1:5173") }
 
             val localNetPerm = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -232,7 +236,9 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            FinVaultTheme(darkTheme = darkTheme) {
+            val hasUpdateToken = remember(refreshTick) { securityStore.hasUpdateToken() }
+
+            FinVaultTheme(darkTheme = darkTheme, palette = appPalette) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (devicePinLockedState && devicePinEnabled) {
                         PinGateOverlay(
@@ -284,6 +290,9 @@ class MainActivity : ComponentActivity() {
                                 displayName = rememberedDisplayName,
                                 email = rememberedEmail,
                                 darkTheme = darkTheme,
+                                appPalette = appPalette,
+                                updateState = updateState,
+                                hasUpdateToken = hasUpdateToken,
                                 screenshotProtection = secureFlagState,
                                 devicePinEnabled = devicePinEnabled,
                                 devicePinSyncedFromMac = devicePinSyncedFromMac,
@@ -297,7 +306,59 @@ class MainActivity : ComponentActivity() {
                                 pairStatusIsError = pairStatusIsError,
                                 statusMessage = statusMessage,
                                 onBack = { showSettings = false },
-                                onToggleTheme = { darkTheme = !darkTheme },
+                                onToggleTheme = {
+                                    darkTheme = !darkTheme
+                                    prefs.edit().putBoolean("dark_theme", darkTheme).apply()
+                                },
+                                onSelectPalette = { next ->
+                                    appPalette = next
+                                    prefs.edit().putString("app_palette", next.id).apply()
+                                },
+                                onCheckUpdates = {
+                                    updateState = updateState.copy(status = AppUpdater.Status.CHECKING, message = "Checking GitHub Releases…")
+                                    lifecycleScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            AppUpdater.checkForUpdates(securityStore.getUpdateToken())
+                                        }
+                                        updateState = res
+                                    }
+                                },
+                                onInstallUpdate = {
+                                    val snapshot = updateState
+                                    updateState = snapshot.copy(status = AppUpdater.Status.DOWNLOADING, progressPct = 0, message = "Downloading ${snapshot.assetName}…")
+                                    lifecycleScope.launch {
+                                        val dl = withContext(Dispatchers.IO) {
+                                            AppUpdater.downloadAndVerifyApk(applicationContext, snapshot, securityStore.getUpdateToken()) { pct ->
+                                                runOnUiThread {
+                                                    updateState = updateState.copy(
+                                                        status = AppUpdater.Status.DOWNLOADING,
+                                                        progressPct = pct,
+                                                        message = "Downloading ${snapshot.assetName} ($pct%)…",
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        dl.onSuccess { apk ->
+                                            val err = AppUpdater.promptInstallApk(this@MainActivity, apk)
+                                            updateState = if (err != null) {
+                                                snapshot.copy(status = AppUpdater.Status.AVAILABLE, message = err)
+                                            } else {
+                                                snapshot.copy(status = AppUpdater.Status.INSTALLING, progressPct = 100, message = "Opening Android installer…")
+                                            }
+                                        }.onFailure { ex ->
+                                            updateState = snapshot.copy(status = AppUpdater.Status.ERROR, message = ex.message ?: "Download failed.")
+                                        }
+                                    }
+                                },
+                                onOpenReleases = { AppUpdater.openReleasesInBrowser(this@MainActivity, updateState.releaseUrl) },
+                                onSaveUpdateToken = { raw ->
+                                    securityStore.setUpdateToken(raw)
+                                    updateState = updateState.copy(
+                                        status = if (updateState.status == AppUpdater.Status.ERROR) AppUpdater.Status.IDLE else updateState.status,
+                                        message = if (raw.isBlank()) "Saved GitHub token cleared." else "Read-only GitHub token saved securely.",
+                                    )
+                                    refreshTick++
+                                },
                                 onToggleScreenshotProtection = { enabled ->
                                     secureFlagState = enabled
                                     applySecureFlag(enabled)

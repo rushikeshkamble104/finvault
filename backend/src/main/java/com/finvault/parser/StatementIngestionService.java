@@ -50,6 +50,8 @@ public class StatementIngestionService {
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
     private final ExecutorService analysisExecutor = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicBoolean> cancelledAnalysisJobs =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public StatementIngestionService(
             VaultStorageService storageService,
@@ -156,7 +158,7 @@ public class StatementIngestionService {
                 ? passwordHint
                 : defaultBankPasswordHint(bankName, productName);
 
-        List<String> candidates = passwordCandidates.buildCandidates(bankName, productName);
+        List<String> candidates = passwordCandidates.buildCandidates(userId, bankName, productName);
         Map<String, Object> workerResp;
         try {
             workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, candidates);
@@ -256,8 +258,235 @@ public class StatementIngestionService {
                 totalFiles
         );
 
+        cancelledAnalysisJobs.put(jobId, new java.util.concurrent.atomic.AtomicBoolean(false));
         CompletableFuture.runAsync(() -> runAnalysisJob(jobId, userId), analysisExecutor);
         return Map.of("jobId", jobId, "status", "RUNNING", "totalFiles", totalFiles);
+    }
+
+    public Map<String, Object> stopAnalysis(Long userId) {
+        List<Long> runningIds = userId != null
+                ? jdbc.queryForList(
+                        "SELECT id FROM analysis_jobs WHERE status = 'RUNNING' AND user_id = ?",
+                        Long.class, userId)
+                : jdbc.queryForList(
+                        "SELECT id FROM analysis_jobs WHERE status = 'RUNNING'",
+                        Long.class);
+        for (Long id : runningIds) {
+            cancelledAnalysisJobs.computeIfAbsent(id, k -> new java.util.concurrent.atomic.AtomicBoolean(false)).set(true);
+        }
+        int updated = userId != null
+                ? jdbc.update(
+                        """
+                        UPDATE analysis_jobs
+                        SET status = 'STOPPED', current_step = 'Stopped by user.', finished_at = NOW()
+                        WHERE status = 'RUNNING' AND user_id = ?
+                        """,
+                        userId)
+                : jdbc.update(
+                        """
+                        UPDATE analysis_jobs
+                        SET status = 'STOPPED', current_step = 'Stopped by user.', finished_at = NOW()
+                        WHERE status = 'RUNNING'
+                        """);
+        return Map.of("stopped", updated > 0 || !runningIds.isEmpty(), "status", "STOPPED");
+    }
+
+    private boolean isAnalysisCancelled(Long jobId) {
+        java.util.concurrent.atomic.AtomicBoolean flag = cancelledAnalysisJobs.get(jobId);
+        if (flag != null && flag.get()) return true;
+        try {
+            String st = jdbc.queryForObject("SELECT status FROM analysis_jobs WHERE id = ?", String.class, jobId);
+            return st != null && !"RUNNING".equals(st);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Non-destructive unlock scan: attempts saved Vault password candidates strictly on
+     * NEEDS_PASSWORD PDFs and parses only newly unlocked PDFs without touching existing
+     * transactions or AI categories.
+     */
+    public Map<String, Object> startAutoUnlockAsync(Long userId, String bankFilter) {
+        String cleanBank = (bankFilter == null || bankFilter.isBlank() || "ALL".equalsIgnoreCase(bankFilter))
+                ? null : bankFilter.trim();
+        StringBuilder countSql = new StringBuilder("SELECT COUNT(*) FROM documents WHERE status = 'NEEDS_PASSWORD'");
+        java.util.List<Object> params = new java.util.ArrayList<>();
+        if (userId != null) {
+            countSql.append(" AND user_id = ?");
+            params.add(userId);
+        }
+        if (cleanBank != null) {
+            countSql.append(" AND bank_name = ?");
+            params.add(cleanBank);
+        }
+        Integer lockedCount = jdbc.queryForObject(countSql.toString(), Integer.class, params.toArray());
+        int totalFiles = lockedCount != null ? lockedCount : 0;
+
+        Long jobId = jdbc.queryForObject(
+                """
+                INSERT INTO analysis_jobs (user_id, status, current_step, total_files, logs_text)
+                VALUES (?, 'RUNNING', 'Unlocking locked PDFs...', ?, '')
+                RETURNING id
+                """,
+                Long.class,
+                userId,
+                totalFiles
+        );
+
+        cancelledAnalysisJobs.put(jobId, new java.util.concurrent.atomic.AtomicBoolean(false));
+        CompletableFuture.runAsync(() -> runAutoUnlockOnlyJob(jobId, userId, cleanBank), analysisExecutor);
+        return Map.of("jobId", jobId, "status", "RUNNING", "totalFiles", totalFiles, "mode", "UNLOCK_ONLY");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void runAutoUnlockOnlyJob(Long jobId, Long userId, String bankFilter) {
+        StringBuilder logs = new StringBuilder();
+        int processed = 0;
+        int newlyUnlocked = 0;
+        int stillLocked = 0;
+        int txnsAdded = 0;
+        String retentionMode = authService.getRetentionMode(userId);
+
+        try {
+            StringBuilder sql = new StringBuilder("""
+                    SELECT id, user_id, account_id, gmail_message_id, bank_name, product_name, period_ym, file_path_locked
+                    FROM documents
+                    WHERE status = 'NEEDS_PASSWORD' AND file_path_locked IS NOT NULL
+                    """);
+            java.util.List<Object> params = new java.util.ArrayList<>();
+            if (userId != null) {
+                sql.append(" AND user_id = ?");
+                params.add(userId);
+            }
+            if (bankFilter != null) {
+                sql.append(" AND bank_name = ?");
+                params.add(bankFilter);
+            }
+            sql.append(" ORDER BY CASE WHEN bank_name = 'AU_Bank' THEN 0 WHEN product_name = 'Credit_Card' THEN 1 ELSE 2 END, period_ym DESC, id DESC");
+
+            List<Map<String, Object>> lockedDocs = jdbc.queryForList(sql.toString(), params.toArray());
+            int total = lockedDocs.size();
+            Map<String, List<String>> candidateCache = new java.util.HashMap<>();
+
+            for (int i = 0; i < total; i++) {
+                if (isAnalysisCancelled(jobId)) {
+                    appendLog(jobId, logs, "Stopped by user.", "Stopped", processed, total,
+                            total > 0 ? Math.min(100, (int) Math.floor((processed * 100.0) / total)) : 0,
+                            newlyUnlocked, stillLocked, txnsAdded);
+                    return;
+                }
+                Map<String, Object> row = lockedDocs.get(i);
+                processed = i + 1;
+                int pct = total > 0 ? Math.min(100, (int) Math.floor((processed * 100.0) / total)) : 100;
+                String step = "Unlocking " + processed + "/" + total + " (" + pct + "%)";
+
+                Long docId = ((Number) row.get("id")).longValue();
+                Long docUserId = row.get("user_id") instanceof Number n ? n.longValue() : userId;
+                Long accountId = row.get("account_id") instanceof Number n ? n.longValue() : null;
+                String gmailMsgId = row.get("gmail_message_id") != null ? String.valueOf(row.get("gmail_message_id")) : null;
+                String bankName = String.valueOf(row.get("bank_name"));
+                String productName = String.valueOf(row.get("product_name"));
+                String periodYm = String.valueOf(row.get("period_ym"));
+
+                Path lockedPath;
+                try {
+                    lockedPath = storageService.assertInsideRoot(Path.of(String.valueOf(row.get("file_path_locked"))));
+                } catch (Exception ex) {
+                    stillLocked++;
+                    continue;
+                }
+                if (!Files.exists(lockedPath)) {
+                    stillLocked++;
+                    continue;
+                }
+
+                String cacheKey = (docUserId == null ? "0" : docUserId) + "|" + bankName + "|" + productName;
+                List<String> candidates = candidateCache.computeIfAbsent(
+                        cacheKey, k -> passwordCandidates.buildCandidates(docUserId, bankName, productName)
+                );
+                if (candidates.isEmpty()) {
+                    stillLocked++;
+                    if (i == 0) {
+                        appendLog(jobId, logs, "Vault locked or empty.", step, processed, total, pct, newlyUnlocked, stillLocked, txnsAdded);
+                    }
+                    break;
+                }
+
+                try {
+                    Path unlockedDir = storageService.resolveStatementDir(bankName, productName, periodYm);
+                    Path unlockedPath = unlockedDir.resolve(lockedPath.getFileName());
+                    Map<String, Object> workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, candidates);
+                    Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
+                    String rawJson = objectMapper.writeValueAsString(extracted).replace("\\u0000", "").replace("\u0000", "");
+                    jdbc.update(
+                            """
+                            UPDATE documents
+                            SET file_path_unlocked = ?, raw_extracted_json = CAST(? AS jsonb), status = 'PARSED'
+                            WHERE id = ?
+                            """,
+                            unlockedPath.toString(), rawJson, docId
+                    );
+                    int[] counts = applyParsedStatement(docUserId, docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
+                    txnsAdded += counts[0];
+                    applyPostParseRetention(docId, lockedPath, unlockedPath, retentionMode);
+                    newlyUnlocked++;
+                    appendLog(jobId, logs, "UNLOCKED: " + bankName + " · " + lockedPath.getFileName(), step, processed, total, pct, newlyUnlocked, stillLocked, txnsAdded);
+                } catch (Exception ex) {
+                    stillLocked++;
+                }
+
+                if (processed % 15 == 0 || processed == total) {
+                    jdbc.update(
+                            """
+                            UPDATE analysis_jobs
+                            SET current_step = ?, processed_files = ?, total_files = ?, progress_pct = ?,
+                                newly_unlocked = ?, still_locked = ?, txns_inserted = ?
+                            WHERE id = ?
+                            """,
+                            step, processed, total, pct, newlyUnlocked, stillLocked, txnsAdded, jobId
+                    );
+                }
+            }
+
+            if (isAnalysisCancelled(jobId)) {
+                return;
+            }
+            jdbc.update(
+                    """
+                    UPDATE analysis_jobs
+                    SET status = 'COMPLETED', current_step = 'Done',
+                        processed_files = ?, total_files = ?, progress_pct = 100,
+                        newly_unlocked = ?, still_locked = ?, txns_inserted = ?,
+                        logs_text = ?, finished_at = NOW()
+                    WHERE id = ? AND status = 'RUNNING'
+                    """,
+                    processed, Math.max(processed, total), newlyUnlocked, stillLocked, txnsAdded,
+                    truncateLogs(logs), jobId
+            );
+        } catch (Exception ex) {
+            if (isAnalysisCancelled(jobId)) {
+                return;
+            }
+            log.warn("Auto-unlock job #{} failed: {}", jobId, ex.getMessage());
+            jdbc.update(
+                    """
+                    UPDATE analysis_jobs
+                    SET status = 'FAILED', current_step = 'Failed',
+                        newly_unlocked = ?, still_locked = ?, txns_inserted = ?,
+                        logs_text = ?, finished_at = NOW()
+                    WHERE id = ? AND status = 'RUNNING'
+                    """,
+                    newlyUnlocked, stillLocked, txnsAdded, truncateLogs(logs), jobId
+            );
+        } finally {
+            cancelledAnalysisJobs.remove(jobId);
+        }
+    }
+
+    private String truncateLogs(StringBuilder logs) {
+        String s = logs.toString();
+        return s.length() > 30000 ? s.substring(s.length() - 30000) : s;
     }
 
     private void runAnalysisJob(Long jobId, Long userId) {
@@ -291,6 +520,10 @@ public class StatementIngestionService {
 
             int lockedTotal = lockedDocs.size();
             for (int lockIdx = 0; lockIdx < lockedTotal; lockIdx++) {
+                if (isAnalysisCancelled(jobId)) {
+                    cancelledAnalysisJobs.remove(jobId);
+                    return;
+                }
                 Map<String, Object> row = lockedDocs.get(lockIdx);
                 processed = lockIdx + 1;
                 int unlockPct = lockedTotal > 0 ? Math.min(100, (int) Math.floor((processed * 100.0) / lockedTotal)) : 100;
@@ -314,7 +547,7 @@ public class StatementIngestionService {
                     appendLog(jobId, logs, "Missing locked file on disk: " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
                     continue;
                 }
-                List<String> candidates = passwordCandidates.buildCandidates(bankName, productName);
+                List<String> candidates = passwordCandidates.buildCandidates(userId, bankName, productName);
                 if (candidates.isEmpty()) {
                     stillLocked++;
                     appendLog(jobId, logs, "Needs password (Vault locked or empty): " + fileLabel, unlockStep, processed, lockedTotal, unlockPct, newlyUnlocked, stillLocked, txnsAdded);
@@ -619,12 +852,76 @@ public class StatementIngestionService {
         int[] counts = applyParsedStatement(docUserId, docId, accountId, gmailMsgId, bankName, productName, periodYm, extracted);
         applyPostParseRetention(docId, lockedPath, unlockedPath, authService.getRetentionMode(docUserId));
 
-        return Map.of(
-                "unlocked", true,
-                "documentId", docId,
-                "transactionsInserted", counts[0],
-                "holdingsInserted", counts[1]
-        );
+        boolean savedToVault = passwordCandidates.saveLearnedPdfPassword(docUserId, bankName, productName, password);
+
+        // Immediately reuse the verified password on sibling locked PDFs from the same bank & product
+        int totalTxns = counts[0];
+        int totalHoldings = counts[1];
+        int siblingUnlocked = 0;
+        String retentionMode = authService.getRetentionMode(docUserId);
+        List<Map<String, Object>> siblings = docUserId != null
+                ? jdbc.queryForList(
+                        """
+                        SELECT id, account_id, gmail_message_id, period_ym, file_path_locked
+                        FROM documents
+                        WHERE user_id = ? AND bank_name = ? AND product_name = ?
+                          AND status = 'NEEDS_PASSWORD' AND id <> ? AND file_path_locked IS NOT NULL
+                        ORDER BY period_ym DESC, id DESC
+                        """,
+                        docUserId, bankName, productName, docId
+                )
+                : jdbc.queryForList(
+                        """
+                        SELECT id, account_id, gmail_message_id, period_ym, file_path_locked
+                        FROM documents
+                        WHERE bank_name = ? AND product_name = ?
+                          AND status = 'NEEDS_PASSWORD' AND id <> ? AND file_path_locked IS NOT NULL
+                        ORDER BY period_ym DESC, id DESC
+                        """,
+                        bankName, productName, docId
+                );
+
+        for (Map<String, Object> sib : siblings) {
+            Long sibId = ((Number) sib.get("id")).longValue();
+            String sibLockedStr = (String) sib.get("file_path_locked");
+            if (sibLockedStr == null || sibLockedStr.isBlank()) continue;
+            try {
+                Path sibLockedPath = storageService.assertInsideRoot(Path.of(sibLockedStr));
+                if (!Files.exists(sibLockedPath)) continue;
+                String sibPeriod = String.valueOf(sib.get("period_ym"));
+                Path sibUnlockedDir = storageService.resolveStatementDir(bankName, productName, sibPeriod);
+                Path sibUnlockedPath = sibUnlockedDir.resolve(sibLockedPath.getFileName());
+                Map<String, Object> sibResp = workerClient.unlockAndExtract(sibLockedPath, sibUnlockedPath, List.of(password));
+                Map<String, Object> sibExtracted = (Map<String, Object>) sibResp.get("extracted");
+                String sibRawJson = objectMapper.writeValueAsString(sibExtracted).replace("\\u0000", "").replace("\u0000", "");
+                jdbc.update(
+                        """
+                        UPDATE documents
+                        SET file_path_unlocked = ?, raw_extracted_json = CAST(? AS jsonb), status = 'PARSED'
+                        WHERE id = ?
+                        """,
+                        sibUnlockedPath.toString(), sibRawJson, sibId
+                );
+                Long sibAcctId = sib.get("account_id") instanceof Number n ? n.longValue() : null;
+                String sibMsgId = sib.get("gmail_message_id") != null ? String.valueOf(sib.get("gmail_message_id")) : null;
+                int[] sibCounts = applyParsedStatement(docUserId, sibId, sibAcctId, sibMsgId, bankName, productName, sibPeriod, sibExtracted);
+                totalTxns += sibCounts[0];
+                totalHoldings += sibCounts[1];
+                applyPostParseRetention(sibId, sibLockedPath, sibUnlockedPath, retentionMode);
+                siblingUnlocked++;
+            } catch (Exception ignored) {
+                // Sibling PDF uses a different password — leave locked for review
+            }
+        }
+
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("unlocked", true);
+        out.put("documentId", docId);
+        out.put("transactionsInserted", totalTxns);
+        out.put("holdingsInserted", totalHoldings);
+        out.put("siblingUnlocked", siblingUnlocked);
+        out.put("savedToVault", savedToVault);
+        return out;
     }
 
     @Transactional
@@ -838,6 +1135,147 @@ public class StatementIngestionService {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    public BulkFileResult ingestPdfForBulk(
+            Long userId,
+            String bankName,
+            String productName,
+            String periodYm,
+            String originalName,
+            byte[] pdfBytes,
+            String explicitPassword,
+            Path tempUnlockedDir
+    ) throws IOException {
+        String safeFileName = (originalName == null || originalName.isBlank())
+                ? "statement.pdf"
+                : originalName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!safeFileName.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) {
+            safeFileName += ".pdf";
+        }
+        String sha256 = sha256Hex(pdfBytes);
+
+        // If this exact PDF already exists and is still locked, try unlocking it now instead of skipping.
+        List<Map<String, Object>> existingRows = jdbc.queryForList(
+                "SELECT id, status FROM documents WHERE COALESCE(user_id, 0) = COALESCE(?, 0) AND sha256_hash = ? LIMIT 1",
+                userId, sha256
+        );
+        if (!existingRows.isEmpty()) {
+            Long exId = ((Number) existingRows.get(0).get("id")).longValue();
+            String exStatus = String.valueOf(existingRows.get(0).get("status"));
+            if ("NEEDS_PASSWORD".equalsIgnoreCase(exStatus) && explicitPassword != null && !explicitPassword.isBlank()) {
+                try {
+                    Map<String, Object> unlocked = unlockSingleDocument(exId, explicitPassword.trim());
+                    Path tempCopy = null;
+                    if (tempUnlockedDir != null) {
+                        String uniqueName = java.util.UUID.randomUUID().toString().substring(0, 8) + "_" + safeFileName;
+                        Path lockedTmp = tempUnlockedDir.resolve("src_" + exId + "_" + uniqueName);
+                        Path unlockedTmp = tempUnlockedDir.resolve(uniqueName);
+                        Files.write(lockedTmp, pdfBytes);
+                        try {
+                            workerClient.unlockAndExtract(lockedTmp, unlockedTmp, List.of(explicitPassword.trim()));
+                            if (Files.isRegularFile(unlockedTmp)) tempCopy = unlockedTmp;
+                        } finally {
+                            Files.deleteIfExists(lockedTmp);
+                        }
+                    }
+                    int txns = unlocked.get("transactionsInserted") instanceof Number n ? n.intValue() : 0;
+                    int hlds = unlocked.get("holdingsInserted") instanceof Number n ? n.intValue() : 0;
+                    return new BulkFileResult(originalName, exId, "PARSED", txns, hlds, tempCopy, "Previously locked PDF unlocked & added.");
+                } catch (Exception ignored) {
+                    return new BulkFileResult(originalName, exId, "NEEDS_PASSWORD", 0, 0, null, "Incorrect password for PDF.");
+                }
+            }
+            return new BulkFileResult(originalName, exId, "DUPLICATE_SKIPPED", 0, 0, null, "Already uploaded (" + exStatus + ").");
+        }
+
+        String retentionMode = authService.getRetentionMode(userId);
+        String resolvedBank = (bankName == null || bankName.isBlank()) ? "General" : bankName.trim();
+        String resolvedProduct = (productName == null || productName.isBlank()) ? "FD" : productName.trim();
+        String resolvedPeriod = (periodYm == null || periodYm.isBlank())
+                ? java.time.YearMonth.now().toString().replace("-", "_")
+                : periodYm.trim();
+
+        Path lockedDir = storageService.resolveLockedStagingDir(resolvedBank, resolvedProduct, resolvedPeriod);
+        Path unlockedDir = storageService.resolveStatementDir(resolvedBank, resolvedProduct, resolvedPeriod);
+        Path lockedPath = lockedDir.resolve(safeFileName);
+        Path unlockedPath = unlockedDir.resolve(safeFileName);
+        Files.write(lockedPath, pdfBytes);
+
+        java.util.List<String> candidates = new java.util.ArrayList<>();
+        if (explicitPassword != null && !explicitPassword.isBlank()) {
+            candidates.add(explicitPassword.trim());
+        }
+        candidates.addAll(passwordCandidates.buildCandidates(userId, resolvedBank, resolvedProduct));
+
+        Map<String, Object> workerResp;
+        try {
+            workerResp = workerClient.unlockAndExtract(lockedPath, unlockedPath, candidates);
+        } catch (Exception unlockEx) {
+            Long lockedDocId = jdbc.queryForObject(
+                    """
+                    INSERT INTO documents (
+                        user_id, account_id, gmail_message_id, bank_name, product_name, period_ym,
+                        file_path_locked, file_path_unlocked, sha256_hash, status, source_subject, password_hint, retention_state
+                    ) VALUES (?, NULL, NULL, ?, ?, ?, ?, NULL, ?, 'NEEDS_PASSWORD', ?, ?, 'PENDING_UNLOCK')
+                    RETURNING id
+                    """,
+                    Long.class,
+                    userId, resolvedBank, resolvedProduct, resolvedPeriod,
+                    lockedPath.toString(), sha256, originalName,
+                    defaultBankPasswordHint(resolvedBank, resolvedProduct)
+            );
+            return new BulkFileResult(originalName, lockedDocId, "NEEDS_PASSWORD", 0, 0, null,
+                    explicitPassword != null && !explicitPassword.isBlank()
+                            ? "Incorrect password — saved in Locked PDFs."
+                            : "Password required — enter password or saved in Locked PDFs.");
+        }
+
+        // Preserve a clean unlocked temp copy for the single batch self-email before retention cleanup
+        Path tempCopy = null;
+        if (tempUnlockedDir != null && Files.isRegularFile(unlockedPath)) {
+            tempCopy = tempUnlockedDir.resolve(java.util.UUID.randomUUID().toString().substring(0, 8) + "_" + safeFileName);
+            Files.copy(unlockedPath, tempCopy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        Map<String, Object> extracted = (Map<String, Object>) workerResp.get("extracted");
+        String rawJson = objectMapper.writeValueAsString(extracted).replace("\\u0000", "").replace("\u0000", "");
+        Long docId = jdbc.queryForObject(
+                """
+                INSERT INTO documents (
+                    user_id, account_id, gmail_message_id, bank_name, product_name, period_ym,
+                    file_path_locked, file_path_unlocked, sha256_hash, raw_extracted_json, status,
+                    source_subject, password_hint, retention_state
+                ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), 'EXTRACTED', ?, ?, 'ARCHIVED')
+                RETURNING id
+                """,
+                Long.class,
+                userId, resolvedBank, resolvedProduct, resolvedPeriod,
+                lockedPath.toString(), unlockedPath.toString(), sha256, rawJson,
+                originalName, defaultBankPasswordHint(resolvedBank, resolvedProduct)
+        );
+
+        int[] counts = applyParsedStatement(userId, docId, null, null, resolvedBank, resolvedProduct, resolvedPeriod, extracted);
+        if (docId != null) {
+            jdbc.update("UPDATE documents SET status = 'PARSED' WHERE id = ?", docId);
+            applyPostParseRetention(docId, lockedPath, unlockedPath, retentionMode);
+        }
+        if (explicitPassword != null && !explicitPassword.isBlank()) {
+            passwordCandidates.saveLearnedPdfPassword(userId, resolvedBank, resolvedProduct, explicitPassword.trim());
+        }
+        return new BulkFileResult(originalName, docId, "PARSED", counts[0], counts[1], tempCopy, "Unlocked & added.");
+    }
+
+    public record BulkFileResult(
+            String fileName,
+            Long documentId,
+            String status,
+            int transactionsInserted,
+            int holdingsInserted,
+            Path tempUnlockedPath,
+            String message
+    ) {
     }
 
     public record IngestionResult(

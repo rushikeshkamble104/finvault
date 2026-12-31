@@ -152,6 +152,12 @@ class DeviceSecurityStore(context: Context) {
 
     fun setRefreshToken(scope: String, token: String) = putSecret("refresh_$scope", token)
     fun getRefreshToken(scope: String): String = getSecret("refresh_$scope")
+
+    // ---- Optional read-only GitHub token for private-repo APK updates ----
+
+    fun setUpdateToken(token: String) = putSecret("github_update_token", token.trim())
+    fun getUpdateToken(): String = getSecret("github_update_token")
+    fun hasUpdateToken(): Boolean = getSecret("github_update_token").isNotBlank()
     fun clearSessionSecrets(scope: String) {
         removeSecret("refresh_$scope")
         removeSecret("access_$scope")

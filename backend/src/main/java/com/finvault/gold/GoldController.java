@@ -26,6 +26,7 @@ import java.util.*;
 public class GoldController {
 
     private final GoldService goldService;
+    private final GoldMailDetectorService goldMailDetectorService;
     private final GoldPriceService goldPriceService;
     private final GoldAnalyticsService goldAnalyticsService;
     private final GoldSkillService goldSkillService;
@@ -33,12 +34,14 @@ public class GoldController {
     private final ObjectMapper objectMapper;
 
     public GoldController(GoldService goldService,
+                          GoldMailDetectorService goldMailDetectorService,
                           GoldPriceService goldPriceService,
                           GoldAnalyticsService goldAnalyticsService,
                           GoldSkillService goldSkillService,
                           GoldPdfAiAnalyzerService goldPdfAiAnalyzerService,
                           ObjectMapper objectMapper) {
         this.goldService = goldService;
+        this.goldMailDetectorService = goldMailDetectorService;
         this.goldPriceService = goldPriceService;
         this.goldAnalyticsService = goldAnalyticsService;
         this.goldSkillService = goldSkillService;
@@ -314,8 +317,12 @@ public class GoldController {
     }
 
     @PostMapping("/detect-from-mail")
-    public Map<String, Object> detectFromMail() {
-        return Map.of("scannedEmails", 0, "newlyDetected", 0, "alreadyImported", 0, "skippedPromotions", 0);
+    public Map<String, Object> detectFromMail(
+            @RequestParam(required = false) String ownerName,
+            HttpServletRequest req
+    ) {
+        Long userId = requireUserId(req);
+        return goldMailDetectorService.detectFromMail(userId, ownerName);
     }
 
     @GetMapping("/duplicates")

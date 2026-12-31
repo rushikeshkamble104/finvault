@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Loader2,
+  Square,
   Terminal,
 } from 'lucide-react';
 import { api, AuthStatus, setUnauthorizedHandler } from './api/client';
@@ -17,6 +18,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TrendsPage } from './pages/TrendsPage';
 import { VaultPage } from './pages/VaultPage';
+import { normalizePalette, ThemePalette } from './theme/palettes';
 import {
   AnalysisStatus,
   BudgetSummary,
@@ -75,6 +77,13 @@ export function App() {
     const saved = window.localStorage.getItem('finvault_theme');
     return saved ? saved === 'dark' : true;
   });
+  const [palette, setPalette] = useState<ThemePalette>(() => {
+    try {
+      return normalizePalette(window.localStorage.getItem('finvault_palette'));
+    } catch {
+      return 'maroon';
+    }
+  });
 
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [readiness, setReadiness] = useState<VaultReadiness | null>(null);
@@ -104,6 +113,16 @@ export function App() {
     window.finvaultDesktop?.saveAppState?.({ theme: dark ? 'dark' : 'light' });
   }, [dark]);
 
+  useEffect(() => {
+    document.documentElement.dataset.palette = palette;
+    try {
+      window.localStorage.setItem('finvault_palette', palette);
+    } catch {
+      // ignore
+    }
+    window.finvaultDesktop?.saveAppState?.({ palette });
+  }, [palette]);
+
   // Resume last section from Desktop app-state.json when available
   useEffect(() => {
     window.finvaultDesktop?.getAppState?.().then((st) => {
@@ -112,6 +131,9 @@ export function App() {
       }
       if (st?.theme === 'light' || st?.theme === 'dark') {
         setDark(st.theme === 'dark');
+      }
+      if (st?.palette) {
+        setPalette(normalizePalette(st.palette));
       }
     }).catch(() => {});
   }, []);
@@ -270,27 +292,42 @@ export function App() {
 
   const runningSync = syncJobs.find((j) => j.status === 'RUNNING');
   const isAnalyzing = analysisStatus?.status === 'RUNNING';
+  const wasSyncRunningRef = useRef(false);
+  const wasAnalyzingRef = useRef(false);
 
   useEffect(() => {
-    if (!runningSync) return;
-    const timer = window.setInterval(refreshAll, 500);
-    return () => window.clearInterval(timer);
+    if (runningSync) {
+      wasSyncRunningRef.current = true;
+      const timer = window.setInterval(refreshAll, 600);
+      return () => window.clearInterval(timer);
+    }
+    if (wasSyncRunningRef.current) {
+      wasSyncRunningRef.current = false;
+      void refreshAll();
+    }
   }, [runningSync?.id, refreshAll]);
 
   useEffect(() => {
-    if (!isAnalyzing) return;
-    const timer = window.setInterval(() => {
-      api
-        .getAnalysisStatus()
-        .then((st) => {
-          setAnalysisStatus(st);
-          if (st.status !== 'RUNNING') {
-            refreshAll();
-          }
-        })
-        .catch(() => {});
-    }, 400);
-    return () => window.clearInterval(timer);
+    if (isAnalyzing) {
+      wasAnalyzingRef.current = true;
+      const timer = window.setInterval(() => {
+        api
+          .getAnalysisStatus()
+          .then((st) => {
+            setAnalysisStatus(st);
+            if (st.status !== 'RUNNING') {
+              wasAnalyzingRef.current = false;
+              void refreshAll();
+            }
+          })
+          .catch(() => {});
+      }, 450);
+      return () => window.clearInterval(timer);
+    }
+    if (wasAnalyzingRef.current) {
+      wasAnalyzingRef.current = false;
+      void refreshAll();
+    }
   }, [isAnalyzing, refreshAll]);
 
   const handleStartAnalysis = async () => {
@@ -372,14 +409,23 @@ export function App() {
               const total = runningSync.total_messages ?? 0;
               const pct = runningSync.progress_pct ?? (total > 0 ? Math.min(100, Math.floor((runningSync.messages_scanned * 100) / total)) : 0);
               return (
-                <button
-                  onClick={() => setSection('sync')}
-                  style={{ backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' }}
-                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
-                >
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Syncing · {total > 0 ? `${runningSync.messages_scanned}/${total} (${pct}%)` : `${runningSync.messages_scanned} (${pct}%)`}
-                </button>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    onClick={() => setSection('sync')}
+                    style={{ backgroundColor: 'var(--fv-gold-soft)', color: 'var(--fv-gold)' }}
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+                  >
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Syncing · {total > 0 ? `${runningSync.messages_scanned}/${total} (${pct}%)` : `${runningSync.messages_scanned} (${pct}%)`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void api.stopSyncJob(runningSync.id).then(refreshAll)}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--fv-danger)]/40 bg-[var(--fv-danger-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--fv-danger)]"
+                  >
+                    <Square className="h-2.5 w-2.5" /> Stop
+                  </button>
+                </div>
               );
             })()}
             {isAnalyzing && (() => {
@@ -387,13 +433,22 @@ export function App() {
               const total = analysisStatus?.total_files ?? 0;
               const pct = analysisStatus?.progress_pct ?? (total > 0 ? Math.min(100, Math.floor((done * 100) / total)) : 0);
               return (
-                <span
-                  style={{ backgroundColor: 'var(--fv-accent-soft)', color: 'var(--fv-accent)' }}
-                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
-                >
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Unlocking · {total > 0 ? `${done}/${total} (${pct}%)` : `${pct}%`}
-                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <span
+                    style={{ backgroundColor: 'var(--fv-accent-soft)', color: 'var(--fv-accent)' }}
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+                  >
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Unlocking · {total > 0 ? `${done}/${total} (${pct}%)` : `${pct}%`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void api.stopAnalysis().then(refreshAll)}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--fv-danger)]/40 bg-[var(--fv-danger-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--fv-danger)]"
+                  >
+                    <Square className="h-2.5 w-2.5" /> Stop
+                  </button>
+                </div>
               );
             })()}
           </div>
@@ -418,10 +473,18 @@ export function App() {
                   <div className="flex items-center gap-3 text-[11px] text-[var(--fv-ink-muted)] tabular-nums">
                     <span>Progress: <strong className="text-[var(--fv-accent)]">{pct}%</strong></span>
                     <span>Processed: <strong className="text-[var(--fv-ink)]">{done}/{total}</strong></span>
-                    <span>Unlocked: <strong style={{ color: 'var(--fv-accent)' }}>{analysisStatus.newly_unlocked ?? 0}</strong></span>
+                    <span>Unlocked: <strong style={{ color: 'var(--fv-profit)' }}>{analysisStatus.newly_unlocked ?? 0}</strong></span>
                     <span>Locked: <strong style={{ color: 'var(--fv-warn)' }}>{analysisStatus.still_locked ?? 0}</strong></span>
                     <span>Txns: <strong style={{ color: 'var(--fv-gold)' }}>{analysisStatus.txns_inserted ?? 0}</strong></span>
-                    {!isAnalyzing && (
+                    {isAnalyzing ? (
+                      <button
+                        type="button"
+                        onClick={() => void api.stopAnalysis().then(refreshAll)}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--fv-danger)]/40 bg-[var(--fv-danger-soft)] px-2 py-0.5 font-medium text-[var(--fv-danger)]"
+                      >
+                        <Square className="h-2.5 w-2.5" /> Stop
+                      </button>
+                    ) : (
                       <button onClick={() => setShowLogs(false)} className="hover:text-[var(--fv-ink)]">
                         Hide
                       </button>
@@ -474,7 +537,7 @@ export function App() {
             />
           )}
           {section === 'holdings' && <HoldingsPage holdings={holdings} onChanged={refreshAll} />}
-          {section === 'budget' && <BudgetPage />}
+          {section === 'budget' && <BudgetPage onChanged={refreshAll} />}
           {section === 'gold' && (
             <ErrorBoundary scope="Gold Inventory">
               <GoldPage
@@ -505,12 +568,14 @@ export function App() {
           {(section === 'settings' || section === 'sync') && (
             <SettingsPage
               dark={dark}
+              palette={palette}
               hasPin={Boolean(auth?.hasPin)}
               initialTab={section === 'sync' ? 'mail-sync' : 'general'}
               syncJobs={syncJobs}
               userEmail={auth?.email}
               preferredMailSource={auth?.preferredMailSource}
               onToggleTheme={() => setDark((d) => !d)}
+              onSelectPalette={setPalette}
               onPinUpdated={(hasPin: boolean) => setAuth((prev) => (prev ? { ...prev, hasPin } : prev))}
               onLockdown={handleLockSession}
               onAccountDeleted={handleAccountDeleted}

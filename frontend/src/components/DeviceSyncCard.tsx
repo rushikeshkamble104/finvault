@@ -59,6 +59,7 @@ export function DeviceSyncCard() {
   const [revokingId, setRevokingId] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [bindError, setBindError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const prevCountRef = useRef<number | null>(null);
 
@@ -71,6 +72,7 @@ export function DeviceSyncCard() {
       ]);
       setEnabled(cfg.enabled);
       setRunning(cfg.running);
+      setBindError(cfg.bindError || null);
       setLanIp(cfg.lanIp || devRes.lanIp);
       setSyncPort(cfg.lanPort || devRes.syncPort);
       if (!silent) setPortDraft(String(cfg.lanPort || devRes.syncPort));
@@ -133,6 +135,7 @@ export function DeviceSyncCard() {
       const res = await api.updateCompanionSettings({ enabled: next });
       setEnabled(res.enabled);
       setRunning(res.running);
+      setBindError(res.bindError || null);
       setSyncPort(res.lanPort);
       setPortDraft(String(res.lanPort));
       if (!res.enabled) setPairing(null);
@@ -161,6 +164,7 @@ export function DeviceSyncCard() {
       setSyncPort(res.lanPort);
       setPortDraft(String(res.lanPort));
       setRunning(res.running);
+      setBindError(res.bindError || null);
       setShowSettings(false);
       setNotice(`Saved Wi-Fi sync port (${res.lanPort}).`);
     } catch (ex) {
@@ -300,6 +304,18 @@ export function DeviceSyncCard() {
       {error && (
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[12px] text-rose-500">
           {error}
+        </div>
+      )}
+      {enabled && bindError && (
+        <div
+          style={{
+            backgroundColor: 'var(--fv-warn-soft)',
+            borderColor: 'color-mix(in srgb, var(--fv-warn) 40%, transparent)',
+            color: 'var(--fv-warn)',
+          }}
+          className="rounded-xl border px-3.5 py-2 text-[12px]"
+        >
+          {bindError} Close any duplicate FinVault instance or choose a different port under <strong>Configure</strong>.
         </div>
       )}
 

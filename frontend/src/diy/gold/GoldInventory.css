@@ -423,14 +423,6 @@ html.dark .gold-btn-gold:hover:not(:disabled) {
   border-color: rgba(245, 158, 11, 0.3);
 }
 
-.gold-price-notice.error,
-.gold-inventory-status.error,
-.gold-inventory-notice.error {
-  color: var(--gold-negative);
-  background: var(--gold-negative-bg);
-  border-color: rgba(244, 63, 94, 0.3);
-}
-
 .gold-price-notice.info,
 .gold-inventory-status.loading {
   color: var(--gold-info);
@@ -438,10 +430,27 @@ html.dark .gold-btn-gold:hover:not(:disabled) {
   border-color: rgba(59, 130, 246, 0.25);
 }
 
+.gold-price-notice.ok,
 .gold-inventory-status.ok {
   color: var(--gold-positive);
   background: var(--gold-positive-bg);
-  border-color: rgba(16, 185, 129, 0.3);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.gold-price-notice.error,
+.gold-inventory-status.error,
+.gold-inventory-notice.error {
+  color: #FCA5A5;
+  background: rgba(123, 30, 52, 0.24);
+  border-color: rgba(192, 59, 54, 0.55);
+}
+
+:root:not(.dark) .gold-price-notice.error,
+:root:not(.dark) .gold-inventory-status.error,
+:root:not(.dark) .gold-inventory-notice.error {
+  color: #7B1E34;
+  background: rgba(123, 30, 52, 0.10);
+  border-color: rgba(123, 30, 52, 0.42);
 }
 
 /* KPI Summary Cards */

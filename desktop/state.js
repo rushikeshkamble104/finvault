@@ -14,13 +14,21 @@ const VALID_SECTIONS = new Set([
   'settings',
 ]);
 
+const VALID_PALETTES = new Set(['maroon', 'emerald', 'sapphire', 'plum', 'amber', 'slate']);
+
 const DEFAULT_STATE = {
   windowBounds: { width: 1280, height: 820, x: null, y: null, maximized: false },
   lastSection: 'portfolio',
   theme: 'dark',
+  palette: 'maroon',
   launchAtLogin: false,
   setupDismissed: false,
 };
+
+function sanitizePalette(raw) {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return VALID_PALETTES.has(s) ? s : 'maroon';
+}
 
 function sanitizeSection(raw) {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -60,6 +68,7 @@ function sanitizeState(raw) {
     windowBounds: sanitizeBounds(src.windowBounds),
     lastSection: sanitizeSection(src.lastSection),
     theme: src.theme === 'light' ? 'light' : 'dark',
+    palette: sanitizePalette(src.palette),
     launchAtLogin: Boolean(src.launchAtLogin),
     setupDismissed: Boolean(src.setupDismissed),
   };
@@ -105,6 +114,7 @@ function createStateStore(filePath) {
       ...(patch.windowBounds ? { windowBounds: sanitizeBounds({ ...state.windowBounds, ...patch.windowBounds }) } : {}),
       ...(patch.lastSection !== undefined ? { lastSection: sanitizeSection(patch.lastSection) } : {}),
       ...(patch.theme === 'light' || patch.theme === 'dark' ? { theme: patch.theme } : {}),
+      ...(patch.palette !== undefined ? { palette: sanitizePalette(patch.palette) } : {}),
       ...(patch.launchAtLogin !== undefined ? { launchAtLogin: Boolean(patch.launchAtLogin) } : {}),
       ...(patch.setupDismissed !== undefined ? { setupDismissed: Boolean(patch.setupDismissed) } : {}),
     };
@@ -119,7 +129,9 @@ function createStateStore(filePath) {
 module.exports = {
   DEFAULT_STATE,
   VALID_SECTIONS,
+  VALID_PALETTES,
   sanitizeSection,
+  sanitizePalette,
   sanitizeBounds,
   sanitizeState,
   isBoundsVisibleOnDisplays,

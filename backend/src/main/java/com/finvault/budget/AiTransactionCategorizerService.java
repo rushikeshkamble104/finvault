@@ -74,6 +74,7 @@ public class AiTransactionCategorizerService {
     private final AtomicReference<String> activeModel = new AtomicReference<>("");
     private final AtomicReference<String> lastError = new AtomicReference<>(null);
     private final AtomicLong startedAtMs = new AtomicLong(0);
+    private final AtomicLong finishedAtMs = new AtomicLong(0);
     private final AtomicReference<Runnable> cancelHttp = new AtomicReference<>(() -> {});
     private final AtomicReference<Thread> workerThread = new AtomicReference<>(null);
     private final CopyOnWriteArrayList<Map<String, Object>> recentMappings = new CopyOnWriteArrayList<>();
@@ -104,9 +105,11 @@ public class AiTransactionCategorizerService {
     public Map<String, Object> getStatus() {
         String st = status.get();
         int mTotal = merchantsTotal.get();
-        int mDone = merchantsProcessed.get();
+        int mDone = mTotal > 0 ? Math.min(merchantsProcessed.get(), mTotal) : merchantsProcessed.get();
         int tTotal = actionableTxnsTotal.get();
-        int tDone = txnsProcessed.get();
+        int tDone = tTotal > 0 ? Math.min(txnsProcessed.get(), tTotal) : txnsProcessed.get();
+        int bTotal = batchesTotal.get();
+        int bDone = bTotal > 0 ? Math.min(batchesDone.get(), bTotal) : batchesDone.get();
         int pct;
         if ("COMPLETED".equals(st)) {
             pct = 100;
@@ -117,8 +120,12 @@ public class AiTransactionCategorizerService {
         } else {
             pct = 0;
         }
-        long elapsedSec = startedAtMs.get() > 0 && ("RUNNING".equals(st) || "COMPLETED".equals(st) || "STOPPED".equals(st))
-                ? Math.max(0, (System.currentTimeMillis() - startedAtMs.get()) / 1000)
+        long startMs = startedAtMs.get();
+        long endMs = "RUNNING".equals(st)
+                ? System.currentTimeMillis()
+                : (finishedAtMs.get() > 0 ? finishedAtMs.get() : System.currentTimeMillis());
+        long elapsedSec = startMs > 0 && ("RUNNING".equals(st) || "COMPLETED".equals(st) || "STOPPED".equals(st) || "FAILED".equals(st))
+                ? Math.max(0, (endMs - startMs) / 1000)
                 : 0;
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -131,8 +138,8 @@ public class AiTransactionCategorizerService {
         out.put("merchantsProcessed", mDone);
         out.put("actionableTxnsTotal", tTotal);
         out.put("txnsProcessed", tDone);
-        out.put("batchesTotal", batchesTotal.get());
-        out.put("batchesDone", batchesDone.get());
+        out.put("batchesTotal", bTotal);
+        out.put("batchesDone", bDone);
         out.put("progressPct", pct);
         out.put("txnsUpdated", txnsUpdated.get());
         out.put("skippedNoise", skippedNoise.get());
@@ -155,6 +162,7 @@ public class AiTransactionCategorizerService {
         Thread t = workerThread.get();
         if (t != null) t.interrupt();
         if ("RUNNING".equals(status.get())) {
+            finishedAtMs.set(System.currentTimeMillis());
             currentStage.set("Stopped by user");
             status.set("STOPPED");
         }
@@ -186,6 +194,7 @@ public class AiTransactionCategorizerService {
             currentMerchant.set("");
             currentStage.set("Scanning uncategorized transactions…");
             startedAtMs.set(System.currentTimeMillis());
+            finishedAtMs.set(0);
             status.set("RUNNING");
 
             // 0 or negative means process ALL actionable uncategorized merchants (safety ceiling 10,000)
@@ -459,6 +468,9 @@ public class AiTransactionCategorizerService {
             currentStage.set("Failed");
             status.set("FAILED");
         } finally {
+            if (finishedAtMs.get() == 0 && startedAtMs.get() > 0) {
+                finishedAtMs.set(System.currentTimeMillis());
+            }
             cancelHttp.set(() -> {});
             workerThread.set(null);
         }

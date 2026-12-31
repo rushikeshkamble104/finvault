@@ -3,9 +3,13 @@ package com.finvault.mobile.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -14,19 +18,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.finvault.mobile.ui.theme.AppPalette
 import com.finvault.mobile.ui.theme.Emerald500
 import com.finvault.mobile.ui.theme.GoldAccent
 import com.finvault.mobile.ui.theme.MaroonBright
 import com.finvault.mobile.ui.theme.Rose500
+import com.finvault.mobile.update.AppUpdater
 
 @Composable
 fun ProfileSettingsScreen(
     displayName: String,
     email: String,
     darkTheme: Boolean,
+    appPalette: AppPalette,
+    updateState: AppUpdater.UpdateState,
+    hasUpdateToken: Boolean,
     screenshotProtection: Boolean,
     devicePinEnabled: Boolean,
     devicePinSyncedFromMac: Boolean,
@@ -41,6 +51,11 @@ fun ProfileSettingsScreen(
     statusMessage: String?,
     onBack: () -> Unit,
     onToggleTheme: () -> Unit,
+    onSelectPalette: (AppPalette) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onOpenReleases: () -> Unit,
+    onSaveUpdateToken: (String) -> Unit,
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onSetDevicePin: (String) -> Unit,
     onLockDevicePin: () -> Unit,
@@ -56,6 +71,8 @@ fun ProfileSettingsScreen(
     var lanIpInput by remember(defaultLanIp) { mutableStateOf(defaultLanIp) }
     var lanPortInput by remember(defaultLanPort) { mutableStateOf(defaultLanPort.toString()) }
     var pairCodeInput by remember { mutableStateOf("") }
+    var tokenOpen by remember { mutableStateOf(false) }
+    var tokenDraft by remember { mutableStateOf("") }
 
     val initial = displayName.ifBlank { email }.firstOrNull()?.uppercaseChar()?.toString() ?: "F"
 
@@ -305,6 +322,126 @@ fun ProfileSettingsScreen(
             }
         }
 
+        // App Updates Card
+        item {
+            val updBusy = updateState.status == AppUpdater.Status.CHECKING ||
+                updateState.status == AppUpdater.Status.DOWNLOADING ||
+                updateState.status == AppUpdater.Status.VERIFYING ||
+                updateState.status == AppUpdater.Status.INSTALLING
+            val updColor = when (updateState.status) {
+                AppUpdater.Status.ERROR -> Rose500
+                AppUpdater.Status.UP_TO_DATE -> Emerald500
+                else -> GoldAccent
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("App Updates", fontWeight = FontWeight.SemiBold)
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = GoldAccent.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                "v${updateState.currentVersion}",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldAccent,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onCheckUpdates,
+                            enabled = !updBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (updateState.status == AppUpdater.Status.CHECKING) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text("Check for Updates")
+                        }
+                        if (updateState.status == AppUpdater.Status.AVAILABLE) {
+                            OutlinedButton(onClick = onInstallUpdate, enabled = !updBusy) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Update")
+                            }
+                        }
+                    }
+                    if (updateState.status == AppUpdater.Status.DOWNLOADING || updateState.status == AppUpdater.Status.VERIFYING) {
+                        LinearProgressIndicator(
+                            progress = { (updateState.progressPct / 100f).coerceIn(0.02f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (updateState.message.isNotBlank()) {
+                        Surface(
+                            color = updColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, updColor.copy(alpha = 0.45f)),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(updateState.message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = updColor)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { tokenOpen = !tokenOpen }) {
+                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (hasUpdateToken) "Token (Saved)" else "Private Repo Token", style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(onClick = onOpenReleases) {
+                            Text("Releases ↗", style = MaterialTheme.typography.labelSmall, color = GoldAccent)
+                        }
+                    }
+                    if (tokenOpen) {
+                        OutlinedTextField(
+                            value = tokenDraft,
+                            onValueChange = { tokenDraft = it },
+                            label = { Text("GitHub read-only token") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    onSaveUpdateToken(tokenDraft)
+                                    tokenDraft = ""
+                                    tokenOpen = false
+                                },
+                                enabled = tokenDraft.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Save Token") }
+                            if (hasUpdateToken) {
+                                OutlinedButton(onClick = {
+                                    onSaveUpdateToken("")
+                                    tokenDraft = ""
+                                }) { Text("Clear") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Security, Backups & Preferences Card
         item {
             Card(
@@ -332,6 +469,40 @@ fun ProfileSettingsScreen(
                     ) {
                         Text("Dark Theme", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = darkTheme, onCheckedChange = { onToggleTheme() })
+                    }
+                    Text("Theme Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppPalette.entries.forEach { pal ->
+                            val selected = pal == appPalette
+                            Surface(
+                                onClick = { onSelectPalette(pal) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) GoldAccent else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(14.dp).clip(CircleShape).background(Color(pal.swatchHex)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (selected) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
+                                        }
+                                    }
+                                    Text(pal.label.substringBefore(' '), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -183,8 +183,43 @@ public class AnalyticsService {
         ccUtilization.put("fy_utilization_pct", fyUtilPct);
         ccUtilization.put("fy_peak_pct", fyPeakPct);
 
+        Map<String, Object> loanRow = userId != null
+                ? jdbc.queryForMap(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE status = 'ACTIVE') AS active_loans,
+                    COUNT(*) FILTER (WHERE needs_review = TRUE) AS loans_needing_review,
+                    COALESCE(SUM(COALESCE(outstanding_balance, 0)) FILTER (WHERE status IN ('ACTIVE', 'REVIEW')), 0) AS total_liabilities,
+                    COALESCE(SUM(COALESCE(emi_amount, 0)) FILTER (WHERE status = 'ACTIVE'), 0) AS total_monthly_emi
+                FROM loans
+                WHERE user_id = ?
+                """,
+                userId)
+                : jdbc.queryForMap(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE status = 'ACTIVE') AS active_loans,
+                    COUNT(*) FILTER (WHERE needs_review = TRUE) AS loans_needing_review,
+                    COALESCE(SUM(COALESCE(outstanding_balance, 0)) FILTER (WHERE status IN ('ACTIVE', 'REVIEW')), 0) AS total_liabilities,
+                    COALESCE(SUM(COALESCE(emi_amount, 0)) FILTER (WHERE status = 'ACTIVE'), 0) AS total_monthly_emi
+                FROM loans
+                """
+        );
+        BigDecimal totalLiabilities = loanRow.get("total_liabilities") instanceof BigDecimal bd
+                ? bd : BigDecimal.ZERO;
+        BigDecimal totalMonthlyEmi = loanRow.get("total_monthly_emi") instanceof BigDecimal bd
+                ? bd : BigDecimal.ZERO;
+        int activeLoansCount = loanRow.get("active_loans") instanceof Number n ? n.intValue() : 0;
+        int loansNeedingReview = loanRow.get("loans_needing_review") instanceof Number n ? n.intValue() : 0;
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("netWorth", totalCurrent);
+        result.put("grossAssets", totalCurrent);
+        result.put("totalLiabilities", totalLiabilities);
+        result.put("totalMonthlyEmi", totalMonthlyEmi);
+        result.put("activeLoansCount", activeLoansCount);
+        result.put("loansNeedingReview", loansNeedingReview);
+        result.put("netWorthAfterLoans", totalCurrent.subtract(totalLiabilities));
         result.put("totalInvested", totalInvested);
         result.put("allocation", allocation);
         result.put("cashflow", cashflow);

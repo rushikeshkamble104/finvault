@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { api, formatCompactINR, formatINR, humanizeCode, SecurityAuditEvent } from '../api/client';
 import { CardStack } from '../components/CardStack';
+import { LoansSection } from '../components/LoansSection';
 import { PortfolioAiPanel } from '../components/PortfolioAiPanel';
 import MaturityCalendarRaw from '../diy/portfolio/MaturityCalendar';
 
@@ -163,7 +164,11 @@ export function PortfolioPage({
     goldSummary?.profitLoss !== null && goldSummary?.profitLoss !== undefined
       ? Number(goldSummary.profitLoss)
       : 0;
-  const netWorth = holdingsNetWorth + goldCurrentValue;
+  const totalLiabilities = Number(summary?.totalLiabilities ?? 0);
+  const totalMonthlyEmi = Number(summary?.totalMonthlyEmi ?? 0);
+  const loansNeedingReview = Number(summary?.loansNeedingReview ?? 0);
+  const grossAssets = holdingsNetWorth + goldCurrentValue;
+  const netWorth = grossAssets - totalLiabilities;
   const invested = holdingsInvested + goldActiveBasis;
   const gain = holdingsNetWorth - holdingsInvested + goldTotalPnl;
 
@@ -312,6 +317,19 @@ export function PortfolioPage({
   }, [holdings, search, categoryFilter, sortBy, reviewFocus]);
 
   const handleReviewAnomaly = (anomaly: { code: string; title: string; targetSection?: string }) => {
+    if (anomaly.code === 'LOANS_NEED_REVIEW') {
+      document.getElementById('portfolio-loans')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (anomaly.code === 'LOCKED_PDFS') {
+      try {
+        window.sessionStorage.setItem('fv_focus_vault_docs', 'LOCKED');
+      } catch {
+        // ignore storage errors
+      }
+      onNavigate?.('vault');
+      return;
+    }
     if (anomaly.code === 'UNCATEGORIZED_TXNS') {
       try {
         window.sessionStorage.setItem('fv_focus_ai_categorizer', '1');
@@ -608,7 +626,13 @@ export function PortfolioPage({
         <StatCard
           label="Total Net Worth"
           value={formatINR(netWorth)}
-          sub={goldCurrentValue > 0 ? `Holdings + ${formatINR(goldCurrentValue)} gold` : `Basis ${formatINR(invested)}`}
+          sub={
+            totalLiabilities > 0
+              ? `Assets ${formatCompactINR(grossAssets)} · Loans −${formatCompactINR(totalLiabilities)}${totalMonthlyEmi > 0 ? ` · EMI ${formatCompactINR(totalMonthlyEmi)}/mo` : ''}${loansNeedingReview > 0 ? ` (${loansNeedingReview} review)` : ''}`
+              : goldCurrentValue > 0
+                ? `Holdings + ${formatINR(goldCurrentValue)} gold`
+                : `Basis ${formatINR(invested)}`
+          }
         />
         <StatCard
           label="Total P&L"
@@ -1131,6 +1155,9 @@ export function PortfolioPage({
           )}
         </div>
       </div>
+
+      {/* Loans & Liabilities — Portfolio Impact */}
+      <LoansSection onChanged={onChanged} />
 
       {cards.length > 0 && <CardStack cards={cards} title="Credit Cards" />}
 

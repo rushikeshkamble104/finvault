@@ -2,6 +2,8 @@ package com.finvault.mailcraft;
 
 import com.finvault.gmail.LocalMailboxSyncService;
 import com.finvault.security.AuthController;
+import com.finvault.security.AuthFilter;
+import com.finvault.security.AuthService;
 import com.finvault.worker.PythonWorkerClient;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
@@ -13,7 +15,8 @@ import java.util.Map;
 /**
  * OS-aware MailCraft backend bridge: detects macOS/Windows/Linux, installs the official
  * verified UCSLabs/mailcraft release on explicit request, launches MailCraft for native
- * passwordless Google/Microsoft sign-in, and syncs mailbox.mailcraft into PostgreSQL.
+ * passwordless Google/Microsoft sign-in, syncs mailbox.mailcraft into PostgreSQL, and
+ * sends or prepares structured [FinVault Update] self-emails.
  */
 @RestController
 @RequestMapping("/api/mailcraft")
@@ -21,13 +24,16 @@ public class MailCraftController {
 
     private final PythonWorkerClient workerClient;
     private final LocalMailboxSyncService localMailboxSyncService;
+    private final SelfMailSyncService selfMailSyncService;
 
     public MailCraftController(
             PythonWorkerClient workerClient,
-            LocalMailboxSyncService localMailboxSyncService
+            LocalMailboxSyncService localMailboxSyncService,
+            SelfMailSyncService selfMailSyncService
     ) {
         this.workerClient = workerClient;
         this.localMailboxSyncService = localMailboxSyncService;
+        this.selfMailSyncService = selfMailSyncService;
     }
 
     @GetMapping("/status")
@@ -84,9 +90,74 @@ public class MailCraftController {
         }
     }
 
+    @GetMapping("/self-mail/config")
+    public ResponseEntity<Map<String, Object>> selfMailConfig(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(selfMailSyncService.getConfigStatus(userId, actorEmail(httpReq)));
+    }
+
+    @PostMapping("/self-mail/config")
+    public ResponseEntity<?> saveSelfMailConfig(
+            @RequestBody SelfMailSyncService.SmtpConfigRequest req,
+            HttpServletRequest httpReq
+    ) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        try {
+            return ResponseEntity.ok(selfMailSyncService.saveConfig(userId, req, actorEmail(httpReq)));
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    @DeleteMapping("/self-mail/config")
+    public ResponseEntity<?> clearSelfMailConfig(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        selfMailSyncService.clearConfig(userId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/self-mail/test")
+    public ResponseEntity<?> testSelfMail(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        return ResponseEntity.ok(selfMailSyncService.sendTestEmail(userId, actorEmail(httpReq)));
+    }
+
+    @PostMapping("/send-self-update")
+    public ResponseEntity<?> sendSelfUpdate(
+            @RequestBody SelfUpdateRequest req,
+            HttpServletRequest httpReq
+    ) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        try {
+            return ResponseEntity.ok(selfMailSyncService.sendSelfUpdate(
+                    userId,
+                    actorEmail(httpReq),
+                    req == null ? "LOAN" : req.entity(),
+                    req == null ? null : req.entityId(),
+                    req == null ? Map.of() : req.data()
+            ));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+        }
+    }
+
+    private String actorEmail(HttpServletRequest req) {
+        Object p = req.getAttribute(AuthFilter.PRINCIPAL_ATTR);
+        if (p instanceof AuthService.SessionPrincipal sp && sp.email() != null) return sp.email();
+        return "";
+    }
+
     public record InstallRequest(String target) {
     }
 
     public record SyncRequest(String afterDate, int maxMessages, String focusScope) {
+    }
+
+    public record SelfUpdateRequest(String entity, Long entityId, Map<String, Object> data) {
     }
 }

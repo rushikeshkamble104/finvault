@@ -1270,6 +1270,7 @@ function registerIpcHandlers() {
   ipcMain.handle('finvault:check-for-updates', () => updater?.checkForUpdates() || null);
   ipcMain.handle('finvault:install-update', () => updater?.downloadAndInstall() || null);
   ipcMain.handle('finvault:set-auto-update', (_event, enabled) => updater?.setAutoCheck(Boolean(enabled)) || null);
+  ipcMain.handle('finvault:set-update-token', (_event, token) => updater?.setUpdateToken(String(token || '')) || null);
   ipcMain.handle('finvault:open-release-page', () => updater?.openReleasePage() || { opened: false });
 
   ipcMain.handle('finvault:get-app-state', () => stateStore?.getState() || null);
@@ -1278,6 +1279,7 @@ function registerIpcHandlers() {
     return stateStore.update({
       ...(patch.lastSection !== undefined ? { lastSection: patch.lastSection } : {}),
       ...(patch.theme !== undefined ? { theme: patch.theme } : {}),
+      ...(patch.palette !== undefined ? { palette: patch.palette } : {}),
       ...(patch.setupDismissed !== undefined ? { setupDismissed: patch.setupDismissed } : {}),
     });
   });

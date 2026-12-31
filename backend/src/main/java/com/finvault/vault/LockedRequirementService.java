@@ -19,7 +19,8 @@ import java.util.regex.Pattern;
 @Service
 public class LockedRequirementService {
 
-    private static final Pattern FILENAME_LAST4 = Pattern.compile("(?<!\\d)(\\d{4})(?=\\.pdf$|\\b)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MASKED_LAST4 = Pattern.compile("(?:ending(?:\\s+with|\\s+in)?\\s*|x{2,}|\\*{2,})(\\d{4})(?!\\d)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FILENAME_LAST4 = Pattern.compile("(?<!\\d)(\\d{4})(?=\\.pdf$)", Pattern.CASE_INSENSITIVE);
 
     private final JdbcTemplate jdbc;
     private final VaultCryptoService vaultCrypto;
@@ -113,10 +114,8 @@ public class LockedRequirementService {
                 .toList());
 
         String note;
-        if (askedFields.isEmpty()) {
-            note = "No specific rule detected in email hint. Add " + issuer
-                    + (isCard ? " credit card number" : " bank credentials / custom password")
-                    + " in Vault and re-run analysis.";
+        if (fieldsList.isEmpty()) {
+            note = "No specific rule detected in email hint. Open this PDF below to check the hint or enter its password manually.";
         } else if (missingCount > 0) {
             List<String> missingLabels = askedFields.stream()
                     .filter(f -> Boolean.TRUE.equals(f.get("required")) && !Boolean.TRUE.equals(f.get("inVault")))
@@ -401,6 +400,7 @@ public class LockedRequirementService {
         if (s.contains("SBI")) return "State Bank of India (SBI)";
         if (s.contains("HSBC")) return "HSBC";
         if (s.contains("AXIS")) return "Axis Bank";
+        if (s.contains("@SC.COM") || s.contains("STANDARD CHARTERED") || s.contains("STANDARD_CHARTERED")) return "Standard Chartered Bank";
         if (s.contains("AU ") || s.contains("AUBANK")) return "AU Small Finance Bank";
         if (s.contains("KOTAK")) return "Kotak Mahindra Bank";
         if (s.contains("INDUSIND")) return "IndusInd Bank";
@@ -420,8 +420,30 @@ public class LockedRequirementService {
     }
 
     public String inferLast4(String filePath, String subject) {
-        Matcher m = FILENAME_LAST4.matcher(str(filePath) + " " + str(subject));
-        return m.find() ? m.group(1) : null;
+        String text = str(subject) + " " + str(filePath);
+        Matcher m1 = MASKED_LAST4.matcher(text);
+        if (m1.find()) {
+            String digits = m1.group(1);
+            if (!looksLikeYear(digits) || text.toLowerCase(Locale.ROOT).contains("ending")) {
+                return digits;
+            }
+        }
+        Matcher m2 = FILENAME_LAST4.matcher(str(filePath));
+        if (m2.find()) {
+            String digits = m2.group(1);
+            if (!looksLikeYear(digits)) return digits;
+        }
+        return null;
+    }
+
+    private boolean looksLikeYear(String fourDigits) {
+        if (fourDigits == null || fourDigits.length() != 4) return false;
+        try {
+            int y = Integer.parseInt(fourDigits);
+            return y >= 2010 && y <= 2035;
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
     }
 
     private String str(Object obj) {

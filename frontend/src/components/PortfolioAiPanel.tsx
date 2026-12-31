@@ -38,6 +38,7 @@ interface BgInsights {
   summaryText?: string | null;
   suggestions: Array<{ title: string; detail: string; priority: 'high' | 'medium' | 'low'; source?: string }>;
   anomalies: Array<{ code: string; severity: 'high' | 'medium' | 'low'; title: string; detail: string; targetSection?: string }>;
+  dismissedItems?: Array<{ itemKey: string; itemKind: 'ANOMALY' | 'SUGGESTION'; title: string; createdAt?: string | null }>;
   proposedFixes: Array<{ id: string; kind: string; title: string; detail: string; merchant?: string; category?: string }>;
   errorMessage?: string | null;
   analyzedAt?: string | null;
@@ -68,17 +69,25 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
   const [stopping, setStopping] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [dismissBusyKey, setDismissBusyKey] = useState<string | null>(null);
+  const [showResolved, setShowResolved] = useState(false);
   const [fixNotice, setFixNotice] = useState<string | null>(null);
   const runStartMsRef = useRef<number | null>(null);
+  const prevBgStatusRef = useRef<string | null>(null);
 
   const loadBg = useCallback(async () => {
     try {
       const data = await api.getPortfolioInsights();
+      const prevStatus = prevBgStatusRef.current;
+      prevBgStatusRef.current = data.status;
       setBg(data);
       if (data.status !== 'RUNNING') {
         runStartMsRef.current = null;
         setElapsedSec(0);
         setStopping(false);
+        if (prevStatus === 'RUNNING') {
+          onChanged?.();
+        }
       } else if (runStartMsRef.current == null) {
         runStartMsRef.current = Date.now();
       }
@@ -86,7 +95,7 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
     } catch {
       return null;
     }
-  }, []);
+  }, [onChanged]);
 
   const startBgAudit = useCallback(async () => {
     try {
@@ -110,11 +119,12 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
     }
   }, [loadBg]);
 
-  // Load persisted intelligence on mount WITHOUT auto-starting Ollama on unlock.
-  // Analysis runs strictly after Mail Sync completes or when the user clicks "Analyze Portfolio".
+  // Load persisted intelligence on mount and refresh live anomaly counts when holdings/loans change.
+  // Analysis itself runs strictly after Mail Sync completes or when the user clicks "Analyze Portfolio".
   useEffect(() => {
+    if (prevBgStatusRef.current === 'RUNNING') return;
     void loadBg();
-  }, [loadBg]);
+  }, [loadBg, holdings.length, summary?.loansNeedingReview, summary?.totalLiabilities]);
 
   // Live poll and elapsed timer while background local AI audit is RUNNING
   useEffect(() => {
@@ -333,6 +343,32 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
     }
   };
 
+  const handleDismiss = async (itemKind: 'ANOMALY' | 'SUGGESTION', itemKey: string, title: string) => {
+    setDismissBusyKey(itemKey);
+    try {
+      const next = await api.dismissPortfolioInsight({ itemKind, itemKey, title });
+      setBg(next as unknown as BgInsights);
+      setFixNotice(`Marked as known / resolved: "${title}"`);
+      window.setTimeout(() => setFixNotice(null), 3500);
+    } catch (e) {
+      setFixNotice(e instanceof Error ? e.message : 'Could not mark item resolved.');
+    } finally {
+      setDismissBusyKey(null);
+    }
+  };
+
+  const handleRestore = async (itemKey?: string) => {
+    setDismissBusyKey(itemKey || '__ALL__');
+    try {
+      const next = await api.restorePortfolioInsight(itemKey);
+      setBg(next as unknown as BgInsights);
+    } catch {
+      // ignore
+    } finally {
+      setDismissBusyKey(null);
+    }
+  };
+
   const toneStyles: Record<InsightCard['tone'], { bg: string; color: string; border: string }> = {
     accent: { bg: 'var(--fv-accent-soft)', color: 'var(--fv-accent)', border: 'rgba(179, 55, 86, 0.30)' },
     gold: { bg: 'var(--fv-gold-soft)', color: 'var(--fv-gold)', border: 'rgba(198, 156, 78, 0.28)' },
@@ -515,55 +551,92 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
             {bg.summaryText && <p className="text-[12.5px] leading-relaxed text-[var(--fv-ink)]">{bg.summaryText}</p>}
             {bg.suggestions.length > 0 && (
               <ul className="mt-2.5 space-y-1.5">
-                {bg.suggestions.map((s, i) => (
-                  <li key={i} className="rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-3 py-2 text-[12px]">
-                    <div className="flex items-center justify-between gap-2 font-semibold text-[var(--fv-ink)]">
-                      <span>{s.title}</span>
-                      <span className="rounded px-1.5 py-0.5 text-[9.5px] uppercase tracking-wider" style={{
-                        backgroundColor: s.priority === 'high' ? 'var(--fv-danger-soft)' : s.priority === 'medium' ? 'var(--fv-gold-soft)' : 'var(--fv-accent-soft)',
-                        color: s.priority === 'high' ? 'var(--fv-danger)' : s.priority === 'medium' ? 'var(--fv-gold)' : 'var(--fv-accent)',
-                      }}>{s.priority}</span>
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] text-[var(--fv-ink-secondary)]">{s.detail}</p>
-                  </li>
-                ))}
+                {bg.suggestions.map((s, i) => {
+                  const sKey = `SUGGESTION:${s.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 140)}`;
+                  return (
+                    <li key={i} className="rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-3 py-2 text-[12px]">
+                      <div className="flex items-center justify-between gap-2 font-semibold text-[var(--fv-ink)]">
+                        <span className="min-w-0 flex-1">{s.title}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="rounded px-1.5 py-0.5 text-[9.5px] uppercase tracking-wider" style={{
+                            backgroundColor: s.priority === 'high' ? 'var(--fv-danger-soft)' : s.priority === 'medium' ? 'var(--fv-gold-soft)' : 'var(--fv-accent-soft)',
+                            color: s.priority === 'high' ? 'var(--fv-danger)' : s.priority === 'medium' ? 'var(--fv-gold)' : 'var(--fv-accent)',
+                          }}>{s.priority}</span>
+                          <button
+                            type="button"
+                            disabled={dismissBusyKey === sKey}
+                            onClick={() => handleDismiss('SUGGESTION', sKey, s.title)}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--fv-profit)] hover:bg-[var(--fv-profit-soft)] disabled:opacity-50"
+                            title="Mark as known / expected so it won't show again"
+                          >
+                            {dismissBusyKey === sKey ? '…' : 'Mark Known'}
+                          </button>
+                        </div>
+                      </div>
+                      <p className="mt-0.5 text-[11.5px] text-[var(--fv-ink-secondary)]">{s.detail}</p>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
 
           <div className="fv-subcard p-3.5">
-            <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--fv-ink-muted)]">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--fv-ink-muted)]">
               <span className="font-semibold uppercase tracking-[0.06em] text-[var(--fv-gold)]">
                 Data Quality &amp; Outdated Items ({liveAnomalies.length})
               </span>
+              {(bg.dismissedItems?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowResolved((v) => !v)}
+                  className="text-[11px] font-medium text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)] hover:underline"
+                >
+                  {showResolved ? 'Hide resolved' : `Resolved (${bg.dismissedItems?.length})`}
+                </button>
+              )}
             </div>
             {fixNotice && (
-              <div className="mb-2 rounded-lg bg-[var(--fv-accent-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--fv-accent)]">{fixNotice}</div>
+              <div className="mb-2 rounded-lg bg-[var(--fv-profit-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--fv-profit)]">{fixNotice}</div>
             )}
             {liveAnomalies.length === 0 && bg.proposedFixes.length === 0 ? (
               <p className="text-[12px] text-[var(--fv-ink-muted)]">All tracked holdings, maturities, and gold rates look clean and up to date.</p>
             ) : (
               <div className="space-y-2">
-                {liveAnomalies.map((a, i) => (
-                  <div key={i} className="flex items-start justify-between gap-2 rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-3 py-2 text-[12px]">
-                    <div>
-                      <div className="font-semibold text-[var(--fv-ink)]">{a.title}</div>
-                      <div className="text-[11.5px] text-[var(--fv-ink-secondary)]">{a.detail}</div>
+                {liveAnomalies.map((a, i) => {
+                  const aKey = `ANOMALY:${a.code.toUpperCase()}`;
+                  return (
+                    <div key={i} className="flex items-start justify-between gap-2 rounded-lg border border-[var(--fv-border)] bg-[var(--fv-surface)] px-3 py-2 text-[12px]">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-[var(--fv-ink)]">{a.title}</div>
+                        <div className="text-[11.5px] text-[var(--fv-ink-secondary)]">{a.detail}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={dismissBusyKey === aKey}
+                          onClick={() => handleDismiss('ANOMALY', aKey, a.title)}
+                          className="rounded-md px-2 py-0.5 text-[10.5px] font-medium text-[var(--fv-profit)] transition hover:bg-[var(--fv-profit-soft)] disabled:opacity-50"
+                          title="Mark as known / resolved"
+                        >
+                          {dismissBusyKey === aKey ? '…' : 'Mark Known'}
+                        </button>
+                        {(onReviewAnomaly || (a.targetSection && onNavigate)) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onReviewAnomaly) onReviewAnomaly(a);
+                              else if (a.targetSection && onNavigate) onNavigate(a.targetSection as NavSection);
+                            }}
+                            className="rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--fv-gold)] transition hover:bg-[var(--fv-gold-soft)] hover:underline"
+                          >
+                            Review
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    {(onReviewAnomaly || (a.targetSection && onNavigate)) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onReviewAnomaly) onReviewAnomaly(a);
-                          else if (a.targetSection && onNavigate) onNavigate(a.targetSection as NavSection);
-                        }}
-                        className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--fv-gold)] transition hover:bg-[var(--fv-gold-soft)] hover:underline"
-                      >
-                        Review
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
                 {bg.proposedFixes.map((fix) => (
                   <div key={fix.id} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--fv-accent)]/30 bg-[var(--fv-accent-soft)]/40 px-3 py-2 text-[12px]">
                     <div>
@@ -577,6 +650,33 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
                       className="fv-btn-primary shrink-0 px-2.5 py-1 text-[11px]"
                     >
                       {applyingId === fix.id ? 'Applying…' : 'Apply Fix'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {showResolved && (bg.dismissedItems?.length ?? 0) > 0 && (
+              <div className="mt-2.5 space-y-1.5 border-t border-[var(--fv-border)] pt-2">
+                <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-[var(--fv-ink-muted)]">
+                  <span>Marked Known / Resolved</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRestore()}
+                    className="text-[var(--fv-gold)] hover:underline"
+                  >
+                    Restore all
+                  </button>
+                </div>
+                {bg.dismissedItems!.map((d) => (
+                  <div key={d.itemKey} className="flex items-center justify-between gap-2 rounded-md bg-[var(--fv-elevated)] px-2.5 py-1.5 text-[11px]">
+                    <span className="truncate text-[var(--fv-ink-secondary)]">{d.title}</span>
+                    <button
+                      type="button"
+                      disabled={dismissBusyKey === d.itemKey}
+                      onClick={() => handleRestore(d.itemKey)}
+                      className="shrink-0 text-[var(--fv-gold)] hover:underline"
+                    >
+                      Restore
                     </button>
                   </div>
                 ))}

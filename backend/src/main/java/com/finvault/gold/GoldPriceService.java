@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -61,16 +62,27 @@ public class GoldPriceService {
     }
 
     @EventListener(ApplicationReadyEvent.class)
-    public void seedInitialSnapshotIfEmpty() {
-        if (findLatestSnapshot().isPresent()) return;
+    public void seedOrRefreshStaleSnapshotOnStartup() {
+        Optional<SnapshotRow> existing = findLatestSnapshot();
+        if (existing.isPresent() && !isStale(existing.get())) return;
         Thread.ofVirtual().name("gold-rate-seed").start(() -> {
             try {
                 refreshCurrentPriceSnapshot();
-                log.info("Seeded initial verified gold rate snapshot from configured feed.");
+                log.info("Refreshed verified gold rate snapshot on startup from configured feed.");
             } catch (RuntimeException e) {
-                log.warn("Could not seed initial gold rate snapshot: {}", e.getMessage());
+                log.warn("Could not refresh gold rate snapshot on startup: {}", e.getMessage());
             }
         });
+    }
+
+    @Scheduled(cron = "0 5 11 * * *", zone = "Asia/Kolkata")
+    public void scheduledDailyRefresh() {
+        try {
+            refreshCurrentPriceSnapshot();
+            log.info("Completed scheduled daily gold rate refresh.");
+        } catch (RuntimeException e) {
+            log.warn("Scheduled daily gold rate refresh failed: {}", e.getMessage());
+        }
     }
 
     public synchronized Map<String, Object> refreshCurrentPriceSnapshot() {

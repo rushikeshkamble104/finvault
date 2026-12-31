@@ -181,6 +181,15 @@ public class PythonWorkerClient {
                 .body(new ParameterizedTypeReference<>() {});
     }
 
+    public Map<String, Object> sendSelfMail(Map<String, Object> payload) {
+        return restClient.post()
+                .uri("/mailcraft/send-self-mail")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
     public Map<String, Object> imapProviders() {
         return restClient.get()
                 .uri("/imap/providers")

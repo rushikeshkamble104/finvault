@@ -111,6 +111,7 @@ export function SyncPage({
           setJobs(jobList);
           if (!jobList.some((j) => j.status === 'RUNNING')) {
             void refresh();
+            void onJobsChanged?.();
           }
         }
         if (installRunning) {
@@ -121,6 +122,7 @@ export function SyncPage({
             if (state.status === 'COMPLETED') {
               notify('ok', state.stage || 'MailCraft setup completed.');
               void refresh();
+              void onJobsChanged?.();
             } else if (state.status === 'FAILED') {
               notify('err', state.error || 'MailCraft install failed.');
             }
@@ -131,7 +133,7 @@ export function SyncPage({
       }
     }, jobRunning ? 400 : 1200);
     return () => window.clearInterval(id);
-  }, [jobs, mcStatus?.installState.status, installing]);
+  }, [jobs, mcStatus?.installState.status, installing, onJobsChanged]);
 
   const handleInstall = async (target: 'app' | 'cli' = 'app') => {
     setInstalling(true);
@@ -733,7 +735,7 @@ export function SyncPage({
                   <span className="font-semibold text-[var(--fv-accent)]">{pct}%</span>
                   <button
                     type="button"
-                    onClick={() => void api.stopSyncJob(activeJob.id).then(refresh)}
+                    onClick={() => void api.stopSyncJob(activeJob.id).then(() => { void refresh(); void onJobsChanged?.(); })}
                     className="fv-btn-secondary inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--fv-danger)]"
                   >
                     <Square className="h-3 w-3" /> Stop
@@ -813,7 +815,7 @@ export function SyncPage({
                       {job.status === 'RUNNING' && (
                         <button
                           type="button"
-                          onClick={() => void api.stopSyncJob(job.id).then(refresh)}
+                          onClick={() => void api.stopSyncJob(job.id).then(() => { void refresh(); void onJobsChanged?.(); })}
                           className="fv-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] text-[var(--fv-danger)]"
                         >
                           <Square className="h-3 w-3" /> Stop

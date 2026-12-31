@@ -35,6 +35,12 @@ from app.mailcraft_bridge import (
     start_install_mailcraft,
 )
 from app.pdf_service import extract_pdf_raw, get_vault_root, unlock_pdf
+from app.self_mail import (
+    build_self_update_eml,
+    send_self_mail_smtp,
+    send_self_mail_via_mailcraft,
+    try_import_draft_mailcraft_cli,
+)
 
 app = FastAPI(
     title="FinVault PDF, IMAP & Extraction Worker",
@@ -329,3 +335,68 @@ def mailcraft_open_endpoint() -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class SelfMailSendRequest(BaseModel):
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = None
+    smtp_user: Optional[str] = None
+    smtp_password: Optional[str] = None
+    from_email: str
+    to_email: str
+    subject: str
+    body_text: str
+    use_ssl: Optional[bool] = None
+    use_mailcraft_cli: bool = False
+    import_to_mailcraft: bool = False
+    mailbox_path: Optional[str] = None
+    attachments: Optional[list[dict[str, str]]] = None
+
+
+@app.post("/mailcraft/send-self-mail")
+def mailcraft_send_self_mail_endpoint(req: SelfMailSendRequest) -> dict[str, Any]:
+    if req.smtp_host and req.smtp_user and req.smtp_password:
+        try:
+            return send_self_mail_smtp(
+                smtp_host=req.smtp_host,
+                smtp_port=req.smtp_port or 465,
+                smtp_user=req.smtp_user,
+                smtp_password=req.smtp_password,
+                from_email=req.from_email,
+                to_email=req.to_email,
+                subject=req.subject,
+                body_text=req.body_text,
+                use_ssl=req.use_ssl,
+                attachments=req.attachments,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SMTP send failed: {exc}") from exc
+
+    if req.use_mailcraft_cli:
+        try:
+            return send_self_mail_via_mailcraft(
+                mailbox_path=req.mailbox_path or "",
+                from_email=req.from_email,
+                to_email=req.to_email,
+                subject=req.subject,
+                body_text=req.body_text,
+                attachments=req.attachments,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            return {
+                "sent": False,
+                "channel": "MAILCRAFT_ERROR",
+                "error": str(exc),
+                "message": f"MailCraft send failed: {exc}",
+            }
+
+    if req.import_to_mailcraft and req.mailbox_path:
+        eml = build_self_update_eml(req.from_email, req.to_email, req.subject, req.body_text, attachments=req.attachments)
+        res = try_import_draft_mailcraft_cli(req.mailbox_path, eml)
+        return {"sent": False, "channel": "MAILCRAFT_IMPORT" if res.get("imported") else "MANUAL_DRAFT", **res}
+
+    return {"sent": False, "channel": "MANUAL_DRAFT", "message": "No MailCraft mailbox or SMTP credentials available."}

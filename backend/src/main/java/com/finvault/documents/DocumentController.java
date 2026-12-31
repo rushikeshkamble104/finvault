@@ -2,6 +2,7 @@ package com.finvault.documents;
 
 import com.finvault.security.AuthController;
 import com.finvault.gmail.GmailSyncService;
+import com.finvault.mailcraft.SelfMailSyncService;
 import com.finvault.parser.StatementIngestionService;
 import com.finvault.vault.LockedRequirementService;
 import com.finvault.vault.VaultCryptoService;
@@ -14,6 +15,8 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 
 @RestController
@@ -25,46 +28,86 @@ public class DocumentController {
     private final GmailSyncService gmailSyncService;
     private final VaultCryptoService vaultCrypto;
     private final LockedRequirementService requirementService;
+    private final SelfMailSyncService selfMailSyncService;
 
     public DocumentController(
             JdbcTemplate jdbc,
             StatementIngestionService ingestionService,
             GmailSyncService gmailSyncService,
             VaultCryptoService vaultCrypto,
-            LockedRequirementService requirementService
+            LockedRequirementService requirementService,
+            SelfMailSyncService selfMailSyncService
     ) {
         this.jdbc = jdbc;
         this.ingestionService = ingestionService;
         this.gmailSyncService = gmailSyncService;
         this.vaultCrypto = vaultCrypto;
         this.requirementService = requirementService;
+        this.selfMailSyncService = selfMailSyncService;
     }
 
     @GetMapping
-    public List<Map<String, Object>> listDocuments(HttpServletRequest httpReq) {
+    public List<Map<String, Object>> listDocuments(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String product,
+            @RequestParam(required = false) String bank,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "500") int limit,
+            HttpServletRequest httpReq
+    ) {
         Long userId = AuthController.extractUserId(httpReq).orElse(null);
-        if (userId != null) {
-            return jdbc.queryForList(
-                    """
-                    SELECT id, bank_name, product_name, period_ym, file_path_locked, file_path_unlocked,
-                           sha256_hash, status, retention_state, source_subject, password_hint, created_at
-                    FROM documents
-                    WHERE user_id = ?
-                    ORDER BY created_at DESC
-                    LIMIT 300
-                    """,
-                    userId
-            );
-        }
-        return jdbc.queryForList(
-                """
+        int safeLimit = Math.max(1, Math.min(limit, 2000));
+        StringBuilder sql = new StringBuilder("""
                 SELECT id, bank_name, product_name, period_ym, file_path_locked, file_path_unlocked,
                        sha256_hash, status, retention_state, source_subject, password_hint, created_at
                 FROM documents
-                ORDER BY created_at DESC
-                LIMIT 300
-                """
-        );
+                WHERE 1=1
+                """);
+        List<Object> params = new ArrayList<>();
+        if (userId != null) {
+            sql.append(" AND user_id = ?");
+            params.add(userId);
+        }
+        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
+            sql.append(" AND status = ?");
+            params.add(status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (product != null && !product.isBlank() && !"ALL".equalsIgnoreCase(product)) {
+            sql.append(" AND product_name = ?");
+            params.add(product.trim());
+        }
+        if (bank != null && !bank.isBlank() && !"ALL".equalsIgnoreCase(bank)) {
+            sql.append(" AND bank_name = ?");
+            params.add(bank.trim());
+        }
+        if (q != null && !q.isBlank()) {
+            String pattern = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            sql.append(" AND (LOWER(COALESCE(bank_name,'')) LIKE ? OR LOWER(COALESCE(product_name,'')) LIKE ? OR LOWER(COALESCE(period_ym,'')) LIKE ? OR LOWER(COALESCE(source_subject,'')) LIKE ? OR LOWER(COALESCE(file_path_locked,'')) LIKE ? OR LOWER(COALESCE(file_path_unlocked,'')) LIKE ?)");
+            for (int i = 0; i < 6; i++) params.add(pattern);
+        }
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ?");
+        params.add(safeLimit);
+
+        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), params.toArray());
+        return rows.stream().map(this::withSafeFileName).toList();
+    }
+
+    private Map<String, Object> withSafeFileName(Map<String, Object> row) {
+        Map<String, Object> copy = new LinkedHashMap<>(row);
+        String locked = copy.get("file_path_locked") != null ? String.valueOf(copy.get("file_path_locked")) : "";
+        String unlocked = copy.get("file_path_unlocked") != null ? String.valueOf(copy.get("file_path_unlocked")) : "";
+        String chosen = !unlocked.isBlank() ? unlocked : locked;
+        copy.put("file_name", extractBaseName(chosen));
+        copy.put("has_locked_file", !locked.isBlank());
+        copy.remove("file_path_locked");
+        copy.remove("file_path_unlocked");
+        return copy;
+    }
+
+    private String extractBaseName(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) return "";
+        int slash = Math.max(rawPath.lastIndexOf('/'), rawPath.lastIndexOf('\\'));
+        return slash >= 0 ? rawPath.substring(slash + 1) : rawPath;
     }
 
     @GetMapping("/locked")
@@ -79,7 +122,7 @@ public class DocumentController {
                        fe.sender AS email_sender,
                        d.created_at
                 FROM documents d
-                LEFT JOIN finance_emails fe ON fe.gmail_message_id = d.gmail_message_id
+                LEFT JOIN finance_emails fe ON fe.gmail_message_id = d.gmail_message_id AND fe.user_id = d.user_id
                 WHERE d.status = 'NEEDS_PASSWORD' AND d.user_id = ?
                 ORDER BY d.bank_name ASC, d.period_ym DESC, d.id DESC
                 """, userId)
@@ -97,11 +140,12 @@ public class DocumentController {
                 """
         );
 
-        List<Map<String, Object>> decryptedSecrets = requirementService.loadDecryptedSecretsIfUnlocked();
+        List<Map<String, Object>> decryptedSecrets = requirementService.loadDecryptedSecretsIfUnlocked(userId);
+        boolean unlocked = vaultCrypto.isUnlocked(userId);
 
         return rows.stream().map(row -> {
             Map<String, Object> copy = new LinkedHashMap<>(row);
-            String filePath = String.valueOf(copy.get("file_path_locked"));
+            String filePath = copy.get("file_path_locked") != null ? String.valueOf(copy.get("file_path_locked")) : "";
             String rawBank = String.valueOf(copy.get("bank_name"));
             String rawProduct = String.valueOf(copy.get("product_name"));
             String subject = copy.get("source_subject") != null ? String.valueOf(copy.get("source_subject")) : "";
@@ -111,6 +155,9 @@ public class DocumentController {
             Map<String, Object> req = requirementService.inspectDocumentRequirements(
                     rawBank, rawProduct, filePath, subject, sender, storedHint, decryptedSecrets
             );
+            copy.put("file_name", extractBaseName(filePath));
+            copy.put("has_locked_file", !filePath.isBlank());
+            copy.remove("file_path_locked");
             copy.put("issuerName", req.get("issuerName"));
             copy.put("cardOrAccountName", req.get("cardOrAccountName"));
             copy.put("last4", req.get("last4"));
@@ -119,7 +166,7 @@ public class DocumentController {
             copy.put("askedFields", req.get("askedFields"));
             copy.put("vaultNote", req.get("vaultNote"));
             copy.remove("stored_hint");
-            copy.put("vaultUnlocked", vaultCrypto.isUnlocked());
+            copy.put("vaultUnlocked", unlocked);
 
             Object matchesObj = req.get("vaultMatches");
             if (matchesObj instanceof Map<?, ?> m) {
@@ -207,6 +254,22 @@ public class DocumentController {
         return ResponseEntity.accepted().body(ingestionService.startAnalysisAsync(userId));
     }
 
+    @PostMapping("/auto-unlock")
+    public ResponseEntity<Map<String, Object>> autoUnlock(
+            @RequestBody(required = false) Map<String, String> body,
+            HttpServletRequest httpReq
+    ) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        String bank = body == null ? null : body.get("bank");
+        return ResponseEntity.accepted().body(ingestionService.startAutoUnlockAsync(userId, bank));
+    }
+
+    @PostMapping("/analysis-stop")
+    public ResponseEntity<Map<String, Object>> stopAnalysis(HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        return ResponseEntity.ok(ingestionService.stopAnalysis(userId));
+    }
+
     @GetMapping("/analysis-status")
     public Map<String, Object> analysisStatus(HttpServletRequest httpReq) {
         Long userId = AuthController.extractUserId(httpReq).orElse(null);
@@ -240,8 +303,20 @@ public class DocumentController {
     @PostMapping("/{id}/unlock")
     public ResponseEntity<Map<String, Object>> unlockOne(
             @PathVariable Long id,
-            @RequestBody Map<String, String> body
+            @RequestBody Map<String, String> body,
+            HttpServletRequest httpReq
     ) {
+        Long userId = AuthController.extractUserId(httpReq).orElse(null);
+        if (userId != null) {
+            Integer owns = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM documents WHERE id = ? AND user_id = ?",
+                    Integer.class, id, userId
+            );
+            if (owns == null || owns == 0) {
+                return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(Map.of("unlocked", false, "error", "Document not found."));
+            }
+        }
         String password = body.getOrDefault("password", "").trim();
         if (password.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Password is required"));
@@ -290,6 +365,121 @@ public class DocumentController {
                 null
         );
         return ResponseEntity.ok(result);
+    }
+
+    @PostMapping(value = "/bulk-upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> bulkUploadPdfs(
+            @RequestParam("files") List<MultipartFile> files,
+            @RequestParam(defaultValue = "General") String bankName,
+            @RequestParam(defaultValue = "FD") String productName,
+            @RequestParam(required = false) String periodYm,
+            @RequestParam(required = false) String password,
+            @RequestParam(defaultValue = "true") boolean sendEmail,
+            HttpServletRequest httpReq
+    ) throws IOException {
+        Long userId = AuthController.extractUserId(httpReq)
+                .orElseThrow(() -> new SecurityException("Authentication required."));
+        if (files == null || files.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Choose at least one PDF file."));
+        }
+        if (files.size() > 25) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Upload up to 25 PDFs per batch."));
+        }
+
+        Path tempDir = Files.createTempDirectory("fv-bulk-unlocked-");
+        List<Map<String, Object>> results = new ArrayList<>();
+        List<Map<String, String>> attachments = new ArrayList<>();
+        List<String> summaryLines = new ArrayList<>();
+        int unlockedCount = 0;
+        int lockedCount = 0;
+        int duplicateCount = 0;
+        int errorCount = 0;
+        int totalTxns = 0;
+        int totalHoldings = 0;
+
+        try {
+            for (MultipartFile file : files) {
+                String origName = file.getOriginalFilename() == null ? "document.pdf" : file.getOriginalFilename().trim();
+                if (file.isEmpty()) {
+                    errorCount++;
+                    results.add(Map.of("fileName", origName, "status", "ERROR", "message", "File is empty."));
+                    continue;
+                }
+                byte[] bytes = file.getBytes();
+                boolean isPdfMagic = bytes.length >= 5
+                        && bytes[0] == '%' && bytes[1] == 'P' && bytes[2] == 'D' && bytes[3] == 'F' && bytes[4] == '-';
+                if (!isPdfMagic || !origName.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+                    errorCount++;
+                    results.add(Map.of("fileName", origName, "status", "ERROR", "message", "Not a valid .pdf file."));
+                    continue;
+                }
+                try {
+                    StatementIngestionService.BulkFileResult r = ingestionService.ingestPdfForBulk(
+                            userId, bankName, productName, periodYm, origName, bytes, password, tempDir
+                    );
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("fileName", origName);
+                    if (r.documentId() != null) item.put("documentId", r.documentId());
+                    item.put("status", r.status());
+                    item.put("transactionsInserted", r.transactionsInserted());
+                    item.put("holdingsInserted", r.holdingsInserted());
+                    item.put("message", r.message());
+                    results.add(item);
+
+                    totalTxns += r.transactionsInserted();
+                    totalHoldings += r.holdingsInserted();
+                    if ("PARSED".equals(r.status())) {
+                        unlockedCount++;
+                        if (r.tempUnlockedPath() != null && Files.isRegularFile(r.tempUnlockedPath())) {
+                            attachments.add(Map.of(
+                                    "path", r.tempUnlockedPath().toAbsolutePath().toString(),
+                                    "filename", origName
+                            ));
+                        }
+                        summaryLines.add(origName + " (" + bankName + " · " + productName + ") — "
+                                + r.transactionsInserted() + " txn(s), " + r.holdingsInserted() + " holding(s)");
+                    } else if ("NEEDS_PASSWORD".equals(r.status())) {
+                        lockedCount++;
+                    } else if ("DUPLICATE_SKIPPED".equals(r.status())) {
+                        duplicateCount++;
+                    } else {
+                        errorCount++;
+                    }
+                } catch (Exception ex) {
+                    errorCount++;
+                    results.add(Map.of("fileName", origName, "status", "ERROR",
+                            "message", ex.getMessage() == null ? "Failed to process PDF." : ex.getMessage()));
+                }
+            }
+
+            Map<String, Object> emailResult = Map.of("sent", false, "channel", "SKIPPED", "message", "Email skipped.");
+            if (sendEmail && !attachments.isEmpty()) {
+                List<String> emails = jdbc.queryForList("SELECT email FROM app_users WHERE id = ?", String.class, userId);
+                String userEmail = emails.isEmpty() ? "" : emails.get(0);
+                emailResult = selfMailSyncService.sendUnlockedDocumentsEmail(userId, userEmail, attachments, summaryLines);
+            } else if (sendEmail && attachments.isEmpty()) {
+                emailResult = Map.of("sent", false, "channel", "SKIPPED", "message", "No newly unlocked PDFs to email.");
+            }
+
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("total", files.size());
+            response.put("unlockedCount", unlockedCount);
+            response.put("lockedCount", lockedCount);
+            response.put("duplicateCount", duplicateCount);
+            response.put("errorCount", errorCount);
+            response.put("transactionsInserted", totalTxns);
+            response.put("holdingsInserted", totalHoldings);
+            response.put("results", results);
+            response.put("email", emailResult);
+            return ResponseEntity.ok(response);
+        } finally {
+            try (var walk = Files.walk(tempDir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+                });
+            } catch (IOException ignored) {
+            }
+        }
     }
 
     @PostMapping("/reparse-all")

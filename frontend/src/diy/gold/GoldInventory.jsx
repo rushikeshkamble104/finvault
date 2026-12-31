@@ -460,8 +460,8 @@ export default function GoldInventory() {
         setAnalytics(null);
       }
       if (data.fetchError) {
-        setPriceNoticeType('info');
-        setPriceNotice(`No newer source quote is available. Using the last published rate from ${formatDateTime(data.sourceUpdatedAt)} for valuation until an update arrives.`);
+        setPriceNoticeType('error');
+        setPriceNotice(`Could not refresh gold rates: ${data.fetchError} Showing last published rate from ${formatDateTime(data.sourceUpdatedAt)}.`);
       } else if (isRateSnapshotStale(data)) {
         setPriceNoticeType('stale');
         setPriceNotice(`Using the last available source quote from ${formatDateTime(data.sourceUpdatedAt)} for valuation until a newer quote is published.`);
@@ -591,6 +591,25 @@ export default function GoldInventory() {
       setStatus({ state: 'ok', message: 'Full receipt Excel template downloaded.' });
     } catch (error) {
       setStatus({ state: 'error', message: error.message || 'Could not download the template.' });
+    }
+  };
+
+  const handleDetectFromMail = async () => {
+    try {
+      setStatus({ state: 'loading', message: 'Scanning mail & UPI alerts for online gold purchases and SIPs…' });
+      const response = await apiRequest(`${API_BASE_URL}/gold/detect-from-mail`, { method: 'POST' });
+      if (!response.ok) throw new Error(await responseError(response));
+      const res = await response.json();
+      await loadHoldings();
+      const parts = [
+        `${res.newlyDetected ?? 0} new`,
+        `${res.alreadyImported ?? 0} updated/existing`,
+        res.sipConsolidatedGroups ? `${res.sipConsolidatedGroups} SIP group consolidated` : null,
+        res.skippedPromotions ? `${res.skippedPromotions} promo ignored` : null,
+      ].filter(Boolean);
+      setStatus({ state: 'ok', message: `Mail gold scan complete: ${parts.join(' · ')}.` });
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message || 'Could not scan mail for digital gold.' });
     }
   };
 
@@ -782,9 +801,30 @@ export default function GoldInventory() {
     setUpdatingRates(true);
     setPriceNotice('');
     try {
-      await loadRates();
-      setPriceNoticeType('info');
-      setPriceNotice('Latest published rates loaded; every holding was revalued on this device.');
+      const response = await apiRequest(`${API_BASE_URL}/gold/current-prices/refresh`, { method: 'POST' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data?.error || `HTTP ${response.status}`);
+      }
+      const snapshot = data?.snapshot || data;
+      if (snapshot?.rates && Object.keys(snapshot.rates).length > 0) {
+        setRates(snapshot);
+      }
+      try {
+        const signalResponse = await apiRequest(`${API_BASE_URL}/gold/analytics`);
+        if (signalResponse.ok) setAnalytics(await signalResponse.json());
+      } catch {
+        // non-blocking
+      }
+      await Promise.all([loadHoldings(), loadPriceHistory()]);
+      if (snapshot?.fetchError) {
+        setPriceNoticeType('error');
+        setPriceNotice(`Gold rate refresh failed: ${snapshot.fetchError}`);
+      } else {
+        const tsLabel = formatDateTime(snapshot?.sourceUpdatedAt || snapshot?.fetchedAt);
+        setPriceNoticeType('ok');
+        setPriceNotice(`Gold rates refreshed successfully (${tsLabel}) and all holdings were revalued.`);
+      }
     } catch (error) {
       setPriceNoticeType('error');
       setPriceNotice(error.message || 'Could not update gold rates. Current valuations are unavailable until a verified source quote is available.');
@@ -1366,6 +1406,14 @@ export default function GoldInventory() {
             disabled={!userId}
           >
             Add a holding
+          </button>
+          <button
+            className="gold-btn gold-hero-ghost"
+            type="button"
+            onClick={handleDetectFromMail}
+            disabled={!userId || status.state === 'loading'}
+          >
+            Scan Mail &amp; SIPs
           </button>
           <button
             className="gold-btn gold-hero-ghost"

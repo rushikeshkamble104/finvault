@@ -60,7 +60,18 @@ function formatMonthLabel(ym: string) {
   return `${names[Number(m) - 1] ?? m} ${y}`;
 }
 
-export function BudgetPage() {
+function formatDuration(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (mins < 60) return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`;
+}
+
+export function BudgetPage({ onChanged }: { onChanged?: () => void } = {}) {
   const [summary, setSummary] = useState<BudgetSummary | null>(null);
   const [selectedMonth, setSelectedMonth] = useState('');
   const [income, setIncome] = useState('');
@@ -165,6 +176,7 @@ export function BudgetPage() {
           if (st.status !== 'RUNNING') {
             void load(selectedMonth || undefined);
             setInsightsRefreshKey((k) => k + 1);
+            onChanged?.();
             if (st.status === 'COMPLETED') {
               flash('ok', `AI categorization finished (${st.txnsUpdated} transaction(s) updated across ${st.merchantsProcessed} merchant(s)).`);
             } else if (st.status === 'STOPPED') {
@@ -175,7 +187,7 @@ export function BudgetPage() {
         .catch(() => {});
     }, 500);
     return () => window.clearInterval(t);
-  }, [aiStatus?.status, selectedMonth]);
+  }, [aiStatus?.status, selectedMonth, onChanged]);
 
   const b = summary?.currentBudget;
   const salaryCheck = summary?.salaryCheck;
@@ -696,7 +708,7 @@ export function BudgetPage() {
                 Status: <strong>{aiStatus.status}</strong>
                 {aiStatus.model ? ` · ${aiStatus.model}` : ''}
                 {aiStatus.status === 'RUNNING' && aiStatus.currentStage ? ` · ${aiStatus.currentStage}` : ''}
-                {(aiStatus.elapsedSec ?? 0) > 0 ? ` · ${aiStatus.elapsedSec}s` : ''}
+                {(aiStatus.elapsedSec ?? 0) > 0 ? ` · ${formatDuration(aiStatus.elapsedSec ?? 0)}` : ''}
               </span>
               <span className="text-[var(--fv-ink-secondary)]">
                 <strong style={{ color: 'var(--fv-gold)' }}>{aiStatus.progressPct ?? 0}%</strong>

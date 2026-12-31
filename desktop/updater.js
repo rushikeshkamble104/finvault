@@ -1,4 +1,4 @@
-const { app, shell } = require('electron');
+const { app, safeStorage, shell } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const https = require('https');
@@ -48,7 +48,19 @@ function isAllowedHttpsUrl(urlStr) {
   }
 }
 
-function httpsGetJson(urlStr, redirectsLeft = 5) {
+function isApiHost(urlStr) {
+  try {
+    return new URL(urlStr).hostname.toLowerCase() === 'api.github.com';
+  } catch {
+    return false;
+  }
+}
+
+function authHeaderFor(urlStr, token) {
+  return token && isApiHost(urlStr) ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function httpsGetJson(urlStr, token = '', redirectsLeft = 5) {
   return new Promise((resolve, reject) => {
     if (!isAllowedHttpsUrl(urlStr)) {
       reject(new Error('Blocked non-allowlisted update URL.'));
@@ -61,17 +73,20 @@ function httpsGetJson(urlStr, redirectsLeft = 5) {
         headers: {
           'User-Agent': `FinVault-Desktop/${app.getVersion()}`,
           Accept: 'application/vnd.github+json',
+          ...authHeaderFor(urlStr, token),
         },
       },
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
           res.resume();
-          httpsGetJson(res.headers.location, redirectsLeft - 1).then(resolve, reject);
+          httpsGetJson(res.headers.location, token, redirectsLeft - 1).then(resolve, reject);
           return;
         }
         if (res.statusCode !== 200) {
           res.resume();
-          reject(new Error(`GitHub Releases check failed (HTTP ${res.statusCode}).`));
+          const err = new Error(`GitHub Releases check failed (HTTP ${res.statusCode}).`);
+          err.statusCode = res.statusCode;
+          reject(err);
           return;
         }
         let body = '';
@@ -96,7 +111,7 @@ function httpsGetJson(urlStr, redirectsLeft = 5) {
   });
 }
 
-function httpsGetText(urlStr, redirectsLeft = 5) {
+function httpsGetText(urlStr, token = '', accept = '*/*', redirectsLeft = 5) {
   return new Promise((resolve, reject) => {
     if (!isAllowedHttpsUrl(urlStr)) {
       reject(new Error('Blocked non-allowlisted checksum URL.'));
@@ -104,11 +119,18 @@ function httpsGetText(urlStr, redirectsLeft = 5) {
     }
     const req = https.get(
       urlStr,
-      { timeout: 15000, headers: { 'User-Agent': `FinVault-Desktop/${app.getVersion()}` } },
+      {
+        timeout: 15000,
+        headers: {
+          'User-Agent': `FinVault-Desktop/${app.getVersion()}`,
+          Accept: accept,
+          ...authHeaderFor(urlStr, token),
+        },
+      },
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
           res.resume();
-          httpsGetText(res.headers.location, redirectsLeft - 1).then(resolve, reject);
+          httpsGetText(res.headers.location, token, accept, redirectsLeft - 1).then(resolve, reject);
           return;
         }
         if (res.statusCode !== 200) {
@@ -130,7 +152,7 @@ function httpsGetText(urlStr, redirectsLeft = 5) {
   });
 }
 
-function downloadFileWithProgress(urlStr, destPath, onProgress, redirectsLeft = 5) {
+function downloadFileWithProgress(urlStr, destPath, onProgress, token = '', accept = '*/*', redirectsLeft = 5) {
   return new Promise((resolve, reject) => {
     if (!isAllowedHttpsUrl(urlStr)) {
       reject(new Error('Blocked non-allowlisted download URL.'));
@@ -139,11 +161,18 @@ function downloadFileWithProgress(urlStr, destPath, onProgress, redirectsLeft = 
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     const req = https.get(
       urlStr,
-      { timeout: 30000, headers: { 'User-Agent': `FinVault-Desktop/${app.getVersion()}` } },
+      {
+        timeout: 30000,
+        headers: {
+          'User-Agent': `FinVault-Desktop/${app.getVersion()}`,
+          Accept: accept,
+          ...authHeaderFor(urlStr, token),
+        },
+      },
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
           res.resume();
-          downloadFileWithProgress(res.headers.location, destPath, onProgress, redirectsLeft - 1).then(resolve, reject);
+          downloadFileWithProgress(res.headers.location, destPath, onProgress, token, '*/*', redirectsLeft - 1).then(resolve, reject);
           return;
         }
         if (res.statusCode !== 200) {
@@ -271,6 +300,7 @@ function createUpdater({ onStateChange }) {
     installedAssetDigest: '',
     installedAssetUpdatedAt: '',
     lastCheckedAt: null,
+    encryptedTokenB64: '',
   };
 
   try {
@@ -281,6 +311,20 @@ function createUpdater({ onStateChange }) {
     // Use defaults if state file is missing or unreadable.
   }
 
+  const readToken = () => {
+    const envTok = String(process.env.FINVAULT_UPDATE_TOKEN || '').trim();
+    if (envTok) return { token: envTok, source: 'env' };
+    if (persisted.encryptedTokenB64 && safeStorage?.isEncryptionAvailable?.()) {
+      try {
+        const decrypted = safeStorage.decryptString(Buffer.from(persisted.encryptedTokenB64, 'base64')).trim();
+        if (decrypted) return { token: decrypted, source: 'saved' };
+      } catch {
+        return { token: '', source: 'none' };
+      }
+    }
+    return { token: '', source: 'none' };
+  };
+
   const savePersisted = () => {
     try {
       fs.mkdirSync(path.dirname(statePath), { recursive: true });
@@ -290,6 +334,7 @@ function createUpdater({ onStateChange }) {
     }
   };
 
+  const initialTok = readToken();
   let pendingRelease = null;
   let pendingAsset = null;
   let pendingExpectedSha = '';
@@ -307,6 +352,8 @@ function createUpdater({ onStateChange }) {
     lastCheckedAt: persisted.lastCheckedAt,
     message: '',
     isPackaged: app.isPackaged,
+    hasUpdateToken: Boolean(initialTok.token),
+    tokenSource: initialTok.source,
   };
 
   const emit = (patch) => {
@@ -322,8 +369,9 @@ function createUpdater({ onStateChange }) {
       return { ...state };
     }
     emit({ status: 'checking', message: 'Checking GitHub Releases…', progressPct: 0 });
+    const { token } = readToken();
     try {
-      const release = await httpsGetJson(LATEST_RELEASE_API);
+      const release = await httpsGetJson(LATEST_RELEASE_API, token);
       const tag = String(release?.tag_name || '').trim();
       const assets = Array.isArray(release?.assets) ? release.assets : [];
       const asset = selectPlatformAsset(assets);
@@ -375,9 +423,10 @@ function createUpdater({ onStateChange }) {
       let expectedSha = assetDigest;
       if (!expectedSha) {
         const sumsAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a.name || ''));
-        if (sumsAsset?.browser_download_url) {
+        const sumsUrl = token && sumsAsset?.url ? sumsAsset.url : sumsAsset?.browser_download_url;
+        if (sumsUrl) {
           try {
-            const sumsText = await httpsGetText(sumsAsset.browser_download_url);
+            const sumsText = await httpsGetText(sumsUrl, token, token && sumsAsset?.url ? 'application/octet-stream' : '*/*');
             expectedSha = parseChecksumForFile(sumsText, asset.name);
           } catch {
             // Checksum optional only if release predates SHA256SUMS.txt.
@@ -414,9 +463,15 @@ function createUpdater({ onStateChange }) {
         message: `You are up to date (v${app.getVersion()}).`,
       });
     } catch (err) {
+      let msg = err?.message || 'Unable to check for updates.';
+      if (err?.statusCode === 404 && !token) {
+        msg = 'Repository is private or no public release found (HTTP 404). Add a read-only GitHub token below, make the repo/releases public, or open Releases in your browser.';
+      } else if ((err?.statusCode === 401 || err?.statusCode === 403) && token) {
+        msg = `GitHub token rejected or lacks read access (HTTP ${err.statusCode}). Verify or clear the token below.`;
+      }
       return emit({
         status: 'error',
-        message: err?.message || 'Unable to check for updates.',
+        message: msg,
       });
     }
   };
@@ -445,8 +500,11 @@ function createUpdater({ onStateChange }) {
         message: `Downloading ${pendingAsset.name}…`,
       });
 
+      const { token } = readToken();
+      const downloadUrl = token && pendingAsset.url ? pendingAsset.url : pendingAsset.browser_download_url;
+      const downloadAccept = token && pendingAsset.url ? 'application/octet-stream' : '*/*';
       const { sha256 } = await downloadFileWithProgress(
-        pendingAsset.browser_download_url,
+        downloadUrl,
         downloadPath,
         ({ percent, transferred, total }) => {
           emit({
@@ -456,7 +514,9 @@ function createUpdater({ onStateChange }) {
             totalBytes: total,
             message: `Downloading ${pendingAsset.name} (${percent}%)…`,
           });
-        }
+        },
+        token,
+        downloadAccept
       );
 
       emit({ status: 'verifying', progressPct: 100, message: 'Verifying download integrity…' });
@@ -542,9 +602,21 @@ function createUpdater({ onStateChange }) {
         savePersisted();
 
         emit({ status: 'installing', progressPct: 100, message: 'Launching installer…' });
-        const installer = spawn(downloadPath, ['--updated'], { detached: true, stdio: 'ignore' });
+        const installer = spawn(downloadPath, ['--updated'], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+        installer.on('error', (spawnErr) => {
+          emit({
+            status: 'error',
+            message: `Could not launch installer (${spawnErr.message}). Open ${downloadPath} manually.`,
+          });
+        });
         installer.unref();
-        setTimeout(() => app.quit(), 300);
+        setTimeout(() => {
+          if (state.status !== 'error') app.quit();
+        }, 450);
         return { ...state };
       }
 
@@ -562,6 +634,35 @@ function createUpdater({ onStateChange }) {
     persisted.autoCheck = Boolean(enabled);
     savePersisted();
     return emit({ autoCheck: persisted.autoCheck });
+  };
+
+  const setUpdateToken = (rawToken) => {
+    const cleaned = String(rawToken || '').trim();
+    if (!cleaned) {
+      persisted.encryptedTokenB64 = '';
+      savePersisted();
+      const nextTok = readToken();
+      return emit({
+        hasUpdateToken: Boolean(nextTok.token),
+        tokenSource: nextTok.source,
+        message: 'Saved GitHub token cleared.',
+      });
+    }
+    if (!safeStorage?.isEncryptionAvailable?.()) {
+      return emit({
+        status: 'error',
+        message: 'OS secure keychain storage is unavailable. Set FINVAULT_UPDATE_TOKEN instead.',
+      });
+    }
+    persisted.encryptedTokenB64 = safeStorage.encryptString(cleaned).toString('base64');
+    savePersisted();
+    const nextTok = readToken();
+    return emit({
+      status: state.status === 'error' ? 'idle' : state.status,
+      hasUpdateToken: Boolean(nextTok.token),
+      tokenSource: nextTok.source,
+      message: 'Read-only GitHub token saved securely. Click Check for Updates.',
+    });
   };
 
   const openReleasePage = () => {
@@ -587,6 +688,7 @@ function createUpdater({ onStateChange }) {
     checkForUpdates,
     downloadAndInstall,
     setAutoCheck,
+    setUpdateToken,
     openReleasePage,
     startAutoChecks,
   };

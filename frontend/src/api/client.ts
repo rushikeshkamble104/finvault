@@ -136,12 +136,15 @@ export interface DesktopUpdateState {
   lastCheckedAt?: string | null;
   message: string;
   isPackaged: boolean;
+  hasUpdateToken?: boolean;
+  tokenSource?: 'env' | 'saved' | 'none';
 }
 
 export interface DesktopAppState {
   windowBounds?: { width: number; height: number; x: number | null; y: number | null; maximized: boolean };
   lastSection: string;
   theme: 'dark' | 'light';
+  palette?: import('../theme/palettes').ThemePalette;
   launchAtLogin: boolean;
   setupDismissed: boolean;
 }
@@ -179,6 +182,7 @@ interface DesktopBridge {
   checkForUpdates?: () => Promise<DesktopUpdateState | null>;
   installUpdate?: () => Promise<DesktopUpdateState | null>;
   setAutoUpdateEnabled?: (enabled: boolean) => Promise<DesktopUpdateState | null>;
+  setUpdateToken?: (token: string) => Promise<DesktopUpdateState | null>;
   openReleasePage?: () => Promise<{ opened: boolean }>;
   getAppState?: () => Promise<DesktopAppState | null>;
   saveAppState?: (patch: Partial<DesktopAppState>) => Promise<DesktopAppState | null>;
@@ -388,6 +392,7 @@ export const api = {
       summaryText?: string | null;
       suggestions: Array<{ title: string; detail: string; priority: 'high' | 'medium' | 'low'; source?: string }>;
       anomalies: Array<{ code: string; severity: 'high' | 'medium' | 'low'; title: string; detail: string; targetSection?: string }>;
+      dismissedItems?: Array<{ itemKey: string; itemKind: 'ANOMALY' | 'SUGGESTION'; title: string; createdAt?: string | null }>;
       proposedFixes: Array<{ id: string; kind: string; title: string; detail: string; merchant?: string; category?: string }>;
       errorMessage?: string | null;
       analyzedAt?: string | null;
@@ -402,6 +407,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(fix),
     }),
+  dismissPortfolioInsight: (payload: { itemKind: 'ANOMALY' | 'SUGGESTION'; itemKey: string; title: string }) =>
+    request<Record<string, unknown>>('/api/agent/portfolio-insights/dismiss', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  restorePortfolioInsight: (itemKey?: string) =>
+    request<Record<string, unknown>>(
+      `/api/agent/portfolio-insights/dismiss${itemKey ? `?itemKey=${encodeURIComponent(itemKey)}` : ''}`,
+      { method: 'DELETE' }
+    ),
   getTransactionCategories: () => request<string[]>('/api/transactions/categories'),
   getTransactionMerchants: () => request<string[]>('/api/transactions/merchants'),
   getTransactions: (params?: {
@@ -521,16 +536,41 @@ export const api = {
       error?: string | null;
     }>('/api/local-mail/imap/progress'),
   stopImapSync: () => request<Record<string, unknown>>('/api/local-mail/imap/stop', { method: 'POST' }),
-  getDocuments: () => request<DocumentRow[]>('/api/documents'),
+  getDocuments: (params?: { status?: string; product?: string; bank?: string; q?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.product) qs.set('product', params.product);
+    if (params?.bank) qs.set('bank', params.bank);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<DocumentRow[]>(`/api/documents${suffix}`);
+  },
   getLockedDocuments: () => request<LockedDocumentRow[]>('/api/documents/locked'),
   refreshLockedHints: () => request<{ updatedDocuments: number }>('/api/documents/refresh-hints', { method: 'POST' }),
   unlockLockedDocument: (id: number, password: string) =>
-    request<{ unlocked: boolean; documentId: number; transactionsInserted: number; holdingsInserted: number }>(
+    request<{
+      unlocked: boolean;
+      documentId: number;
+      transactionsInserted: number;
+      holdingsInserted: number;
+      siblingUnlocked?: number;
+      savedToVault?: boolean;
+    }>(
       `/api/documents/${id}/unlock`,
       { method: 'POST', body: JSON.stringify({ password }) }
     ),
   getDocumentSummary: () => request<DocumentSummary>('/api/documents/summary'),
   startAnalysis: () => request<AnalyzeResult>('/api/documents/analyze', { method: 'POST' }),
+  autoUnlockDocuments: (bank?: string) =>
+    request<{ jobId: number; status: string; totalFiles: number; mode?: string }>('/api/documents/auto-unlock', {
+      method: 'POST',
+      body: JSON.stringify(bank && bank !== 'ALL' ? { bank } : {}),
+    }),
+  stopAnalysis: () =>
+    request<{ stopped: boolean; status: string }>('/api/documents/analysis-stop', {
+      method: 'POST',
+    }),
   getAnalysisStatus: () => request<AnalysisStatus>('/api/documents/analysis-status'),
   importLocalPdf: async (file: File, bankName: string, productName: string, periodYm: string) => {
     const formData = new FormData();
@@ -541,6 +581,55 @@ export const api = {
     const res = await fetch(resolveUrl('/api/documents/import'), { method: 'POST', credentials: 'include', headers: secureHeaders(), body: formData });
     if (!res.ok) throw new Error(await res.text());
     return res.json() as Promise<{ documentId: number; status: string; transactionsInserted: number; holdingsInserted: number }>;
+  },
+  bulkUploadDocuments: async (
+    files: File[],
+    opts: { bankName: string; productName: string; periodYm?: string; password?: string; sendEmail: boolean }
+  ) => {
+    const formData = new FormData();
+    files.forEach((f) => formData.append('files', f));
+    formData.append('bankName', opts.bankName || 'General');
+    formData.append('productName', opts.productName || 'FD');
+    if (opts.periodYm) formData.append('periodYm', opts.periodYm);
+    if (opts.password) formData.append('password', opts.password);
+    formData.append('sendEmail', String(opts.sendEmail));
+    const res = await fetch(resolveUrl('/api/documents/bulk-upload'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: secureHeaders(),
+      body: formData,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      try {
+        throw new Error(JSON.parse(text).error || text);
+      } catch {
+        throw new Error(text || `HTTP ${res.status}`);
+      }
+    }
+    return res.json() as Promise<{
+      total: number;
+      unlockedCount: number;
+      lockedCount: number;
+      duplicateCount: number;
+      errorCount: number;
+      transactionsInserted: number;
+      holdingsInserted: number;
+      results: Array<{
+        fileName: string;
+        documentId?: number;
+        status: string;
+        transactionsInserted?: number;
+        holdingsInserted?: number;
+        message: string;
+      }>;
+      email: {
+        sent: boolean;
+        queued?: boolean;
+        channel: string;
+        message: string;
+      };
+    }>;
   },
   getVaultSecrets: () => request<VaultSecretLabel[]>('/api/vault/secrets'),
   getVaultReadiness: () => request<import('../types/finance').VaultReadiness>('/api/vault/readiness'),
@@ -622,6 +711,7 @@ export const api = {
       lanIp: string;
       running: boolean;
       protocol: string;
+      bindError?: string;
     }>('/api/companion/settings'),
   updateCompanionSettings: (payload: { enabled?: boolean; lanPort?: number }) =>
     request<{
@@ -630,6 +720,7 @@ export const api = {
       lanIp: string;
       running: boolean;
       protocol: string;
+      bindError?: string;
     }>('/api/companion/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   createPairingSession: () =>
     request<{
@@ -787,7 +878,13 @@ export const api = {
     request<import('../types/finance').GoldHolding>(`/api/gold/${id}/verify`, { method: 'POST' }),
   deleteGoldHolding: (id: number) => request<void>(`/api/gold/${id}`, { method: 'DELETE' }),
   detectGoldFromMail: (ownerName?: string) =>
-    request<{ scannedEmails: number; newlyDetected: number; alreadyImported: number; skippedPromotions: number }>(
+    request<{
+      scannedEmails: number;
+      newlyDetected: number;
+      alreadyImported: number;
+      skippedPromotions: number;
+      sipConsolidatedGroups?: number;
+    }>(
       `/api/gold/detect-from-mail${ownerName ? `?ownerName=${encodeURIComponent(ownerName)}` : ''}`,
       { method: 'POST' }
     ),
@@ -841,6 +938,52 @@ export const api = {
     }
     return res.blob();
   },
+
+  // Loans & Liabilities
+  getLoans: () => request<import('../types/finance').LoanRecord[]>('/api/loans'),
+  getLoanSummary: () => request<import('../types/finance').LoanSummary>('/api/loans/summary'),
+  detectLoansFromMail: () =>
+    request<{
+      scannedEmails: number;
+      skippedPromotions: number;
+      loansDetectedOrUpdated: number;
+      selfUpdatesApplied: number;
+    }>('/api/loans/detect-from-mail', { method: 'POST' }),
+  createLoan: (payload: import('../types/finance').LoanInput) =>
+    request<import('../types/finance').LoanRecord>('/api/loans', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateLoan: (id: number, payload: import('../types/finance').LoanInput) =>
+    request<import('../types/finance').LoanRecord>(`/api/loans/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  verifyLoan: (id: number) =>
+    request<import('../types/finance').LoanRecord>(`/api/loans/${id}/verify`, { method: 'POST' }),
+  deleteLoan: (id: number) => request<void>(`/api/loans/${id}`, { method: 'DELETE' }),
+
+  // MailCraft / Self-Update Email Sync
+  getSelfMailConfig: () => request<import('../types/finance').SelfMailConfigStatus>('/api/mailcraft/self-mail/config'),
+  saveSelfMailConfig: (payload: {
+    smtpHost: string;
+    smtpPort: number;
+    smtpUser: string;
+    smtpPassword?: string;
+    recipientEmail?: string;
+  }) =>
+    request<import('../types/finance').SelfMailConfigStatus>('/api/mailcraft/self-mail/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearSelfMailConfig: () => request<void>('/api/mailcraft/self-mail/config', { method: 'DELETE' }),
+  testSelfMailConfig: () =>
+    request<import('../types/finance').SelfMailSendResult>('/api/mailcraft/self-mail/test', { method: 'POST' }),
+  sendSelfUpdateMail: (payload: { entity: 'LOAN' | 'HOLDING'; entityId?: number; data?: Record<string, unknown> }) =>
+    request<import('../types/finance').SelfMailSendResult>('/api/mailcraft/send-self-update', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Reports & Excel (User Account -> Reports)
   uploadReportExcel: async (

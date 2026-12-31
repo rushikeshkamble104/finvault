@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Archive, Eye, EyeOff, KeyRound, Loader2, Mail, Moon, ShieldAlert, Sun, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Archive, Check, Eye, EyeOff, KeyRound, Loader2, Mail, Moon, ShieldAlert, Sun, Trash2, X } from 'lucide-react';
 import { api, EncryptedBackupRow, SecurityAuditEvent } from '../api/client';
 import { AppUpdateCard } from '../components/AppUpdateCard';
 import { DeviceSyncCard } from '../components/DeviceSyncCard';
 import { SystemSetupCard } from '../components/SystemSetupCard';
+import { THEME_PALETTES, ThemePalette } from '../theme/palettes';
 import { SyncJobRow } from '../types/finance';
 import { SyncPage } from './SyncPage';
 
@@ -11,12 +12,14 @@ export type SettingsTab = 'general' | 'mail-sync';
 
 interface SettingsPageProps {
   dark: boolean;
+  palette: ThemePalette;
   hasPin: boolean;
   initialTab?: SettingsTab;
   syncJobs?: SyncJobRow[];
   userEmail?: string;
   preferredMailSource?: 'MAILCRAFT' | 'GMAIL_OAUTH';
   onToggleTheme: () => void;
+  onSelectPalette: (palette: ThemePalette) => void;
   onPinUpdated: (hasPin: boolean) => void;
   onLockdown: () => void;
   onAccountDeleted: () => void;
@@ -26,12 +29,14 @@ interface SettingsPageProps {
 
 export function SettingsPage({
   dark,
+  palette,
   hasPin,
   initialTab = 'general',
   syncJobs,
   userEmail,
   preferredMailSource,
   onToggleTheme,
+  onSelectPalette,
   onPinUpdated,
   onLockdown,
   onAccountDeleted,
@@ -134,15 +139,58 @@ export function SettingsPage({
           {msg && <div className="rounded-xl border border-[var(--fv-gold)]/35 bg-[var(--fv-gold-soft)] px-4 py-2.5 text-[12.5px] text-[var(--fv-gold)]">{msg}</div>}
           {err && <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-[12.5px] text-rose-500">{err}</div>}
 
-          <div className="fv-card flex items-center justify-between p-5">
-            <div>
-              <h2 className="text-[15px] font-semibold">Appearance</h2>
-              <p className="text-[12px] text-[var(--fv-ink-muted)]">Switch between warm editorial Light &amp; Dark themes.</p>
+          <div className="fv-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-semibold">Appearance</h2>
+                <p className="text-[12px] text-[var(--fv-ink-muted)]">Choose your color theme and Light / Dark mode.</p>
+              </div>
+              <button onClick={onToggleTheme} className="fv-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-[12.5px]">
+                {dark ? <Sun className="h-4 w-4 text-[var(--fv-gold)]" /> : <Moon className="h-4 w-4" />}
+                {dark ? 'Switch to Light' : 'Switch to Dark'}
+              </button>
             </div>
-            <button onClick={onToggleTheme} className="fv-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-[12.5px]">
-              {dark ? <Sun className="h-4 w-4 text-[var(--fv-gold)]" /> : <Moon className="h-4 w-4" />}
-              {dark ? 'Switch to Light' : 'Switch to Dark'}
-            </button>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              {THEME_PALETTES.map((item) => {
+                const selected = palette === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onSelectPalette(item.id)}
+                    style={
+                      selected
+                        ? {
+                            borderColor: 'var(--fv-gold)',
+                            backgroundColor: 'var(--fv-accent-soft)',
+                          }
+                        : undefined
+                    }
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-[12px] font-medium transition ${
+                      selected
+                        ? 'text-[var(--fv-ink)]'
+                        : 'border-[var(--fv-border)] bg-[var(--fv-elevated)] text-[var(--fv-ink-secondary)] hover:border-[var(--fv-border-strong)] hover:text-[var(--fv-ink)]'
+                    }`}
+                  >
+                    <span
+                      className="relative flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/25 shadow-sm"
+                      style={{ backgroundColor: item.swatch }}
+                    >
+                      {selected ? (
+                        <Check className="h-3 w-3 text-white" strokeWidth={2.8} />
+                      ) : (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: item.accentDot }}
+                        />
+                      )}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <AppUpdateCard />

@@ -320,8 +320,103 @@ export interface HoldingInput {
   maturityDate?: string | null;
 }
 
+export type LoanType =
+  | 'HOME'
+  | 'CAR'
+  | 'PERSONAL'
+  | 'EDUCATION'
+  | 'GOLD'
+  | 'CREDIT_CARD_EMI'
+  | 'OTHER';
+
+export interface LoanRecord {
+  id: number;
+  lender: string;
+  loan_type: LoanType;
+  account_ref?: string | null;
+  principal_amount?: number | null;
+  outstanding_balance?: number | null;
+  interest_rate?: number | null;
+  emi_amount?: number | null;
+  tenure_months?: number | null;
+  remaining_months?: number | null;
+  start_date?: string | null;
+  next_due_date?: string | null;
+  status: 'ACTIVE' | 'CLOSED' | 'REVIEW';
+  source: 'MAIL_AUTO' | 'TXN_AUTO' | 'MANUAL' | 'SELF_MAIL_UPDATE';
+  needs_review: boolean;
+  review_reason?: string | null;
+  verified_by_user: boolean;
+  notes?: string | null;
+  last_mail_date?: string | null;
+  self_mail_sent_at?: string | null;
+  self_mail_status?: string | null;
+  updated_at?: string | null;
+}
+
+export interface LoanInput {
+  lender: string;
+  loanType: LoanType;
+  accountRef?: string | null;
+  principalAmount?: number | null;
+  outstandingBalance?: number | null;
+  interestRate?: number | null;
+  emiAmount?: number | null;
+  tenureMonths?: number | null;
+  remainingMonths?: number | null;
+  startDate?: string | null;
+  nextDueDate?: string | null;
+  status: 'ACTIVE' | 'CLOSED' | 'REVIEW';
+  needsReview?: boolean;
+  reviewReason?: string | null;
+  verifiedByUser?: boolean;
+  notes?: string | null;
+}
+
+export interface LoanSummary {
+  totalLoans: number;
+  activeLoans: number;
+  reviewOnlyLoans: number;
+  closedLoans: number;
+  needsReviewCount: number;
+  totalLiabilities: number;
+  totalMonthlyEmi: number;
+}
+
+export interface SelfMailConfigStatus {
+  smtpConfigured: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  recipientEmail: string;
+  canSaveCredentials: boolean;
+  mailcraftCliInstalled: boolean;
+  mailcraftMailboxFound: boolean;
+}
+
+export interface SelfMailSendResult {
+  sent: boolean;
+  queued?: boolean;
+  needsCliInstall?: boolean;
+  mailcraftOpen?: boolean;
+  channel: string;
+  recipient: string;
+  subject: string;
+  mailtoUrl: string;
+  emlFileName: string;
+  emlContent: string;
+  message: string;
+  error?: string;
+}
+
 export interface PortfolioSummary {
   netWorth: number;
+  grossAssets?: number;
+  totalLiabilities?: number;
+  totalMonthlyEmi?: number;
+  activeLoansCount?: number;
+  loansNeedingReview?: number;
+  netWorthAfterLoans?: number;
   totalInvested: number;
   allocation: Array<{
     asset_type: AssetType;
@@ -445,10 +540,15 @@ export interface DocumentRow {
   bank_name: string;
   product_name: string;
   period_ym: string;
+  file_name?: string;
+  has_locked_file?: boolean;
+  source_subject?: string | null;
+  password_hint?: string | null;
   file_path_locked?: string | null;
   file_path_unlocked?: string | null;
   sha256_hash: string;
   status: string;
+  retention_state?: string;
   created_at: string;
 }
 
@@ -632,6 +732,8 @@ export interface LockedDocumentRow {
   bank_name: string;
   product_name: string;
   period_ym: string;
+  file_name?: string;
+  has_locked_file?: boolean;
   file_path_locked?: string | null;
   source_subject?: string | null;
   email_sender?: string | null;
@@ -651,7 +753,7 @@ export interface LockedDocumentRow {
 
 export interface AnalysisStatus {
   id?: number;
-  status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'STOPPED' | 'FAILED';
   current_step?: string;
   total_files?: number;
   processed_files?: number;

@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('finvaultDesktop', {
   checkForUpdates: () => ipcRenderer.invoke('finvault:check-for-updates'),
   installUpdate: () => ipcRenderer.invoke('finvault:install-update'),
   setAutoUpdateEnabled: (enabled) => ipcRenderer.invoke('finvault:set-auto-update', Boolean(enabled)),
+  setUpdateToken: (token) => ipcRenderer.invoke('finvault:set-update-token', String(token || '')),
   openReleasePage: () => ipcRenderer.invoke('finvault:open-release-page'),
   getAppState: () => ipcRenderer.invoke('finvault:get-app-state'),
   saveAppState: (patch) => ipcRenderer.invoke('finvault:save-app-state', patch),

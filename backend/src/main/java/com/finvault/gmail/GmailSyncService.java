@@ -1,6 +1,8 @@
 package com.finvault.gmail;
 
 import com.finvault.ai.PortfolioBackgroundAiService;
+import com.finvault.loans.LoanMailParser;
+import com.finvault.loans.LoanService;
 import com.finvault.parser.EmailAlertParserService;
 import com.finvault.parser.StatementIngestionService;
 import com.finvault.security.AuthService;
@@ -41,6 +43,7 @@ public class GmailSyncService {
     private final FinanceEmailSupport emailSupport;
     private final AuthService authService;
     private final PortfolioBackgroundAiService backgroundAi;
+    private final LoanService loanService;
     private final JdbcTemplate jdbc;
     private final RestClient restClient;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
@@ -52,6 +55,7 @@ public class GmailSyncService {
             FinanceEmailSupport emailSupport,
             AuthService authService,
             PortfolioBackgroundAiService backgroundAi,
+            LoanService loanService,
             JdbcTemplate jdbc,
             RestClient.Builder restClientBuilder
     ) {
@@ -61,6 +65,7 @@ public class GmailSyncService {
         this.emailSupport = emailSupport;
         this.authService = authService;
         this.backgroundAi = backgroundAi;
+        this.loanService = loanService;
         this.jdbc = jdbc;
         this.restClient = restClientBuilder.build();
     }
@@ -454,6 +459,15 @@ public class GmailSyncService {
         String subject = extractHeader((Map<String, Object>) payload, "Subject");
         String from = extractHeader((Map<String, Object>) payload, "From");
         String bodyText = extractPlainText((Map<String, Object>) payload);
+        if (userId != null && LoanMailParser.isSelfUpdateEmail(subject, bodyText)) {
+            try {
+                List<String> rows = jdbc.queryForList("SELECT email FROM app_users WHERE id = ?", String.class, userId);
+                String userEmail = rows.isEmpty() ? "" : rows.get(0);
+                loanService.tryApplySelfUpdateEmail(userId, userEmail, from, subject, bodyText, extractMessageInstant(msg));
+            } catch (Exception ignored) {
+                // Never abort sync on malformed self-update email
+            }
+        }
         if (!emailSupport.matchesFocusScope(focusScope, from, subject, bodyText)) {
             return new int[]{0, 0};
         }
@@ -568,6 +582,15 @@ public class GmailSyncService {
         String subject = extractHeader((Map<String, Object>) payload, "Subject");
         String from = extractHeader((Map<String, Object>) payload, "From");
         String bodyText = extractPlainText((Map<String, Object>) payload);
+        if (userId != null && LoanMailParser.isSelfUpdateEmail(subject, bodyText)) {
+            try {
+                List<String> rows = jdbc.queryForList("SELECT email FROM app_users WHERE id = ?", String.class, userId);
+                String userEmail = rows.isEmpty() ? "" : rows.get(0);
+                loanService.tryApplySelfUpdateEmail(userId, userEmail, from, subject, bodyText, extractMessageInstant(msg));
+            } catch (Exception ignored) {
+                // Never abort sync on malformed self-update email
+            }
+        }
         if (!emailSupport.matchesFocusScope(focusScope, from, subject, bodyText)) {
             return false;
         }

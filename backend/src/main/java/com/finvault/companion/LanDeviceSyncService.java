@@ -80,6 +80,7 @@ public class LanDeviceSyncService {
     private volatile ServerSocket serverSocket;
     private volatile boolean currentEnabled = true;
     private volatile int currentPort = 8086;
+    private volatile String lastBindError = null;
 
     public LanDeviceSyncService(
             JdbcTemplate jdbc,
@@ -140,6 +141,7 @@ public class LanDeviceSyncService {
         Thread.ofVirtual().name("finvault-lan-sync").start(() -> {
             try (ServerSocket ss = new ServerSocket(port, 16, InetAddress.getByName("0.0.0.0"))) {
                 serverSocket = ss;
+                lastBindError = null;
                 log.info("FinVault encrypted LAN sync listening on 0.0.0.0:{} ({})", port, PROTOCOL_VERSION);
                 while (running.get() && serverSocket == ss) {
                     Socket client = ss.accept();
@@ -147,6 +149,7 @@ public class LanDeviceSyncService {
                 }
             } catch (Exception ex) {
                 if (running.get()) {
+                    lastBindError = "Port " + port + " is busy or unavailable (" + ex.getMessage() + ").";
                     log.warn("LAN sync listener stopped on port {}: {}", port, ex.getMessage());
                 }
             }
@@ -209,6 +212,7 @@ public class LanDeviceSyncService {
         out.put("lanIp", detectLanIp());
         out.put("running", running.get() && serverSocket != null && !serverSocket.isClosed());
         out.put("protocol", PROTOCOL_VERSION);
+        if (lastBindError != null) out.put("bindError", lastBindError);
         return out;
     }
 
@@ -249,6 +253,27 @@ public class LanDeviceSyncService {
         byte[] pairKey = derivePairKey(code, salt);
         Instant expiresAt = Instant.now().plusSeconds(300);
         activePairing.set(new PairingSession(userId, code, salt, pairKey, expiresAt));
+        try {
+            jdbc.update(
+                    """
+                    INSERT INTO lan_pairing_sessions (id, user_id, salt_b64, pair_key_b64, expires_at, failed_attempts, created_at)
+                    VALUES (1, ?, ?, ?, ?, 0, NOW())
+                    ON CONFLICT (id) DO UPDATE SET
+                        user_id = EXCLUDED.user_id,
+                        salt_b64 = EXCLUDED.salt_b64,
+                        pair_key_b64 = EXCLUDED.pair_key_b64,
+                        expires_at = EXCLUDED.expires_at,
+                        failed_attempts = 0,
+                        created_at = NOW()
+                    """,
+                    userId,
+                    Base64.getEncoder().encodeToString(salt),
+                    Base64.getEncoder().encodeToString(pairKey),
+                    java.sql.Timestamp.from(expiresAt)
+            );
+        } catch (Exception ex) {
+            log.warn("Could not persist LAN pairing session: {}", ex.getMessage());
+        }
 
         Map<String, Object> account = loadAccountMeta(userId);
         Map<String, Object> out = new LinkedHashMap<>();
@@ -456,10 +481,49 @@ public class LanDeviceSyncService {
         }
     }
 
-    private Map<String, Object> handlePairHello() {
-        PairingSession session = activePairing.get();
-        if (session == null || session.isExpired()) {
+    private PairingSession loadActivePairingSession() {
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT user_id, salt_b64, pair_key_b64, expires_at, failed_attempts FROM lan_pairing_sessions WHERE id = 1"
+            );
+            if (!rows.isEmpty()) {
+                Map<String, Object> r = rows.get(0);
+                Instant expiresAt = r.get("expires_at") instanceof java.sql.Timestamp ts
+                        ? ts.toInstant() : Instant.EPOCH;
+                if (Instant.now().isAfter(expiresAt)) {
+                    clearPairingSession();
+                    return null;
+                }
+                long uid = ((Number) r.get("user_id")).longValue();
+                byte[] salt = Base64.getDecoder().decode(String.valueOf(r.get("salt_b64")));
+                byte[] key = Base64.getDecoder().decode(String.valueOf(r.get("pair_key_b64")));
+                PairingSession ps = new PairingSession(uid, "", salt, key, expiresAt);
+                ps.failedAttempts = r.get("failed_attempts") instanceof Number n ? n.intValue() : 0;
+                return ps;
+            }
+        } catch (Exception ex) {
+            log.debug("Falling back to in-memory pairing session: {}", ex.getMessage());
+        }
+        PairingSession mem = activePairing.get();
+        if (mem == null || mem.isExpired()) {
             activePairing.set(null);
+            return null;
+        }
+        return mem;
+    }
+
+    private void clearPairingSession() {
+        activePairing.set(null);
+        try {
+            jdbc.update("DELETE FROM lan_pairing_sessions WHERE id = 1");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Map<String, Object> handlePairHello() {
+        PairingSession session = loadActivePairingSession();
+        if (session == null || session.isExpired()) {
+            clearPairingSession();
             return Map.of("ok", false, "error", "No active pairing code. Generate a 6-digit code in FinVault Settings.");
         }
         long ttl = Math.max(0, session.expiresAt.getEpochSecond() - Instant.now().getEpochSecond());
@@ -473,9 +537,9 @@ public class LanDeviceSyncService {
     }
 
     private Map<String, Object> handlePairFinish(JsonNode req) {
-        PairingSession session = activePairing.get();
+        PairingSession session = loadActivePairingSession();
         if (session == null || session.isExpired()) {
-            activePairing.set(null);
+            clearPairingSession();
             return Map.of("ok", false, "error", "Pairing code expired. Generate a new code in FinVault Settings.");
         }
         try {
@@ -486,10 +550,8 @@ public class LanDeviceSyncService {
             String deviceName = sanitizeLabel(payload.path("deviceName").asText("Mobile Device"));
             String platform = sanitizePlatform(payload.path("platform").asText("ANDROID"));
 
-            // Single-use: burn code immediately after valid decryption
-            if (!activePairing.compareAndSet(session, null)) {
-                return Map.of("ok", false, "error", "Pairing code already used.");
-            }
+            // Single-use: burn persisted + in-memory code immediately after valid decryption
+            clearPairingSession();
 
             String deviceId = UUID.randomUUID().toString();
             byte[] deviceKey = new byte[32];
@@ -518,11 +580,22 @@ public class LanDeviceSyncService {
                     "ctB64", Base64.getEncoder().encodeToString(enc[1])
             );
         } catch (Exception ex) {
-            synchronized (session) {
-                session.failedAttempts++;
-                if (session.failedAttempts >= MAX_PAIR_FAILS) {
-                    activePairing.compareAndSet(session, null);
+            try {
+                Integer fails = jdbc.queryForObject(
+                        "UPDATE lan_pairing_sessions SET failed_attempts = failed_attempts + 1 WHERE id = 1 RETURNING failed_attempts",
+                        Integer.class
+                );
+                if (fails != null && fails >= MAX_PAIR_FAILS) {
+                    clearPairingSession();
                     return Map.of("ok", false, "error", "Too many wrong pairing attempts. Generate a new code.");
+                }
+            } catch (Exception ignored) {
+                synchronized (session) {
+                    session.failedAttempts++;
+                    if (session.failedAttempts >= MAX_PAIR_FAILS) {
+                        clearPairingSession();
+                        return Map.of("ok", false, "error", "Too many wrong pairing attempts. Generate a new code.");
+                    }
                 }
             }
             return Map.of("ok", false, "error", "Invalid 6-digit pairing code.");

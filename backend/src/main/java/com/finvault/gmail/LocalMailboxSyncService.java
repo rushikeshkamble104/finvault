@@ -1,6 +1,8 @@
 package com.finvault.gmail;
 
 import com.finvault.ai.PortfolioBackgroundAiService;
+import com.finvault.loans.LoanMailParser;
+import com.finvault.loans.LoanService;
 import com.finvault.parser.EmailAlertParserService;
 import com.finvault.parser.StatementIngestionService;
 import com.finvault.security.AuthService;
@@ -31,6 +33,7 @@ public class LocalMailboxSyncService {
     private final FinanceEmailSupport emailSupport;
     private final AuthService authService;
     private final PortfolioBackgroundAiService backgroundAi;
+    private final LoanService loanService;
     private final JdbcTemplate jdbc;
     private final ExecutorService importExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService progressPoller = Executors.newSingleThreadScheduledExecutor();
@@ -43,6 +46,7 @@ public class LocalMailboxSyncService {
             FinanceEmailSupport emailSupport,
             AuthService authService,
             PortfolioBackgroundAiService backgroundAi,
+            LoanService loanService,
             JdbcTemplate jdbc
     ) {
         this.workerClient = workerClient;
@@ -51,6 +55,7 @@ public class LocalMailboxSyncService {
         this.emailSupport = emailSupport;
         this.authService = authService;
         this.backgroundAi = backgroundAi;
+        this.loanService = loanService;
         this.jdbc = jdbc;
     }
 
@@ -364,10 +369,18 @@ public class LocalMailboxSyncService {
             String subject = asStr(msg.get("subject"));
             String sender = asStr(msg.get("sender"));
             String bodyText = asStr(msg.get("bodyText"));
+            Instant receivedAt = parseInstant(asStr(msg.get("receivedAt")));
+            if (userId != null && LoanMailParser.isSelfUpdateEmail(subject, bodyText)) {
+                try {
+                    String userEmail = lookupUserEmail(userId);
+                    loanService.tryApplySelfUpdateEmail(userId, userEmail, sender, subject, bodyText, receivedAt);
+                } catch (Exception ignored) {
+                    // Never abort mail sync over a malformed self-update note
+                }
+            }
             if (!emailSupport.matchesFocusScope(focusScope, sender, subject, bodyText)) {
                 continue;
             }
-            Instant receivedAt = parseInstant(asStr(msg.get("receivedAt")));
             LocalDate msgDate = receivedAt.atZone(ZoneOffset.UTC).toLocalDate();
             String periodYm = String.format("%04d_%02d", msgDate.getYear(), msgDate.getMonthValue());
             String bankName = emailSupport.inferBankName(sender, subject);
@@ -504,6 +517,15 @@ public class LocalMailboxSyncService {
 
     private String asStr(Object o) {
         return o == null ? "" : o.toString();
+    }
+
+    private String lookupUserEmail(Long userId) {
+        try {
+            List<String> rows = jdbc.queryForList("SELECT email FROM app_users WHERE id = ?", String.class, userId);
+            return rows.isEmpty() ? "" : rows.get(0);
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     private Instant parseInstant(String iso) {

@@ -59,6 +59,28 @@ public class AgentController {
         }
     }
 
+    @PostMapping("/portfolio-insights/dismiss")
+    public ResponseEntity<Map<String, Object>> dismissPortfolioInsight(@RequestBody Map<String, String> body, HttpServletRequest httpReq) {
+        Long userId = AuthController.extractUserId(httpReq)
+                .orElseThrow(() -> new SecurityException("Authentication required."));
+        return ResponseEntity.ok(backgroundAi.dismissItem(
+                userId,
+                body == null ? "ANOMALY" : body.get("itemKind"),
+                body == null ? "" : body.get("itemKey"),
+                body == null ? "" : body.get("title")
+        ));
+    }
+
+    @DeleteMapping("/portfolio-insights/dismiss")
+    public ResponseEntity<Map<String, Object>> restorePortfolioInsight(
+            @RequestParam(required = false) String itemKey,
+            HttpServletRequest httpReq
+    ) {
+        Long userId = AuthController.extractUserId(httpReq)
+                .orElseThrow(() -> new SecurityException("Authentication required."));
+        return ResponseEntity.ok(backgroundAi.restoreItem(userId, itemKey));
+    }
+
     public record AskRequest(@NotBlank String question) {
     }
 }

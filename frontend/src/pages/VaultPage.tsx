@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CreditCard, Download, Eye, EyeOff, KeyRound, Loader2, Lock, ShieldCheck, Trash2, Unlock, Wifi, X } from 'lucide-react';
+import { CreditCard, Download, Eye, EyeOff, FileText, KeyRound, Loader2, Lock, ShieldCheck, Trash2, Unlock, User, Wifi, X } from 'lucide-react';
 import { api } from '../api/client';
 import { CardStack, getCardTheme } from '../components/CardStack';
+import { VaultDocumentsPanel } from '../components/VaultDocumentsPanel';
 import { DetectedCard, VaultReadiness, VaultSecretLabel } from '../types/finance';
 
 interface VaultPageProps {
@@ -63,10 +64,49 @@ function isCardSecret(s: VaultSecretLabel): boolean {
   return prod === 'CREDIT_CARD' || prod === 'DEBIT_CARD' || prod === 'CARD' || lbl.startsWith('CARD_');
 }
 
+function isPersonalIdentitySecret(s: VaultSecretLabel): boolean {
+  return (s.label || '').toUpperCase() === 'PERSONAL_IDENTITY';
+}
+
+const SECRET_FIELD_LABELS: Record<string, string> = {
+  fullName: 'Full Name',
+  dob: 'Date of Birth',
+  pan: 'PAN',
+  mobileNumber: 'Mobile Number',
+  customerId: 'Customer ID',
+  accountNumber: 'Account Number',
+  accountLast4: 'Account Last 4',
+  cardNumber: 'Card Number',
+  cardLast4: 'Card Last 4',
+  customPassword: 'Password',
+  customPasswords: 'Passwords',
+};
+
+function prettySecretKey(key: string): string {
+  if (SECRET_FIELD_LABELS[key]) return SECRET_FIELD_LABELS[key];
+  return key
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function formatSecretValue(key: string, value: unknown): string {
+  if (value == null) return '—';
+  if (Array.isArray(value)) return value.map((v) => String(v)).join(', ');
+  const s = String(value).trim();
+  if (!s) return '—';
+  if (key === 'dob' && /^\d{8}$/.test(s)) {
+    return `${s.slice(0, 2)} / ${s.slice(2, 4)} / ${s.slice(4, 8)}`;
+  }
+  return s;
+}
+
 export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, onDataChanged }: VaultPageProps) {
   const [passphrase, setPassphrase] = useState('');
+  const [showPassphrase, setShowPassphrase] = useState(false);
   const [secrets, setSecrets] = useState<VaultSecretLabel[]>([]);
-  const [revealed, setRevealed] = useState<Record<number, string>>({});
+  const [revealed, setRevealed] = useState<Record<number, Record<string, unknown>>>({});
+  const [identityRevealed, setIdentityRevealed] = useState<Record<string, unknown> | null>(null);
   const [fullName, setFullName] = useState('');
   const [dob, setDob] = useState('');
   const [pan, setPan] = useState('');
@@ -82,12 +122,30 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
   const [showCvv, setShowCvv] = useState(false);
   const [showPin, setShowPin] = useState(false);
   const [showPdfPw, setShowPdfPw] = useState(false);
+  const [activeTab, setActiveTab] = useState<'WALLET' | 'DOCUMENTS' | 'PERSONAL'>('WALLET');
+  const [docsInitialTab, setDocsInitialTab] = useState<'LOCKED' | 'UNLOCKED' | 'ALL' | 'BREAKDOWN'>('LOCKED');
+
+  useEffect(() => {
+    try {
+      const focus = window.sessionStorage.getItem('fv_focus_vault_docs');
+      if (focus) {
+        window.sessionStorage.removeItem('fv_focus_vault_docs');
+        setActiveTab('DOCUMENTS');
+        if (focus === 'LOCKED' || focus === 'UNLOCKED' || focus === 'ALL' || focus === 'BREAKDOWN') {
+          setDocsInitialTab(focus);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const loadSecrets = () => {
     if (vaultUnlocked) api.getVaultSecrets().then(setSecrets).catch(() => setSecrets([]));
     else {
       setSecrets([]);
       setRevealed({});
+      setIdentityRevealed(null);
       setCardModalOpen(false);
       setCardForm(null);
     }
@@ -344,18 +402,19 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
     }
   };
 
-  const nonCardSecrets = secrets.filter((s) => !isCardSecret(s));
+  const personalIdentitySecret = secrets.find(isPersonalIdentitySecret);
+  const nonCardSecrets = secrets.filter((s) => !isCardSecret(s) && !isPersonalIdentitySecret(s));
 
   return (
     <div className="space-y-5">
-      <div className="fv-card p-5">
+      <div className="fv-card p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            {vaultUnlocked ? <Unlock className="h-5 w-5 text-[var(--fv-accent)]" /> : <Lock className="h-5 w-5 text-[var(--fv-gold)]" />}
+            {vaultUnlocked ? <Unlock className="h-5 w-5 text-[var(--fv-profit)]" /> : <Lock className="h-5 w-5 text-[var(--fv-gold)]" />}
             <div>
-              <h2 className="text-[16px] font-semibold">Credentials &amp; Identity Vault</h2>
+              <h2 className="text-[16px] font-semibold">Vault</h2>
               <p className="text-[12px] text-[var(--fv-ink-muted)]">
-                {vaultUnlocked ? 'Unlocked for this session (auto-locks after 15 min idle).' : 'Unlock with your master passphrase to unlock PDFs and manage secrets.'}
+                {vaultUnlocked ? 'Unlocked' : 'Locked'}
               </p>
             </div>
           </div>
@@ -376,7 +435,25 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
 
         {!vaultUnlocked && (
           <form onSubmit={handleUnlockOrInit} className="mt-4 flex flex-wrap gap-2">
-            <input required minLength={8} type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} placeholder="Master Passphrase (8+ chars)" className="fv-input min-w-[260px] flex-1 px-3 py-2 text-[13px]" />
+            <div className="relative min-w-[260px] flex-1">
+              <input
+                required
+                minLength={8}
+                type={showPassphrase ? 'text' : 'password'}
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                placeholder="Master Passphrase (8+ chars)"
+                className="fv-input w-full py-2 pl-3 pr-9 text-[13px]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassphrase((v) => !v)}
+                aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--fv-ink-muted)] hover:text-[var(--fv-ink)]"
+              >
+                {showPassphrase ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
             <button type="submit" disabled={busy} className="fv-btn-primary inline-flex items-center gap-2 px-4 py-2 text-[13px]">
               <KeyRound className="h-4 w-4" /> {vaultInitialized ? 'Unlock Vault' : 'Initialize Vault'}
             </button>
@@ -384,93 +461,208 @@ export function VaultPage({ vaultInitialized, vaultUnlocked, readiness, cards, o
         )}
       </div>
 
-      {vaultUnlocked && (
-        <>
-          <div className="fv-card p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[14px] font-semibold">
-                <ShieldCheck className="h-4 w-4 text-[var(--fv-accent)]" /> Personal Identity (for Statement Unlocking)
-              </div>
-              {readiness?.hasName && (
-                <span className="text-[12px] text-[var(--fv-accent)]">{readiness.fullName} · DOB {readiness.dobMasked} · Mobile {readiness.mobileMasked}</span>
-              )}
-            </div>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await api.saveVaultSecret({
-                  label: 'PERSONAL_IDENTITY',
-                  bankName: 'ALL',
-                  productName: 'IDENTITY',
-                  secretJson: JSON.stringify({ fullName, dob, pan, mobileNumber: mobile }),
-                });
-                setMsg('Saved Personal Identity to encrypted vault.');
-                setFullName(''); setDob(''); setPan(''); setMobile('');
-                loadSecrets(); onDataChanged();
-              }}
-              className="grid grid-cols-1 gap-2.5 sm:grid-cols-4"
+      {/* Vault Section Selector */}
+      <div role="tablist" aria-label="Vault sections" className="fv-card flex flex-wrap gap-1.5 p-1.5 w-fit">
+        {([
+          ['WALLET', 'Wallet', CreditCard],
+          ['DOCUMENTS', 'Documents', FileText],
+          ['PERSONAL', 'Personal Details', User],
+        ] as const).map(([key, label, Icon]) => {
+          const active = activeTab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(key)}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-[13px] font-medium transition ${
+                active
+                  ? 'bg-[var(--fv-gold-soft)] text-[var(--fv-gold)] ring-1 ring-[var(--fv-gold)]/40'
+                  : 'text-[var(--fv-ink-secondary)] hover:bg-[var(--fv-elevated)] hover:text-[var(--fv-ink)]'
+              }`}
             >
-              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Full Name" className="fv-input px-3 py-2 text-[12.5px]" />
-              <input required value={dob} onChange={(e) => setDob(e.target.value)} placeholder="DOB (DDMMYYYY)" className="fv-input px-3 py-2 text-[12.5px]" />
-              <input value={pan} onChange={(e) => setPan(e.target.value.toUpperCase())} placeholder="PAN (optional)" className="fv-input px-3 py-2 text-[12.5px]" />
-              <input value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="Mobile Number" className="fv-input px-3 py-2 text-[12.5px]" />
-              <button type="submit" className="fv-btn-primary sm:col-span-4 py-2 text-[12.5px]">Encrypt &amp; Save Identity</button>
-            </form>
-          </div>
+              <Icon className="h-4 w-4" />
+              {label}
+            </button>
+          );
+        })}
+      </div>
 
+      {activeTab === 'WALLET' && (
+        vaultUnlocked ? (
           <CardStack
             cards={walletCards}
-            title="Vault Card Wallet"
+            title="Wallet"
             secretIdMap={secretIdMap}
             allowReveal
             onAddCard={openAddCardModal}
             onEditCard={openEditCardModal}
             onDeleteCard={handleDeleteCard}
           />
+        ) : (
+          <div className="fv-card flex items-center gap-3 p-5">
+            <Lock className="h-4 w-4 shrink-0 text-[var(--fv-ink-muted)]" />
+            <span className="text-[13px] text-[var(--fv-ink-muted)]">Unlock Vault to view cards.</span>
+          </div>
+        )
+      )}
 
-          <div className="fv-card p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-[14px] font-semibold">Other Encrypted Secrets ({nonCardSecrets.length})</div>
-              <span className="text-[11.5px] text-[var(--fv-ink-muted)]">Cards are managed in Vault Card Wallet above ({secrets.length - nonCardSecrets.length} saved)</span>
-            </div>
-            {nonCardSecrets.length === 0 ? (
-              <div className="text-[12px] text-[var(--fv-ink-muted)]">No non-card secrets stored yet.</div>
-            ) : (
-              <div className="space-y-2">
-                {nonCardSecrets.map((s) => (
-                  <div key={s.id} className="fv-subcard flex items-center justify-between gap-2 px-3.5 py-2.5 text-[12.5px]">
-                    <div className="min-w-0">
-                      <div className="font-medium">{s.label}</div>
-                      {revealed[s.id] ? (
-                        <pre className="mt-1 overflow-x-auto text-[11px]">{revealed[s.id]}</pre>
-                      ) : (
-                        <div className="text-[11px] text-[var(--fv-ink-muted)]">{s.bank_name} · {s.product_name}</div>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 gap-1.5">
-                      <button
-                        onClick={async () => {
-                          if (revealed[s.id]) {
-                            setRevealed((p) => { const n = { ...p }; delete n[s.id]; return n; });
-                          } else {
-                            const r = await api.revealVaultSecret(s.id);
-                            setRevealed((p) => ({ ...p, [s.id]: JSON.stringify(r.fields, null, 2) }));
-                          }
-                        }}
-                        className="fv-btn-secondary p-1.5"
-                      >
-                        {revealed[s.id] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                      <button onClick={() => api.deleteVaultSecret(s.id).then(loadSecrets)} className="fv-btn-secondary p-1.5 text-rose-500">
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+      {activeTab === 'DOCUMENTS' && (
+        <VaultDocumentsPanel
+          vaultUnlocked={vaultUnlocked}
+          initialTab={docsInitialTab}
+          onChanged={onDataChanged}
+        />
+      )}
+
+      {activeTab === 'PERSONAL' && (
+        vaultUnlocked ? (
+          <div className="space-y-4">
+            <div className="fv-card space-y-4 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[14px] font-semibold">
+                  <ShieldCheck className="h-4 w-4 text-[var(--fv-accent)]" /> Personal Identity
+                </div>
+                {personalIdentitySecret && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (identityRevealed) {
+                          setIdentityRevealed(null);
+                        } else {
+                          const r = await api.revealVaultSecret(personalIdentitySecret.id);
+                          setIdentityRevealed((r.fields ?? {}) as Record<string, unknown>);
+                        }
+                      }}
+                      className="fv-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px]"
+                    >
+                      {identityRevealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      {identityRevealed ? 'Hide' : 'View'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {(readiness?.hasName || identityRevealed) && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="fv-subcard px-3.5 py-2.5">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Full Name</div>
+                    <div className="mt-0.5 text-[13px] font-medium text-[var(--fv-ink)]">
+                      {identityRevealed ? formatSecretValue('fullName', identityRevealed.fullName) : (readiness?.fullName || '—')}
                     </div>
                   </div>
-                ))}
+                  <div className="fv-subcard px-3.5 py-2.5">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Date of Birth</div>
+                    <div className="tabular-nums mt-0.5 text-[13px] font-medium text-[var(--fv-ink)]">
+                      {identityRevealed ? formatSecretValue('dob', identityRevealed.dob) : (readiness?.dobMasked || '—')}
+                    </div>
+                  </div>
+                  <div className="fv-subcard px-3.5 py-2.5">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">PAN</div>
+                    <div className="tabular-nums mt-0.5 text-[13px] font-medium text-[var(--fv-ink)]">
+                      {identityRevealed ? formatSecretValue('pan', identityRevealed.pan) : (readiness?.panMasked || '—')}
+                    </div>
+                  </div>
+                  <div className="fv-subcard px-3.5 py-2.5">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fv-ink-muted)]">Mobile Number</div>
+                    <div className="tabular-nums mt-0.5 text-[13px] font-medium text-[var(--fv-ink)]">
+                      {identityRevealed ? formatSecretValue('mobileNumber', identityRevealed.mobileNumber) : (readiness?.mobileMasked || '—')}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await api.saveVaultSecret({
+                    label: 'PERSONAL_IDENTITY',
+                    bankName: 'ALL',
+                    productName: 'IDENTITY',
+                    secretJson: JSON.stringify({ fullName, dob, pan, mobileNumber: mobile }),
+                  });
+                  setFullName(''); setDob(''); setPan(''); setMobile('');
+                  setIdentityRevealed(null);
+                  try {
+                    await api.autoUnlockDocuments();
+                  } catch {
+                    // non-blocking auto-unlock
+                  }
+                  setMsg('Personal Identity saved.');
+                  loadSecrets(); onDataChanged();
+                }}
+                className="grid grid-cols-1 gap-2.5 sm:grid-cols-4"
+              >
+                <input required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Full Name" className="fv-input px-3 py-2 text-[12.5px]" />
+                <input required value={dob} onChange={(e) => setDob(e.target.value)} placeholder="DOB (DDMMYYYY)" className="fv-input px-3 py-2 text-[12.5px]" />
+                <input value={pan} onChange={(e) => setPan(e.target.value.toUpperCase())} placeholder="PAN (optional)" className="fv-input px-3 py-2 text-[12.5px]" />
+                <input value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="Mobile Number" className="fv-input px-3 py-2 text-[12.5px]" />
+                <button type="submit" className="fv-btn-primary sm:col-span-4 py-2 text-[12.5px]">Save Identity</button>
+              </form>
+            </div>
+
+            {nonCardSecrets.length > 0 && (
+              <div className="fv-card p-5">
+                <div className="mb-3 text-[14px] font-semibold">Other Secrets ({nonCardSecrets.length})</div>
+                <div className="space-y-2">
+                  {nonCardSecrets.map((s) => (
+                    <div key={s.id} className="fv-subcard flex items-start justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="font-medium text-[var(--fv-ink)]">{s.label.replace(/_/g, ' ')}</div>
+                        {revealed[s.id] ? (
+                          <div className="grid grid-cols-1 gap-x-6 gap-y-1.5 pt-1 sm:grid-cols-2">
+                            {Object.entries(revealed[s.id]).map(([k, v]) => (
+                              <div key={k} className="text-[12px]">
+                                <span className="text-[var(--fv-ink-muted)]">{prettySecretKey(k)}: </span>
+                                <span className="font-medium text-[var(--fv-ink)] tabular-nums">{formatSecretValue(k, v)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-[var(--fv-ink-muted)]">
+                            {(s.bank_name || 'General').replace(/_/g, ' ')} · {(s.product_name || 'Secret').replace(/_/g, ' ')}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (revealed[s.id]) {
+                              setRevealed((p) => { const n = { ...p }; delete n[s.id]; return n; });
+                            } else {
+                              const r = await api.revealVaultSecret(s.id);
+                              setRevealed((p) => ({ ...p, [s.id]: (r.fields ?? {}) as Record<string, unknown> }));
+                            }
+                          }}
+                          className="fv-btn-secondary p-1.5"
+                          aria-label={revealed[s.id] ? 'Hide details' : 'View details'}
+                        >
+                          {revealed[s.id] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api.deleteVaultSecret(s.id).then(loadSecrets)}
+                          className="fv-btn-secondary p-1.5 text-rose-500"
+                          aria-label="Delete secret"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
-        </>
+        ) : (
+          <div className="fv-card flex items-center gap-3 p-5">
+            <Lock className="h-4 w-4 shrink-0 text-[var(--fv-ink-muted)]" />
+            <span className="text-[13px] text-[var(--fv-ink-muted)]">Unlock Vault to view personal details.</span>
+          </div>
+        )
       )}
 
       {/* Full Card Details Modal */}
