@@ -264,7 +264,12 @@ export function VaultProfileModal({
   );
 
   const cardSecrets = useMemo(
-    () => secrets.filter((s) => s.product_name === 'Credit_Card'),
+    () =>
+      secrets.filter((s) => {
+        const lbl = (s.label || '').toUpperCase();
+        if (lbl.startsWith('PDF_PW_') || lbl === 'PERSONAL_IDENTITY' || lbl === 'PRIMARY_PROFILE') return false;
+        return s.product_name === 'Credit_Card' || s.product_name === 'Debit_Card' || lbl.startsWith('CARD_');
+      }),
     [secrets]
   );
 
@@ -274,6 +279,7 @@ export function VaultProfileModal({
         (s) =>
           s.label !== 'PERSONAL_IDENTITY' &&
           s.label !== 'PRIMARY_PROFILE' &&
+          !(s.label || '').toUpperCase().startsWith('PDF_PW_') &&
           s.product_name !== 'Credit_Card'
       ),
     [secrets]

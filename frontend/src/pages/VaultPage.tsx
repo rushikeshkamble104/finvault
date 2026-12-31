@@ -59,8 +59,11 @@ function formatExpiry(raw: string): string {
 }
 
 function isCardSecret(s: VaultSecretLabel): boolean {
-  const prod = (s.product_name || '').toUpperCase();
   const lbl = (s.label || '').toUpperCase();
+  if (lbl.startsWith('PDF_PW_') || lbl === 'PERSONAL_IDENTITY' || lbl === 'PRIMARY_PROFILE') {
+    return false;
+  }
+  const prod = (s.product_name || '').toUpperCase();
   return prod === 'CREDIT_CARD' || prod === 'DEBIT_CARD' || prod === 'CARD' || lbl.startsWith('CARD_');
 }
 

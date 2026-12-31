@@ -20,7 +20,10 @@ public class VaultDiscoveryService {
             "(?i)(application|acknowledgement|welcome to|ready to be used|revised transaction limits|no dues certificate|terms & conditions|instant credit card is here|you signed:|amortization schedule|emi on card)"
     );
     private static final Pattern LAST4_PAT = Pattern.compile(
-            "(?i)(?:ending\\s+(?:with\\s+)?[x*]*|no\\.?\\s*\\d{4,6}[x*]+|x{4,})(\\d{2,4})\\b"
+            "(?i)(?:ending\\s+(?:with|in\\s+)?[x*]*|no\\.?\\s*\\d{0,6}[x*]+|[x*]{4,}|\\*{2,})(\\d{2,4})\\b"
+    );
+    private static final Pattern EMAIL_CARD_LAST4_PAT = Pattern.compile(
+            "(?i)credit\\s+card\\s+(?:no\\.?\\s*|number\\s*)?(?:ending\\s+(?:in|with)\\s*)?[x*0-9]{0,12}[x*]{2,}\\s*(\\d{4})\\b|credit\\s+card\\s+ending\\s+(?:in|with)\\s*(\\d{4})\\b"
     );
 
     private final JdbcTemplate jdbc;
@@ -164,6 +167,9 @@ public class VaultDiscoveryService {
             }
         }
 
+        // Fill missing last-4 digits on discovered cards from real credit-card emails (never invent digits)
+        enrichMissingLast4FromEmails(userId, merged);
+
         List<Map<String, Object>> out = new ArrayList<>(merged.values());
         out.sort(Comparator
                 .comparing((Map<String, Object> m) -> "STATEMENT".equals(m.get("source")) ? 0 : 1)
@@ -184,7 +190,123 @@ public class VaultDiscoveryService {
                 }
             }
         }
+        // When statement subject lacks last4 (e.g. HSBC Platinum), match same-issuer unique card or keyword match
+        List<Map<String, Object>> sameIssuer = new ArrayList<>();
+        String hintNorm = hint.cardName.toUpperCase(Locale.ROOT)
+                .replaceAll("\\b(CARD|CREDIT|BANK|STATEMENT|PLUS)\\b", "").replaceAll("[^A-Z0-9]+", " ").trim();
+        for (Map<String, Object> val : merged.values()) {
+            if (!str(val.get("issuer")).equalsIgnoreCase(hint.issuer)) continue;
+            sameIssuer.add(val);
+            String exNorm = str(val.get("cardName")).toUpperCase(Locale.ROOT)
+                    .replaceAll("\\*{1,4}\\s*\\d+", "")
+                    .replaceAll("\\b(CARD|CREDIT|BANK|STATEMENT|PLUS)\\b", "").replaceAll("[^A-Z0-9]+", " ").trim();
+            if (!hintNorm.isBlank() && !exNorm.isBlank() && (exNorm.contains(hintNorm) || hintNorm.contains(exNorm))) {
+                return val;
+            }
+        }
+        if (sameIssuer.size() == 1 && "STATEMENT".equals(sameIssuer.get(0).get("source"))) {
+            return sameIssuer.get(0);
+        }
         return null;
+    }
+
+    private void enrichMissingLast4FromEmails(Long userId, Map<String, Map<String, Object>> merged) {
+        boolean anyMissing = merged.values().stream().anyMatch(m -> str(m.get("last4")).length() < 4);
+        if (!anyMissing) return;
+
+        List<Map<String, Object>> emails = userId != null
+                ? jdbc.queryForList(
+                        """
+                        SELECT bank_name, subject, body_text
+                        FROM finance_emails
+                        WHERE user_id = ?
+                          AND (subject ILIKE '%credit card%' OR body_text ILIKE '%credit card%')
+                          AND subject NOT ILIKE '%debit%'
+                          AND subject NOT ILIKE '%offer%'
+                          AND subject NOT ILIKE '%pre-approved%'
+                          AND subject NOT ILIKE '%apply%'
+                          AND subject NOT ILIKE '%loan%'
+                        ORDER BY received_at DESC
+                        LIMIT 2500
+                        """,
+                        userId
+                )
+                : List.of();
+        if (emails.isEmpty()) return;
+
+        Map<String, Map<String, Integer>> bankCounts = new HashMap<>();
+        Map<String, Map<String, String>> bankSamples = new HashMap<>();
+        for (Map<String, Object> em : emails) {
+            String bank = str(em.get("bank_name")).toUpperCase(Locale.ROOT);
+            String subj = str(em.get("subject"));
+            String body = str(em.get("body_text"));
+            String l4 = extractEmailCardLast4(subj);
+            if (l4.isEmpty()) l4 = extractEmailCardLast4(body);
+            if (l4.length() != 4 || l4.matches("202[0-9]")) continue;
+            bankCounts.computeIfAbsent(bank, k -> new HashMap<>()).merge(l4, 1, Integer::sum);
+            bankSamples.computeIfAbsent(bank, k -> new HashMap<>())
+                    .merge(l4, (subj + " ").toUpperCase(Locale.ROOT), (a, b) -> a.length() < 400 ? a + b : a);
+        }
+
+        Map<String, Set<String>> usedByBank = new HashMap<>();
+        for (Map<String, Object> m : merged.values()) {
+            String l4 = str(m.get("last4"));
+            if (l4.length() == 4) {
+                usedByBank.computeIfAbsent(str(m.get("issuer")).toUpperCase(Locale.ROOT), k -> new HashSet<>()).add(l4);
+            }
+        }
+
+        for (Map<String, Object> m : merged.values()) {
+            String curLast = str(m.get("last4"));
+            if (curLast.length() == 4) continue;
+            String issuer = str(m.get("issuer"));
+            String bankKey = issuer.toUpperCase(Locale.ROOT);
+            String lookupKey = bankCounts.containsKey(bankKey) ? bankKey : "OTHER_BANK";
+            Map<String, Integer> counts = bankCounts.get(lookupKey);
+            if (counts == null || counts.isEmpty()) continue;
+
+            Map<String, String> samples = bankSamples.getOrDefault(lookupKey, Map.of());
+            Set<String> used = usedByBank.computeIfAbsent(bankKey, k -> new HashSet<>());
+            String cardNameUp = str(m.get("cardName")).toUpperCase(Locale.ROOT);
+
+            String chosen = "";
+            if (curLast.length() >= 2) {
+                chosen = counts.entrySet().stream()
+                        .filter(e -> e.getKey().endsWith(curLast) && !used.contains(e.getKey()))
+                        .max(Comparator.comparingInt(Map.Entry::getValue))
+                        .map(Map.Entry::getKey).orElse("");
+            }
+            if (chosen.isEmpty()) {
+                for (String token : List.of("AMAZON PAY", "MAKEMYTRIP", "SCAPIA", "SALARYSE", "LEVELUP", "EDGE CSB", "DCB NIYO", "PLATINUM", "LIC CLASSIC", "POWER PLUS", "LIT", "INSTAPAY")) {
+                    if (!cardNameUp.contains(token)) continue;
+                    chosen = counts.entrySet().stream()
+                            .filter(e -> !used.contains(e.getKey()) && samples.getOrDefault(e.getKey(), "").contains(token))
+                            .max(Comparator.comparingInt(Map.Entry::getValue))
+                            .map(Map.Entry::getKey).orElse("");
+                    if (!chosen.isEmpty()) break;
+                }
+            }
+            if (chosen.isEmpty() && !lookupKey.equals("OTHER_BANK")) {
+                chosen = counts.entrySet().stream()
+                        .filter(e -> !used.contains(e.getKey()) && e.getValue() >= 2)
+                        .max(Comparator.comparingInt(Map.Entry::getValue))
+                        .map(Map.Entry::getKey).orElse("");
+            }
+            if (!chosen.isEmpty()) {
+                used.add(chosen);
+                m.put("last4", chosen);
+                String name = str(m.get("cardName")).replaceAll("\\s*\\*{1,4}\\s*\\d{0,4}$", "").trim();
+                m.put("cardName", name + " **" + chosen);
+            }
+        }
+    }
+
+    private String extractEmailCardLast4(String text) {
+        if (text == null || text.isBlank()) return "";
+        Matcher m = EMAIL_CARD_LAST4_PAT.matcher(text);
+        if (!m.find()) return "";
+        String g1 = m.group(1);
+        return g1 != null ? g1 : (m.group(2) != null ? m.group(2) : "");
     }
 
     private String canonicalCardKey(String issuer, String name, String last4) {

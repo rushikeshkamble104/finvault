@@ -173,11 +173,17 @@ export function PortfolioPage({
 
   const ccLimit = Number(summary?.creditUtilization.total_limit ?? 0);
   const ccDue = Number(summary?.creditUtilization.total_due ?? 0);
+  const ccAvailable = Number(summary?.creditUtilization.available_limit ?? Math.max(0, ccLimit - ccDue));
   const fyLabel = summary?.creditUtilization.fy_label ?? 'FY';
   const fyCycles = Number(summary?.creditUtilization.fy_cycles ?? 0);
   const fyPct = Number(summary?.creditUtilization.fy_utilization_pct ?? 0);
-  const latestPct = ccLimit > 0 ? ((ccDue / ccLimit) * 100).toFixed(1) : '0.0';
-  const utilPct = fyCycles > 0 ? fyPct.toFixed(1) : latestPct;
+  const fyPeakPct = Number(summary?.creditUtilization.fy_peak_pct ?? 0);
+  const currentUtilNum = Number(
+    summary?.creditUtilization.current_utilization_pct ?? (ccLimit > 0 ? (ccDue / ccLimit) * 100 : 0)
+  );
+  const utilPct = currentUtilNum.toFixed(1);
+  const utilBarColor =
+    currentUtilNum >= 60 ? 'var(--fv-danger)' : currentUtilNum >= 30 ? 'var(--fv-gold)' : 'var(--fv-profit)';
 
   const mailCount = holdings.filter((h) => h.source !== 'MANUAL').length;
   const manualCount = holdings.filter((h) => h.source === 'MANUAL').length;
@@ -656,15 +662,37 @@ export function PortfolioPage({
           tone={monthlyIncome - monthlySpend > 0 ? 'profit' : monthlyIncome - monthlySpend < 0 ? 'danger' : 'neutral'}
           sub={`${cashflowMonth ? `${humanizeCode(cashflowMonth)} · ` : ''}${monthlyIncome > 0 ? `${savingsRate.toFixed(0)}% saved · ` : ''}In ${formatCompactINR(monthlyIncome)} · Out ${formatCompactINR(monthlySpend)}`}
         />
-        <StatCard
-          label={`Yield & Credit (${fyLabel})`}
-          value={depositWeightedYield > 0 ? `${depositWeightedYield.toFixed(2)}% p.a.` : `${utilPct}% util`}
-          sub={
-            depositWeightedYield > 0
-              ? `~${formatINR(projectedAnnualInterest)}/yr · Card util ${utilPct}%`
-              : `${formatINR(ccDue)} / ${formatINR(ccLimit)} card limit`
-          }
-        />
+        <div className="fv-card p-5">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">
+            {`Yield & Credit (${fyLabel})`}
+          </div>
+          <div className="tabular-nums mt-2 text-[22px] font-semibold tracking-tight text-[var(--fv-ink)]">
+            {depositWeightedYield > 0 ? `${depositWeightedYield.toFixed(2)}% p.a.` : `${utilPct}% util`}
+          </div>
+          <div className="mt-1 text-[11.5px] text-[var(--fv-ink-secondary)]">
+            {depositWeightedYield > 0
+              ? `~${formatINR(projectedAnnualInterest)}/yr interest · Util ${utilPct}%`
+              : `${formatINR(ccDue)} used of ${formatINR(ccLimit)}`}
+          </div>
+          {ccLimit > 0 && (
+            <div className="mt-2.5 space-y-1">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fv-border)]">
+                <div
+                  className="h-full rounded-full transition-[width] duration-300"
+                  style={{ width: `${Math.min(100, Math.max(0, currentUtilNum))}%`, backgroundColor: utilBarColor }}
+                />
+              </div>
+              <div className="tabular-nums flex flex-wrap items-center justify-between gap-1 text-[10.5px] text-[var(--fv-ink-muted)]">
+                <span>
+                  Avail <strong className="text-[var(--fv-profit)]">{formatCompactINR(ccAvailable)}</strong> / {formatCompactINR(ccLimit)}
+                </span>
+                {fyCycles > 0 && (
+                  <span>FY avg {fyPct.toFixed(1)}%{fyPeakPct > 0 ? ` · pk ${fyPeakPct.toFixed(0)}%` : ''}</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Linked Vault Pillars */}

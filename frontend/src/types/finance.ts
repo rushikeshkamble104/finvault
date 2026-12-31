@@ -470,6 +470,9 @@ export interface PortfolioSummary {
   creditUtilization: {
     total_limit: number;
     total_due: number;
+    available_limit?: number;
+    current_utilization_pct?: number;
+    active_banks?: number;
     latest_period?: string | null;
     fy_label?: string;
     fy_cycles?: number;
