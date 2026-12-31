@@ -215,19 +215,6 @@ export function PortfolioPage({
     () => holdings.filter((h) => h.assetType === 'FD' || h.assetType === 'RD'),
     [holdings]
   );
-  const depositWeightedYield = useMemo(() => {
-    let w = 0;
-    let total = 0;
-    for (const d of depositHoldings) {
-      const val = Number(d.currentValue || 0);
-      const r = Number(d.interestRate || 0);
-      if (r > 0 && val > 0) {
-        w += val * r;
-        total += val;
-      }
-    }
-    return total > 0 ? w / total : 0;
-  }, [depositHoldings]);
   const projectedAnnualInterest = useMemo(
     () =>
       depositHoldings.reduce((s, d) => {
@@ -664,15 +651,18 @@ export function PortfolioPage({
         />
         <div className="fv-card p-5">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">
-            {`Yield & Credit (${fyLabel})`}
+            Credit Card Utilisation
           </div>
-          <div className="tabular-nums mt-2 text-[22px] font-semibold tracking-tight text-[var(--fv-ink)]">
-            {depositWeightedYield > 0 ? `${depositWeightedYield.toFixed(2)}% p.a.` : `${utilPct}% util`}
+          <div
+            className="tabular-nums mt-2 text-[22px] font-semibold tracking-tight"
+            style={{ color: ccLimit > 0 ? utilBarColor : 'var(--fv-ink)' }}
+          >
+            {ccLimit > 0 ? `${utilPct}%` : '—'}
           </div>
           <div className="mt-1 text-[11.5px] text-[var(--fv-ink-secondary)]">
-            {depositWeightedYield > 0
-              ? `~${formatINR(projectedAnnualInterest)}/yr interest · Util ${utilPct}%`
-              : `${formatINR(ccDue)} used of ${formatINR(ccLimit)}`}
+            {ccLimit > 0
+              ? `${formatINR(ccDue)} used of ${formatINR(ccLimit)}`
+              : 'No active card limit synced'}
           </div>
           {ccLimit > 0 && (
             <div className="mt-2.5 space-y-1">
@@ -687,7 +677,7 @@ export function PortfolioPage({
                   Avail <strong className="text-[var(--fv-profit)]">{formatCompactINR(ccAvailable)}</strong> / {formatCompactINR(ccLimit)}
                 </span>
                 {fyCycles > 0 && (
-                  <span>FY avg {fyPct.toFixed(1)}%{fyPeakPct > 0 ? ` · pk ${fyPeakPct.toFixed(0)}%` : ''}</span>
+                  <span>{fyLabel} avg {fyPct.toFixed(1)}%{fyPeakPct > 0 ? ` · pk ${fyPeakPct.toFixed(0)}%` : ''}</span>
                 )}
               </div>
             </div>
