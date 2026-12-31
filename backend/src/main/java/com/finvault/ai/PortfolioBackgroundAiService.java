@@ -485,6 +485,16 @@ public class PortfolioBackgroundAiService {
     private List<Map<String, Object>> detectBaselineAnomalies(Long userId) {
         List<Map<String, Object>> out = new ArrayList<>();
 
+        // 0. Mail updates conflicting with manually edited holdings
+        Integer mailReviewCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM holdings WHERE user_id = ? AND metadata->'mailReview' IS NOT NULL",
+                Integer.class, userId);
+        if (mailReviewCount != null && mailReviewCount > 0) {
+            out.add(anomaly("MAIL_UPDATE_REVIEW", "high",
+                    mailReviewCount + " holding(s) updated by mail — review changes",
+                    "A mail statement differed from your manual entry. Confirm or revert directly in the popup.", "portfolio"));
+        }
+
         // 1. Matured FDs/RDs still listed
         Integer matured = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM holdings WHERE user_id = ? AND asset_type IN ('FD','RD') AND maturity_date IS NOT NULL AND maturity_date < CURRENT_DATE",

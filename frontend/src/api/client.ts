@@ -939,6 +939,24 @@ export const api = {
     return res.blob();
   },
 
+  // Holdings Review Prompts & Smart Popups
+  getHoldingReviewPrompts: () =>
+    request<import('../types/finance').HoldingReviewPrompt[]>('/api/holdings/review-prompts'),
+  resolveHoldingReview: (
+    id: number,
+    payload: {
+      action: 'KEEP_PREVIOUS' | 'APPLY_MAIL' | 'SAVE';
+      currentValue?: number | null;
+      investedValue?: number | null;
+      interestRate?: number | null;
+      maturityDate?: string | null;
+    }
+  ) =>
+    request<import('../types/finance').Holding>(`/api/holdings/${id}/resolve-review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   // Loans & Liabilities
   getLoans: () => request<import('../types/finance').LoanRecord[]>('/api/loans'),
   getLoanSummary: () => request<import('../types/finance').LoanSummary>('/api/loans/summary'),

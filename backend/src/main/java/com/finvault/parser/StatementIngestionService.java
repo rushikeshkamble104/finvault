@@ -1053,39 +1053,87 @@ public class StatementIngestionService {
                 }
             }
             String holdingSource = isCas ? "CAS_PDF" : "BANK_PDF";
-            String metaJson = "{\"periodYm\":\"" + safePeriod.replaceAll("[^0-9_-]", "") + "\"}";
+            String safePeriodClean = safePeriod.replaceAll("[^0-9_-]", "");
+            String metaJson = "{\"periodYm\":\"" + safePeriodClean + "\"}";
             for (StatementParserStrategy.ParsedHolding h : parsed.holdings()) {
                 String acctRef = (h.accountRef() != null && !h.accountRef().isBlank()) ? h.accountRef() : h.name();
-                if (!isCas && !safePeriod.isBlank()) {
-                    String existingPeriod = jdbc.query(
-                            """
-                            SELECT COALESCE(metadata->>'periodYm', '') AS p
-                            FROM holdings
-                            WHERE COALESCE(user_id, 0) = COALESCE(?, 0)
-                              AND asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ?
-                              AND source IN ('CAS_PDF', 'BANK_PDF')
-                            LIMIT 1
-                            """,
-                            rs -> rs.next() ? rs.getString("p") : "",
-                            userId, h.assetType(), h.institution(), acctRef
-                    );
-                    if (existingPeriod != null && !existingPeriod.isBlank() && safePeriod.compareTo(existingPeriod) < 0) {
-                        continue;
-                    }
-                }
-                int updated = jdbc.update(
+                List<Map<String, Object>> existingRows = jdbc.queryForList(
                         """
-                        UPDATE holdings
-                        SET name = ?, current_value = ?, invested_value = ?, source = ?,
-                            metadata = COALESCE(metadata, '{}'::jsonb) || CAST(? AS jsonb),
-                            updated_at = NOW()
+                        SELECT id, current_value, source, name,
+                               COALESCE(metadata->>'periodYm', '') AS period_ym,
+                               COALESCE(metadata->>'manualEditedAt', '') AS manual_edited_at
+                        FROM holdings
                         WHERE COALESCE(user_id, 0) = COALESCE(?, 0)
-                          AND asset_type = ? AND institution = ? AND COALESCE(account_ref, '') = ? AND source IN ('CAS_PDF', 'BANK_PDF')
+                          AND asset_type = ?
+                          AND UPPER(institution) = UPPER(?)
+                          AND COALESCE(NULLIF(TRIM(account_ref), ''), UPPER(name)) = UPPER(?)
+                        ORDER BY CASE WHEN source IN ('CAS_PDF', 'BANK_PDF') THEN 0 ELSE 1 END, id ASC
+                        LIMIT 1
                         """,
-                        h.name(), h.currentValue(), h.investedValue(), holdingSource, metaJson,
                         userId, h.assetType(), h.institution(), acctRef
                 );
-                if (updated == 0) {
+                if (!existingRows.isEmpty()) {
+                    Map<String, Object> ex = existingRows.get(0);
+                    Long existingId = ((Number) ex.get("id")).longValue();
+                    String existingPeriod = String.valueOf(ex.get("period_ym"));
+                    if (!isCas && !safePeriod.isBlank() && !existingPeriod.isBlank()
+                            && safePeriod.compareTo(existingPeriod) < 0) {
+                        continue;
+                    }
+                    String existingSource = String.valueOf(ex.get("source"));
+                    boolean hadManualEdit = "MANUAL".equalsIgnoreCase(existingSource)
+                            || (ex.get("manual_edited_at") != null && !String.valueOf(ex.get("manual_edited_at")).isBlank());
+                    java.math.BigDecimal oldVal = ex.get("current_value") instanceof java.math.BigDecimal bd
+                            ? bd
+                            : new java.math.BigDecimal(String.valueOf(ex.get("current_value")));
+                    java.math.BigDecimal newVal = h.currentValue();
+                    boolean valueChanged = oldVal.subtract(newVal).abs().compareTo(new java.math.BigDecimal("0.50")) > 0;
+
+                    if (hadManualEdit && valueChanged) {
+                        String reviewJson;
+                        try {
+                            reviewJson = objectMapper.writeValueAsString(Map.of(
+                                    "mailReview", Map.of(
+                                            "previousValue", oldVal,
+                                            "newValue", newVal,
+                                            "periodYm", safePeriodClean,
+                                            "source", holdingSource,
+                                            "reason", "Updated from mail statement (" + safePeriodClean + "): ₹"
+                                                    + oldVal.toPlainString() + " → ₹" + newVal.toPlainString()
+                                                    + ". Review to confirm or revert your manual edit.",
+                                            "detectedAt", java.time.Instant.now().toString()
+                                    )
+                            ));
+                        } catch (Exception ignored) {
+                            reviewJson = "{}";
+                        }
+                        // Update value from mail while preserving user's name, interest_rate, and maturity_date, and flag for review
+                        jdbc.update(
+                                """
+                                UPDATE holdings
+                                SET current_value = ?, invested_value = CASE WHEN asset_type IN ('BANK','FD','RD') THEN ? ELSE invested_value END,
+                                    metadata = COALESCE(metadata, '{}'::jsonb) || CAST(? AS jsonb) || CAST(? AS jsonb),
+                                    updated_at = NOW()
+                                WHERE id = ?
+                                """,
+                                h.currentValue(), h.investedValue(), metaJson, reviewJson, existingId
+                        );
+                    } else {
+                        String keepName = hadManualEdit ? String.valueOf(ex.get("name")) : h.name();
+                        jdbc.update(
+                                """
+                                UPDATE holdings
+                                SET name = ?, current_value = ?, invested_value = ?, source = ?,
+                                    metadata = COALESCE(metadata, '{}'::jsonb) || CAST(? AS jsonb),
+                                    updated_at = NOW()
+                                WHERE id = ?
+                                """,
+                                keepName, h.currentValue(), h.investedValue(),
+                                hadManualEdit ? existingSource : holdingSource,
+                                metaJson, existingId
+                        );
+                    }
+                } else {
                     jdbc.update(
                             """
                             INSERT INTO holdings (user_id, asset_type, institution, name, account_ref, current_value, invested_value, source, metadata)

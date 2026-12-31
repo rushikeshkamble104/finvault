@@ -320,6 +320,26 @@ export interface HoldingInput {
   maturityDate?: string | null;
 }
 
+export interface HoldingReviewPrompt {
+  holdingId: number;
+  kind: 'MAIL_VALUE_CHANGED' | 'OUTDATED_MATURITY' | 'MISSING_DEPOSIT_DETAILS' | 'MISSING_COST_BASIS';
+  priority: 'high' | 'medium' | 'low';
+  assetType: AssetType;
+  institution: string;
+  name: string;
+  source: string;
+  currentValue: number;
+  investedValue: number;
+  interestRate?: number | null;
+  maturityDate?: string | null;
+  title: string;
+  question: string;
+  missingFields: Array<'currentValue' | 'investedValue' | 'interestRate' | 'maturityDate'>;
+  previousValue?: number;
+  mailValue?: number;
+  periodYm?: string;
+}
+
 export type LoanType =
   | 'HOME'
   | 'CAR'

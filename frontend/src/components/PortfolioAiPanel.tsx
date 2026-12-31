@@ -14,9 +14,10 @@ import {
   TrendingUp,
   Undo2,
   Wrench,
+  X,
 } from 'lucide-react';
 import { api, formatINR } from '../api/client';
-import { GoldSummary, Holding, NavSection, PortfolioSummary } from '../types/finance';
+import { GoldSummary, Holding, HoldingReviewPrompt, NavSection, PortfolioSummary } from '../types/finance';
 
 interface PortfolioAiPanelProps {
   holdings: Holding[];
@@ -72,8 +73,87 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
   const [dismissBusyKey, setDismissBusyKey] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const [fixNotice, setFixNotice] = useState<string | null>(null);
+  const [reviewPrompts, setReviewPrompts] = useState<HoldingReviewPrompt[]>([]);
+  const [activePrompt, setActivePrompt] = useState<HoldingReviewPrompt | null>(null);
+  const [promptCurVal, setPromptCurVal] = useState('');
+  const [promptInvVal, setPromptInvVal] = useState('');
+  const [promptRate, setPromptRate] = useState('');
+  const [promptMaturity, setPromptMaturity] = useState('');
+  const [promptSaving, setPromptSaving] = useState(false);
+  const [promptErr, setPromptErr] = useState<string | null>(null);
   const runStartMsRef = useRef<number | null>(null);
   const prevBgStatusRef = useRef<string | null>(null);
+
+  const loadPrompts = useCallback(async () => {
+    try {
+      const list = await api.getHoldingReviewPrompts();
+      setReviewPrompts(Array.isArray(list) ? list : []);
+    } catch {
+      setReviewPrompts([]);
+    }
+  }, []);
+
+  const openPromptPopup = (p: HoldingReviewPrompt) => {
+    setActivePrompt(p);
+    setPromptCurVal(String(p.currentValue ?? ''));
+    setPromptInvVal(String(p.investedValue ?? ''));
+    setPromptRate(p.interestRate != null ? String(p.interestRate) : '');
+    setPromptMaturity(p.maturityDate ?? '');
+    setPromptErr(null);
+  };
+
+  const submitPrompt = async (action: 'KEEP_PREVIOUS' | 'APPLY_MAIL' | 'SAVE') => {
+    if (!activePrompt) return;
+    setPromptSaving(true);
+    setPromptErr(null);
+    try {
+      const payload: {
+        action: 'KEEP_PREVIOUS' | 'APPLY_MAIL' | 'SAVE';
+        currentValue?: number | null;
+        investedValue?: number | null;
+        interestRate?: number | null;
+        maturityDate?: string | null;
+      } = { action };
+      if (action === 'SAVE') {
+        if (activePrompt.missingFields.includes('currentValue') || promptCurVal.trim() !== '') {
+          const n = Number(promptCurVal);
+          if (!Number.isFinite(n) || n < 0) throw new Error('Enter a valid current value.');
+          payload.currentValue = n;
+        }
+        if (activePrompt.missingFields.includes('investedValue')) {
+          const n = Number(promptInvVal);
+          if (!Number.isFinite(n) || n < 0) throw new Error('Enter a valid invested amount.');
+          payload.investedValue = n;
+        }
+        if (activePrompt.missingFields.includes('interestRate') || promptRate.trim() !== '') {
+          if (promptRate.trim() !== '') {
+            const r = Number(promptRate);
+            if (!Number.isFinite(r) || r <= 0 || r > 100) throw new Error('Enter an interest rate between 0 and 100%.');
+            payload.interestRate = r;
+          }
+        }
+        if (activePrompt.missingFields.includes('maturityDate') || promptMaturity.trim() !== '') {
+          if (promptMaturity.trim() !== '') payload.maturityDate = promptMaturity.trim();
+        }
+      }
+      await api.resolveHoldingReview(activePrompt.holdingId, payload);
+      setFixNotice(
+        action === 'APPLY_MAIL'
+          ? `Confirmed mail value for ${activePrompt.name}.`
+          : action === 'KEEP_PREVIOUS'
+            ? `Kept previous value for ${activePrompt.name}.`
+            : `Updated ${activePrompt.name}.`
+      );
+      setActivePrompt(null);
+      await loadPrompts();
+      await loadBg();
+      onChanged?.();
+    } catch (ex) {
+      setPromptErr(ex instanceof Error ? ex.message : 'Unable to save update.');
+    } finally {
+      setPromptSaving(false);
+    }
+  };
 
   const loadBg = useCallback(async () => {
     try {
@@ -124,7 +204,8 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
   useEffect(() => {
     if (prevBgStatusRef.current === 'RUNNING') return;
     void loadBg();
-  }, [loadBg, holdings.length, summary?.loansNeedingReview, summary?.totalLiabilities]);
+    void loadPrompts();
+  }, [loadBg, loadPrompts, holdings.length, summary?.loansNeedingReview, summary?.totalLiabilities]);
 
   // Live poll and elapsed timer while background local AI audit is RUNNING
   useEffect(() => {
@@ -607,6 +688,35 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
             {fixNotice && (
               <div className="mb-2 rounded-lg bg-[var(--fv-profit-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--fv-profit)]">{fixNotice}</div>
             )}
+            {reviewPrompts.length > 0 && (
+              <div className="mb-2.5 space-y-2">
+                {reviewPrompts.map((p) => (
+                  <div
+                    key={`${p.holdingId}-${p.kind}`}
+                    className="flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-[12px]"
+                    style={{
+                      borderColor: p.kind === 'MAIL_VALUE_CHANGED' ? 'var(--fv-danger)' : 'var(--fv-gold)',
+                      backgroundColor: p.kind === 'MAIL_VALUE_CHANGED' ? 'var(--fv-danger-soft)' : 'var(--fv-gold-soft)',
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[var(--fv-ink)]">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--fv-gold)]" />
+                        <span>{p.title}</span>
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] text-[var(--fv-ink-secondary)]">{p.question}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openPromptPopup(p)}
+                      className="fv-btn-primary shrink-0 px-2.5 py-1 text-[11px]"
+                    >
+                      {p.kind === 'MAIL_VALUE_CHANGED' ? 'Review' : 'Update'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             {liveAnomalies.length === 0 && bg.proposedFixes.length === 0 ? (
               <p className="text-[12px] text-[var(--fv-ink-muted)]">All tracked holdings, maturities, and gold rates look clean and up to date.</p>
             ) : (
@@ -633,6 +743,17 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
                           <button
                             type="button"
                             onClick={() => {
+                              const match = reviewPrompts.find(
+                                (p) =>
+                                  (a.code === 'MAIL_UPDATE_REVIEW' && p.kind === 'MAIL_VALUE_CHANGED') ||
+                                  (a.code === 'MISSING_RATE' && p.missingFields.includes('interestRate')) ||
+                                  (a.code === 'OUTDATED_MATURITY' && p.kind === 'OUTDATED_MATURITY') ||
+                                  (a.code === 'INCOMPLETE_BASIS' && p.missingFields.includes('investedValue'))
+                              );
+                              if (match) {
+                                openPromptPopup(match);
+                                return;
+                              }
                               if (onReviewAnomaly) onReviewAnomaly(a);
                               else if (a.targetSection && onNavigate) onNavigate(a.targetSection as NavSection);
                             }}
@@ -745,6 +866,142 @@ export function PortfolioAiPanel({ holdings, summary, goldSummary, onNavigate, o
           </div>
         )}
       </div>
+
+      {/* Smart Intelligence Pop-up Modal — inline updates directly from Portfolio main screen */}
+      {activePrompt && (
+        <div
+          className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !promptSaving) setActivePrompt(null);
+          }}
+        >
+          <div className="fv-card animate-modal-pop w-full max-w-md space-y-4 p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-gold)]">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Portfolio Intelligence
+                </div>
+                <h3 className="mt-0.5 text-[15.5px] font-semibold text-[var(--fv-ink)]">
+                  {activePrompt.institution} · {activePrompt.name}
+                </h3>
+                <p className="mt-1 text-[12px] text-[var(--fv-ink-secondary)]">{activePrompt.question}</p>
+              </div>
+              <button
+                type="button"
+                disabled={promptSaving}
+                onClick={() => setActivePrompt(null)}
+                className="rounded-lg p-1 text-[var(--fv-ink-muted)] hover:bg-[var(--fv-elevated)] hover:text-[var(--fv-ink)]"
+                aria-label="Close popup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {activePrompt.kind === 'MAIL_VALUE_CHANGED' && (
+              <div className="grid grid-cols-2 gap-2.5 text-[12px]">
+                <button
+                  type="button"
+                  disabled={promptSaving}
+                  onClick={() => void submitPrompt('KEEP_PREVIOUS')}
+                  className="fv-subcard flex flex-col items-start gap-0.5 border border-[var(--fv-border-strong)] p-3 text-left transition hover:border-[var(--fv-profit)]"
+                >
+                  <span className="text-[10.5px] uppercase tracking-wider text-[var(--fv-ink-muted)]">Keep Manual</span>
+                  <span className="tabular-nums text-[15px] font-semibold text-[var(--fv-ink)]">
+                    {formatINR(activePrompt.previousValue ?? activePrompt.currentValue)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={promptSaving}
+                  onClick={() => void submitPrompt('APPLY_MAIL')}
+                  className="fv-subcard flex flex-col items-start gap-0.5 border border-[var(--fv-gold)]/50 p-3 text-left transition hover:border-[var(--fv-gold)]"
+                >
+                  <span className="text-[10.5px] uppercase tracking-wider text-[var(--fv-gold)]">
+                    Use Mail {activePrompt.periodYm ? `(${activePrompt.periodYm})` : ''}
+                  </span>
+                  <span className="tabular-nums text-[15px] font-semibold text-[var(--fv-gold)]">
+                    {formatINR(activePrompt.mailValue ?? activePrompt.currentValue)}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {(activePrompt.missingFields.includes('currentValue') || activePrompt.kind === 'MAIL_VALUE_CHANGED') && (
+                <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
+                  Current Value (₹)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={promptCurVal}
+                    onChange={(e) => setPromptCurVal(e.target.value)}
+                    className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
+                  />
+                </label>
+              )}
+              {activePrompt.missingFields.includes('investedValue') && (
+                <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
+                  Invested Amount (₹)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={promptInvVal}
+                    onChange={(e) => setPromptInvVal(e.target.value)}
+                    className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
+                  />
+                </label>
+              )}
+              {activePrompt.missingFields.includes('interestRate') && (
+                <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
+                  Interest Rate (% p.a.)
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="e.g. 7.00"
+                    value={promptRate}
+                    onChange={(e) => setPromptRate(e.target.value)}
+                    className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
+                  />
+                </label>
+              )}
+              {activePrompt.missingFields.includes('maturityDate') && (
+                <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
+                  Maturity Date
+                  <input
+                    type="date"
+                    value={promptMaturity}
+                    onChange={(e) => setPromptMaturity(e.target.value)}
+                    className="fv-input mt-1 w-full px-3 py-2 text-[13px]"
+                  />
+                </label>
+              )}
+            </div>
+
+            {promptErr && <div className="text-[12px] text-[var(--fv-danger)]">{promptErr}</div>}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={promptSaving}
+                onClick={() => setActivePrompt(null)}
+                className="fv-btn-secondary px-3.5 py-1.5 text-[12px]"
+              >
+                Later
+              </button>
+              <button
+                type="button"
+                disabled={promptSaving}
+                onClick={() => void submitPrompt('SAVE')}
+                className="fv-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12px]"
+              >
+                {promptSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save &amp; Update
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
