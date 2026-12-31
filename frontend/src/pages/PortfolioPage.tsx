@@ -232,17 +232,36 @@ export function PortfolioPage({
     [depositHoldings]
   );
 
+  const invHoldings = useMemo(
+    () => holdings.filter((h) => h.assetType === 'STOCK' || h.assetType === 'MF'),
+    [holdings]
+  );
+
+  const mfStockTotals = useMemo(() => {
+    const investedSum = invHoldings.reduce((s, h) => s + Number(h.investedValue || 0), 0);
+    const currentSum = invHoldings.reduce((s, h) => s + Number(h.currentValue || 0), 0);
+    const pnl = currentSum - investedSum;
+    const pct = investedSum > 0 ? (pnl / investedSum) * 100 : null;
+    return { investedSum, currentSum, pnl, pct };
+  }, [invHoldings]);
+
   const invBreakdown = useMemo(
     () =>
-      holdings
-        .filter((h) => h.assetType === 'STOCK' || h.assetType === 'MF')
-        .map((h) => ({
-          name: h.name.length > 16 ? `${h.name.slice(0, 15)}…` : h.name,
-          Invested: Number(h.investedValue || 0),
-          Current: Number(h.currentValue || 0),
-        }))
+      invHoldings
+        .map((h) => {
+          const investedVal = Number(h.investedValue || 0);
+          const currentVal = Number(h.currentValue || 0);
+          const ret = currentVal - investedVal;
+          return {
+            name: h.name.length > 16 ? `${h.name.slice(0, 15)}…` : h.name,
+            Invested: investedVal,
+            Current: currentVal,
+            Return: ret,
+            ReturnPct: investedVal > 0 ? (ret / investedVal) * 100 : null,
+          };
+        })
         .slice(0, 8),
-    [holdings]
+    [invHoldings]
   );
 
   const targetVsActualData = useMemo(
@@ -250,8 +269,8 @@ export function PortfolioPage({
       holdings
         .map((h) => ({
           name: h.name.length > 16 ? `${h.name.slice(0, 15)}…` : h.name,
-          Actual: Number(h.currentValue || 0),
-          Basis: Number(h.investedValue || h.currentValue || 0),
+          Current: Number(h.currentValue || 0),
+          Invested: Number(h.investedValue || h.currentValue || 0),
         }))
         .slice(0, 10),
     [holdings]
@@ -384,6 +403,7 @@ export function PortfolioPage({
     }
     setSaving(true);
     try {
+      const isMarketAsset = form.assetType === 'STOCK' || form.assetType === 'MF';
       const payload: HoldingInput = {
         ...form,
         institution: form.institution.trim(),
@@ -391,8 +411,8 @@ export function PortfolioPage({
         accountRef: form.accountRef?.trim() || undefined,
         currentValue: Number(form.currentValue) || 0,
         investedValue: Number(form.investedValue) > 0 ? Number(form.investedValue) : Number(form.currentValue) || 0,
-        interestRate: form.interestRate != null && Number(form.interestRate) > 0 ? Number(form.interestRate) : null,
-        maturityDate: form.maturityDate?.trim() || null,
+        interestRate: !isMarketAsset && form.interestRate != null && Number(form.interestRate) > 0 ? Number(form.interestRate) : null,
+        maturityDate: !isMarketAsset ? form.maturityDate?.trim() || null : null,
       };
       if (editingId != null) {
         await api.updateHolding(editingId, payload);
@@ -619,10 +639,14 @@ export function PortfolioPage({
           value={`${gain > 0 ? '+' : ''}${formatINR(gain)}`}
           tone={gain > 0 ? 'profit' : gain < 0 ? 'danger' : 'neutral'}
           sub={
-            gain === 0 && invested > 0 && invested === netWorth
-              ? 'Edit cost basis on MF / Stocks to track P&L'
+            gain === 0 && invested > 0 && invested === grossAssets
+              ? 'Edit invested amount on MF / Stocks to track returns'
               : invested > 0
-                ? `${((gain / invested) * 100).toFixed(1)}% vs invested basis`
+                ? `${gain > 0 ? '+' : ''}${((gain / invested) * 100).toFixed(2)}% overall${
+                    mfStockTotals.investedSum > 0 && mfStockTotals.pnl !== 0
+                      ? ` · MF/Stocks ${mfStockTotals.pnl > 0 ? '+' : ''}${formatCompactINR(mfStockTotals.pnl)} (${mfStockTotals.pnl > 0 ? '+' : ''}${(mfStockTotals.pct ?? 0).toFixed(2)}%)`
+                      : ''
+                  }`
                 : 'Add holdings to track'
           }
         />
@@ -777,10 +801,33 @@ export function PortfolioPage({
             </div>
           </div>
 
-          <div className="mt-4 h-44">
+          <div className="mt-4">
+            {invBreakdown.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                <span className="font-semibold uppercase tracking-[0.06em] text-[var(--fv-ink-muted)]">
+                  Stocks &amp; MF Returns
+                </span>
+                <span
+                  className="tabular-nums font-semibold"
+                  style={{
+                    color:
+                      mfStockTotals.pnl > 0
+                        ? 'var(--fv-profit)'
+                        : mfStockTotals.pnl < 0
+                          ? 'var(--fv-danger)'
+                          : 'var(--fv-ink-muted)',
+                  }}
+                >
+                  {mfStockTotals.pnl > 0 ? '+' : ''}
+                  {formatINR(mfStockTotals.pnl)}
+                  {mfStockTotals.pct != null ? ` (${mfStockTotals.pnl > 0 ? '+' : ''}${mfStockTotals.pct.toFixed(2)}%)` : ''}
+                </span>
+              </div>
+            )}
+            <div className="h-44">
             {invBreakdown.length === 0 ? (
               <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-[var(--fv-border-strong)] text-[12px] text-[var(--fv-ink-muted)]">
-                Add Stocks or Mutual Funds to compare Invested vs Current value.
+                Add Stocks or Mutual Funds to track Invested vs Current &amp; Returns.
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -789,11 +836,25 @@ export function PortfolioPage({
                   <XAxis dataKey="name" tick={{ fill: 'var(--fv-axis)', fontSize: 10.5 }} axisLine={false} tickLine={false} />
                   <YAxis tickFormatter={formatCompactINR} tick={{ fill: 'var(--fv-axis)', fontSize: 10.5 }} axisLine={false} tickLine={false} />
                   <Tooltip
-                    formatter={(val: number) => formatINR(val)}
-                    contentStyle={{
-                      backgroundColor: 'var(--fv-tooltip-bg)',
-                      borderColor: 'var(--fv-tooltip-border)',
-                      borderRadius: 10,
+                    content={({ active, payload, label }) => {
+                      if (!active || !payload?.length) return null;
+                      const d = payload[0]?.payload as { Invested: number; Current: number; Return: number; ReturnPct: number | null };
+                      const tone = d.Return > 0 ? 'var(--fv-profit)' : d.Return < 0 ? 'var(--fv-danger)' : 'var(--fv-ink-muted)';
+                      return (
+                        <div
+                          className="rounded-lg border p-2.5 text-[11.5px] shadow-md tabular-nums"
+                          style={{ backgroundColor: 'var(--fv-tooltip-bg)', borderColor: 'var(--fv-tooltip-border)' }}
+                        >
+                          <div className="mb-1 font-semibold text-[var(--fv-ink)]">{label}</div>
+                          <div className="text-[var(--fv-ink-secondary)]">Invested: {formatINR(d.Invested)}</div>
+                          <div className="text-[var(--fv-ink)]">Current: {formatINR(d.Current)}</div>
+                          <div className="mt-0.5 font-semibold" style={{ color: tone }}>
+                            Returns: {d.Return > 0 ? '+' : ''}
+                            {formatINR(d.Return)}
+                            {d.ReturnPct != null ? ` (${d.Return > 0 ? '+' : ''}${d.ReturnPct.toFixed(2)}%)` : ''}
+                          </div>
+                        </div>
+                      );
                     }}
                   />
                   <Bar dataKey="Invested" fill="#7D6B71" radius={[4, 4, 0, 0]} />
@@ -801,6 +862,7 @@ export function PortfolioPage({
                 </BarChart>
               </ResponsiveContainer>
             )}
+            </div>
           </div>
         </div>
 
@@ -810,16 +872,16 @@ export function PortfolioPage({
         </div>
       </div>
 
-      {/* Target / Basis vs Actual Balance */}
+      {/* Invested vs Current Value */}
       {targetVsActualData.length > 0 && (
         <div className="fv-card p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--fv-ink-muted)]">
-                Basis / Target vs Actual Balance
+                Invested vs Current Value
               </h2>
               <p className="text-[11.5px] text-[var(--fv-ink-muted)]">
-                Compare current standing against invested/target value across your top holdings.
+                Compare current standing against invested cost basis across your top holdings.
               </p>
             </div>
           </div>
@@ -838,8 +900,8 @@ export function PortfolioPage({
                   }}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="Basis" fill="#7D6B71" radius={[5, 5, 0, 0]} />
-                <Bar dataKey="Actual" fill="#D8B168" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="Invested" fill="#7D6B71" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="Current" fill="#D8B168" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -1072,14 +1134,21 @@ export function PortfolioPage({
                   <th className="py-2.5 pr-3">Account / Holding</th>
                   <th className="py-2.5 pr-3">Institution</th>
                   <th className="py-2.5 pr-3">Type</th>
-                  <th className="py-2.5 pr-3 text-right">Basis / Target</th>
+                  <th className="py-2.5 pr-3 text-right">Invested / Basis</th>
                   <th className="py-2.5 pr-3 text-right">Current Value</th>
-                  <th className="py-2.5 pr-3 text-right">Rate / Maturity</th>
+                  <th className="py-2.5 pr-3 text-right">Returns / Rate</th>
                   <th className="py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredHoldings.map((h) => (
+                {filteredHoldings.map((h) => {
+                  const isMarket = h.assetType === 'STOCK' || h.assetType === 'MF';
+                  const inv = Number(h.investedValue || 0);
+                  const cur = Number(h.currentValue || 0);
+                  const ret = cur - inv;
+                  const retPct = inv > 0 ? (ret / inv) * 100 : null;
+                  const retColor = ret > 0 ? 'var(--fv-profit)' : ret < 0 ? 'var(--fv-danger)' : 'var(--fv-ink-muted)';
+                  return (
                   <tr
                     key={h.id}
                     style={reviewFocus ? { backgroundColor: 'color-mix(in srgb, var(--fv-gold-soft) 45%, transparent)' } : undefined}
@@ -1103,8 +1172,27 @@ export function PortfolioPage({
                       {formatINR(h.currentValue)}
                     </td>
                     <td className="tabular-nums py-2.5 pr-3 text-right text-[11.5px] text-[var(--fv-ink-secondary)]">
-                      {h.interestRate ? `${h.interestRate}%` : '—'}
-                      {h.maturityDate ? ` · ${h.maturityDate}` : ''}
+                      {isMarket ? (
+                        inv > 0 ? (
+                          <div className="font-semibold" style={{ color: retColor }}>
+                            {ret > 0 ? '+' : ''}
+                            {formatINR(ret)}
+                            {retPct != null && (
+                              <span className="block text-[10.5px]">
+                                {ret > 0 ? '+' : ''}
+                                {retPct.toFixed(2)}%
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          '—'
+                        )
+                      ) : (
+                        <>
+                          {h.interestRate ? `${h.interestRate}%` : '—'}
+                          {h.maturityDate ? ` · ${h.maturityDate}` : ''}
+                        </>
+                      )}
                     </td>
                     <td className="py-2.5 text-right">
                       <div className="inline-flex items-center gap-1">
@@ -1127,7 +1215,8 @@ export function PortfolioPage({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -1266,7 +1355,9 @@ export function PortfolioPage({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--fv-ink-muted)]">Invested / Target Basis (INR)</label>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--fv-ink-muted)]">
+                  {form.assetType === 'STOCK' || form.assetType === 'MF' ? 'Invested Amount (INR)' : 'Basis / Principal (INR)'}
+                </label>
                 <input
                   type="number"
                   step="0.01"
@@ -1275,30 +1366,56 @@ export function PortfolioPage({
                   className="fv-input w-full px-3 py-2 text-[12.5px]"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--fv-ink-muted)]">Interest Rate (% p.a.)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.interestRate ?? ''}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, interestRate: e.target.value === '' ? null : Number(e.target.value) }))
-                  }
-                  placeholder="Optional for FD/RD"
-                  className="fv-input w-full px-3 py-2 text-[12.5px]"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--fv-ink-muted)]">Maturity Date</label>
-                <input
-                  type="date"
-                  value={form.maturityDate ?? ''}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, maturityDate: e.target.value === '' ? null : e.target.value }))
-                  }
-                  className="fv-input w-full px-3 py-2 text-[12.5px]"
-                />
-              </div>
+              {form.assetType === 'STOCK' || form.assetType === 'MF' ? (
+                (() => {
+                  const inv = Number(form.investedValue || 0);
+                  const cur = Number(form.currentValue || 0);
+                  const ret = cur - inv;
+                  const pct = inv > 0 ? (ret / inv) * 100 : null;
+                  const color = ret > 0 ? 'var(--fv-profit)' : ret < 0 ? 'var(--fv-danger)' : 'var(--fv-ink-muted)';
+                  const bg = ret > 0 ? 'var(--fv-profit-soft)' : ret < 0 ? 'var(--fv-danger-soft)' : 'var(--fv-elevated)';
+                  return (
+                    <div
+                      className="sm:col-span-2 flex items-center justify-between rounded-lg px-3 py-2 text-[12px] tabular-nums"
+                      style={{ backgroundColor: bg, color }}
+                    >
+                      <span className="font-medium">Returns (P&amp;L)</span>
+                      <span className="font-semibold">
+                        {inv > 0
+                          ? `${ret > 0 ? '+' : ''}${formatINR(ret)}${pct != null ? ` (${ret > 0 ? '+' : ''}${pct.toFixed(2)}%)` : ''}`
+                          : 'Enter invested amount'}
+                      </span>
+                    </div>
+                  );
+                })()
+              ) : (
+                <>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--fv-ink-muted)]">Interest Rate (% p.a.)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={form.interestRate ?? ''}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, interestRate: e.target.value === '' ? null : Number(e.target.value) }))
+                      }
+                      placeholder="Optional for FD/RD"
+                      className="fv-input w-full px-3 py-2 text-[12.5px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--fv-ink-muted)]">Maturity Date</label>
+                    <input
+                      type="date"
+                      value={form.maturityDate ?? ''}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, maturityDate: e.target.value === '' ? null : e.target.value }))
+                      }
+                      className="fv-input w-full px-3 py-2 text-[12.5px]"
+                    />
+                  </div>
+                </>
+              )}
               <div className="mt-2 flex justify-end gap-2 sm:col-span-2">
                 <button type="button" onClick={() => setModalOpen(false)} className="fv-btn-secondary px-4 py-2 text-[12.5px]">
                   Cancel

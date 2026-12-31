@@ -70,10 +70,14 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
     e.preventDefault();
     setError(null);
     try {
+      const isMarketAsset = form.assetType === 'STOCK' || form.assetType === 'MF';
       const payload: HoldingInput = {
         ...form,
-        maturityDate: form.maturityDate ? form.maturityDate : null,
-        interestRate: form.interestRate === null || Number.isNaN(Number(form.interestRate)) ? null : Number(form.interestRate),
+        maturityDate: !isMarketAsset && form.maturityDate ? form.maturityDate : null,
+        interestRate:
+          isMarketAsset || form.interestRate === null || Number.isNaN(Number(form.interestRate))
+            ? null
+            : Number(form.interestRate),
       };
       if (editing) {
         await api.updateHolding(editing.id, payload);
@@ -154,6 +158,7 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
               <th className="px-4 py-3 font-medium">Account / Security</th>
               <th className="px-4 py-3 text-right font-medium">Invested</th>
               <th className="px-4 py-3 text-right font-medium">Current Value</th>
+              <th className="px-4 py-3 text-right font-medium">Returns (P&amp;L)</th>
               <th className="px-4 py-3 text-right font-medium">Rate / Maturity</th>
               <th className="px-4 py-3 text-right font-medium">Actions</th>
             </tr>
@@ -161,12 +166,19 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
           <tbody className="divide-y divide-[var(--fv-border)] tabular-nums">
             {visible.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-4 py-10 text-center text-[var(--fv-ink-muted)]">
+                <td colSpan={8} className="px-4 py-10 text-center text-[var(--fv-ink-muted)]">
                   No holdings found for this filter.
                 </td>
               </tr>
             ) : (
-              visible.map((h) => (
+              visible.map((h) => {
+                const isMarket = h.assetType === 'STOCK' || h.assetType === 'MF';
+                const inv = Number(h.investedValue || 0);
+                const cur = Number(h.currentValue || 0);
+                const ret = cur - inv;
+                const retPct = inv > 0 ? (ret / inv) * 100 : null;
+                const retColor = ret > 0 ? 'var(--fv-profit)' : ret < 0 ? 'var(--fv-danger)' : 'var(--fv-ink-muted)';
+                return (
                 <tr key={h.id} className="hover:bg-[var(--fv-elevated)]/60">
                   <td className="px-4 py-2.5 font-semibold text-[var(--fv-ink)]">{h.assetType}</td>
                   <td className="px-4 py-2.5 text-[var(--fv-ink-secondary)]">{h.institution}</td>
@@ -176,9 +188,31 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                   </td>
                   <td className="px-4 py-2.5 text-right text-[var(--fv-ink-secondary)]">{formatINR(h.investedValue)}</td>
                   <td className="px-4 py-2.5 text-right font-semibold text-[var(--fv-ink)]">{formatINR(h.currentValue)}</td>
+                  <td className="px-4 py-2.5 text-right text-[11.5px]">
+                    {isMarket && inv > 0 ? (
+                      <div className="font-semibold" style={{ color: retColor }}>
+                        {ret > 0 ? '+' : ''}
+                        {formatINR(ret)}
+                        {retPct != null && (
+                          <span className="block text-[10.5px]">
+                            {ret > 0 ? '+' : ''}
+                            {retPct.toFixed(2)}%
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[var(--fv-ink-muted)]">—</span>
+                    )}
+                  </td>
                   <td className="px-4 py-2.5 text-right text-[11px] text-[var(--fv-ink-muted)]">
-                    {h.interestRate ? `${h.interestRate}%` : '—'}
-                    {h.maturityDate ? ` · ${h.maturityDate}` : ''}
+                    {isMarket ? (
+                      '—'
+                    ) : (
+                      <>
+                        {h.interestRate ? `${h.interestRate}%` : '—'}
+                        {h.maturityDate ? ` · ${h.maturityDate}` : ''}
+                      </>
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex items-center gap-1.5">
@@ -197,7 +231,8 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
@@ -268,29 +303,53 @@ export function HoldingsPage({ holdings, onChanged }: HoldingsPageProps) {
                 />
               </label>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
-                Interest Rate (%)
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.interestRate ?? ''}
-                  onChange={(e) =>
-                    setForm({ ...form, interestRate: e.target.value ? Number(e.target.value) : null })
-                  }
-                  className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
-                />
-              </label>
-              <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
-                Maturity Date
-                <input
-                  type="date"
-                  value={form.maturityDate ?? ''}
-                  onChange={(e) => setForm({ ...form, maturityDate: e.target.value || null })}
-                  className="fv-input mt-1 w-full px-3 py-2 text-[13px]"
-                />
-              </label>
-            </div>
+            {form.assetType === 'STOCK' || form.assetType === 'MF' ? (
+              (() => {
+                const inv = Number(form.investedValue || 0);
+                const cur = Number(form.currentValue || 0);
+                const ret = cur - inv;
+                const pct = inv > 0 ? (ret / inv) * 100 : null;
+                const color = ret > 0 ? 'var(--fv-profit)' : ret < 0 ? 'var(--fv-danger)' : 'var(--fv-ink-muted)';
+                const bg = ret > 0 ? 'var(--fv-profit-soft)' : ret < 0 ? 'var(--fv-danger-soft)' : 'var(--fv-elevated)';
+                return (
+                  <div
+                    className="flex items-center justify-between rounded-lg px-3 py-2 text-[12px] tabular-nums"
+                    style={{ backgroundColor: bg, color }}
+                  >
+                    <span className="font-medium">Returns (P&amp;L)</span>
+                    <span className="font-semibold">
+                      {inv > 0
+                        ? `${ret > 0 ? '+' : ''}${formatINR(ret)}${pct != null ? ` (${ret > 0 ? '+' : ''}${pct.toFixed(2)}%)` : ''}`
+                        : 'Enter invested amount'}
+                    </span>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
+                  Interest Rate (%)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={form.interestRate ?? ''}
+                    onChange={(e) =>
+                      setForm({ ...form, interestRate: e.target.value ? Number(e.target.value) : null })
+                    }
+                    className="fv-input tabular-nums mt-1 w-full px-3 py-2 text-[13px]"
+                  />
+                </label>
+                <label className="text-[11.5px] font-medium text-[var(--fv-ink-secondary)]">
+                  Maturity Date
+                  <input
+                    type="date"
+                    value={form.maturityDate ?? ''}
+                    onChange={(e) => setForm({ ...form, maturityDate: e.target.value || null })}
+                    className="fv-input mt-1 w-full px-3 py-2 text-[13px]"
+                  />
+                </label>
+              </div>
+            )}
             {error && <p className="text-[12px] text-[var(--fv-danger)]">{error}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowForm(false)} className="fv-btn-secondary px-4 py-2 text-[13px]">

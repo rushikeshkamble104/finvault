@@ -65,6 +65,53 @@ class StatementParsersTest {
     }
 
     @Test
+    void parsesCdslCasMfValuationTablesWithProfitAndLoss() {
+        CasPortfolioParserStrategy strategy = new CasPortfolioParserStrategy();
+
+        Map<String, Object> raw = Map.of(
+                "pages", List.of(
+                        Map.of(
+                                "page", 1,
+                                "text", "CDSL Demat Accounts 26.00\nMutual Fund Folios 40,726.50"
+                        ),
+                        Map.of(
+                                "page", 8,
+                                "text", "MUTUAL FUND UNITS HELD",
+                                "tables", List.of(List.of(
+                                        List.of("MUTUAL FUND UNITS HELD AS ON 30-11-2026"),
+                                        List.of("Scheme Name", "ISIN", "Folio No.", "Closing Bal", "NAV", "Cumulative\nAmount\nInvested (in\nINR)", "V a lu a tio n (₹)", "Unrealised\nProfit/Loss", "Profit/Loss(%)"),
+                                        List.of("DED2 - BARODA BNP PARIBAS BALANCED ADVANTAGE FUND", "INF955L01HF7", "31012428822/0", "542.337", "30.0505", "15,000.00", "16,297.50", "1,297.50", "8.65"),
+                                        List.of("D689G - SBI Silver ETF Fund of Fund", "INF200KB1233", "51433559", "117.909", "16.213", "2,500.00", "1,911.66", "-588.34", "-23.53")
+                                ))
+                        ),
+                        Map.of(
+                                "page", 9,
+                                "text", "Grand Total",
+                                "tables", List.of(List.of(
+                                        List.of("Scheme Name", "ISIN", "Folio No.", "Closing Bal", "NAV", "Cumulative Amount Invested (INR)", "Valuation (₹)", "Unrealised Profit/Loss", "Profit/Loss(%)"),
+                                        List.of("TPDG - quant ELSS Tax Saver Fund", "INF966L01986", "51049441401/0", "13.344", "473.0918", "5,500.00", "6,312.94", "812.94", "14.78"),
+                                        List.of("Grand Total", "", "", "", "", "23,000.00", "24,522.10", "", "")
+                                ))
+                        )
+                )
+        );
+
+        var parsed = strategy.parse(raw, "CDSL_NSDL", "CAS_Portfolio", "2026_12");
+        assertThat(parsed.holdings()).hasSize(4); // 1 Demat + 3 MF folios
+        var baroda = parsed.holdings().get(1);
+        assertThat(baroda.assetType()).isEqualTo("MF");
+        assertThat(baroda.accountRef()).isEqualTo("CAS_MF:31012428822/0");
+        assertThat(baroda.investedValue()).isEqualByComparingTo("15000.00");
+        assertThat(baroda.currentValue()).isEqualByComparingTo("16297.50");
+        var silver = parsed.holdings().get(2);
+        assertThat(silver.investedValue()).isEqualByComparingTo("2500.00");
+        assertThat(silver.currentValue()).isEqualByComparingTo("1911.66");
+        var quant = parsed.holdings().get(3);
+        assertThat(quant.investedValue()).isEqualByComparingTo("5500.00");
+        assertThat(quant.currentValue()).isEqualByComparingTo("6312.94");
+    }
+
+    @Test
     void filtersOutPromoAndFailedEmailsWhileParsingRealAlerts() {
         EmailAlertParserService emailParser = new EmailAlertParserService(null, new ObjectMapper());
 
